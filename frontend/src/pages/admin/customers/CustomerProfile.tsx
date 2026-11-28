@@ -2411,7 +2411,20 @@ export const CustomerProfile = () => {
               </button>
             </div>
             
-            <div className="p-6 space-y-4 max-h-[80vh] overflow-y-auto">
+            <form 
+              onSubmit={(e) => { 
+                e.preventDefault(); 
+                handleReceivePayment(); 
+              }} 
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.shiftKey && (e.target as HTMLElement).tagName !== 'TEXTAREA') {
+                  e.preventDefault();
+                  handleReceivePayment();
+                }
+              }}
+              data-smart-enter="true" 
+              className="p-6 space-y-4 max-h-[80vh] overflow-y-auto"
+            >
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 {/* 1. Payment Date */}
                 <div>
@@ -2564,16 +2577,15 @@ export const CustomerProfile = () => {
                   Cancel
                 </button>
                 <button 
-                  type="button"
-                  className="px-5 py-2 bg-primary-600 hover:bg-primary-700 text-white rounded-lg text-sm font-bold shadow-md transition-all flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
-                  onClick={handleReceivePayment}
+                  type="submit"
+                  className="px-5 py-2 bg-primary-600 hover:bg-primary-700 text-white rounded-lg text-sm font-bold shadow-md transition-all flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
                   disabled={!paymentAmount || Number(paymentAmount) <= 0}
                 >
                   <Check className="w-4 h-4" />
                   Save Payment Record
                 </button>
               </div>
-            </div>
+            </form>
           </div>
         </div>
       )}

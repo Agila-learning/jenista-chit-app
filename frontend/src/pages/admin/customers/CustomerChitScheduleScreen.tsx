@@ -49,7 +49,7 @@ export const CustomerChitScheduleScreen = () => {
   const [selectedMonthNumber, setSelectedMonthNumber] = useState(1);
   const [isEditMode, setIsEditMode] = useState(false);
   const [editingTxnId, setEditingTxnId] = useState<string | null>(null);
-  const [paymentDateTime, setPaymentDateTime] = useState('');
+  const [paymentDate, setPaymentDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [payAmount, setPayAmount] = useState('');
   const [payMode, setPayMode] = useState('UPI');
   const [payRef, setPayRef] = useState('');
@@ -265,7 +265,7 @@ export const CustomerChitScheduleScreen = () => {
     setPayAmount(String(remainingDue > 0 ? remainingDue : row.revisedDue));
     setPayMode('UPI');
     setPayRef('');
-    setPaymentDateTime(new Date().toISOString().slice(0, 16));
+    setPaymentDate(new Date().toISOString().slice(0, 10));
     setPayScreenshot('');
     setScreenshotName('');
     setPaySuccessMsg('');
@@ -280,7 +280,7 @@ export const CustomerChitScheduleScreen = () => {
     setPayAmount(String(row.amountPaid || row.revisedDue));
     setPayMode(row.paymentMode || 'Cash');
     setPayRef(row.referenceNo || '');
-    setPaymentDateTime(row.paidOnIso ? row.paidOnIso.slice(0, 16) : new Date().toISOString().slice(0, 16));
+    setPaymentDate(row.paidOnIso ? row.paidOnIso.slice(0, 10) : new Date().toISOString().slice(0, 10));
     setPayScreenshot('');
     setScreenshotName('');
     setPaySuccessMsg('');
@@ -297,7 +297,7 @@ export const CustomerChitScheduleScreen = () => {
     setPayAmount(String(targetRow?.revisedDue || 5000));
     setPayMode('Cash');
     setPayRef('');
-    setPaymentDateTime(new Date().toISOString().slice(0, 16));
+    setPaymentDate(new Date().toISOString().slice(0, 10));
     setPayScreenshot('');
     setScreenshotName('');
     setPaySuccessMsg('');
@@ -412,7 +412,7 @@ export const CustomerChitScheduleScreen = () => {
         bankName: b?.bankName,
         paymentScreenshot: payScreenshot || undefined,
         screenshotUrl: payScreenshot || undefined,
-        submittedAt: paymentDateTime ? new Date(paymentDateTime).toISOString() : new Date().toISOString(),
+        submittedAt: paymentDate ? new Date(paymentDate).toISOString() : new Date().toISOString(),
         status: 'PENDING_VERIFICATION' as const,
         remarks: `[Month ${selectedMonthNumber} Installment] Paid via ${payMode} to ${b?.bankName || 'Company Bank'}`
       };
@@ -434,7 +434,7 @@ export const CustomerChitScheduleScreen = () => {
     // Admin or Staff direct recording / editing:
     const ledger: any[] = JSON.parse(localStorage.getItem('ledgerTransactions') || '[]');
     const customers: any[] = JSON.parse(localStorage.getItem('mockCustomers') || '[]');
-    const txnIsoDate = paymentDateTime ? new Date(paymentDateTime).toISOString() : new Date().toISOString();
+    const txnIsoDate = paymentDate ? new Date(paymentDate).toISOString() : new Date().toISOString();
 
     if (isEditMode) {
       let oldAmount = 0;
@@ -1278,7 +1278,20 @@ export const CustomerChitScheduleScreen = () => {
                 <p className="text-sm text-slate-600">{paySuccessMsg}</p>
               </div>
             ) : (
-              <div className="p-5 sm:p-6 space-y-4 overflow-y-auto min-h-0 flex-1">
+              <form 
+                onSubmit={(e) => { 
+                  e.preventDefault(); 
+                  handleRecordPayment(); 
+                }} 
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.shiftKey && (e.target as HTMLElement).tagName !== 'TEXTAREA') {
+                    e.preventDefault();
+                    handleRecordPayment();
+                  }
+                }}
+                data-smart-enter="true" 
+                className="p-5 sm:p-6 space-y-4 overflow-y-auto min-h-0 flex-1"
+              >
                 {/* Due Amount Highlight Banner */}
                 <div className="p-4 rounded-xl border border-amber-200 bg-amber-50/70 flex items-center justify-between">
                   <div>
@@ -1324,21 +1337,21 @@ export const CustomerChitScheduleScreen = () => {
                   </div>
                 )}
 
-                {/* Payment Date & Time Input (Custom past years/months & exact record creation time) */}
+                {/* Payment Date Input (without time) */}
                 {isStaffOrAdmin && (
                   <div>
                     <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1 flex items-center gap-1.5">
-                      <Clock className="w-3.5 h-3.5 text-[#9a6d25]" />
-                      <span>Payment Date & Time (Record Creation Timestamp) *</span>
+                      <Calendar className="w-3.5 h-3.5 text-[#9a6d25]" />
+                      <span>Payment Date *</span>
                     </label>
                     <input
-                      type="datetime-local"
-                      value={paymentDateTime}
-                      onChange={(e) => setPaymentDateTime(e.target.value)}
+                      type="date"
+                      value={paymentDate}
+                      onChange={(e) => setPaymentDate(e.target.value)}
                       className="w-full border border-slate-300 rounded-xl px-3.5 py-2 text-xs font-mono font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#9a6d25]"
                     />
                     <p className="text-[10px] text-slate-500 mt-1">
-                      Exact date and time stamp. You can select past years (e.g. 2024, 2025) or previous months to add backdated records.
+                      Payment record date. Select past or current date without needing any time entry.
                     </p>
                   </div>
                 )}
@@ -1641,8 +1654,7 @@ export const CustomerChitScheduleScreen = () => {
                       Cancel
                     </button>
                     <button
-                      type="button"
-                      onClick={handleRecordPayment}
+                      type="submit"
                       disabled={!payAmount || Number(payAmount) <= 0}
                       className="px-5 py-2 bg-[#9a6d25] hover:bg-[#855c1b] text-white font-bold rounded-xl text-xs shadow-xs disabled:opacity-50 transition-all flex items-center gap-1.5 cursor-pointer"
                     >
@@ -1657,7 +1669,7 @@ export const CustomerChitScheduleScreen = () => {
                     </button>
                   </div>
                 </div>
-              </div>
+              </form>
             )}
           </div>
         </div>
