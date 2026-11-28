@@ -223,8 +223,10 @@ export const LeadsManagement: React.FC = () => {
     if (filterStatus !== 'ALL' && l.status !== filterStatus) return false;
     if (searchQuery.trim()) {
       const q = searchQuery.toLowerCase().trim();
+      const cleanDigits = q.replace(/\D/g, '');
+      const leadPhoneDigits = (l.phone || '').replace(/\D/g, '');
       const matchName = l.fullName.toLowerCase().includes(q);
-      const matchPhone = l.phone.includes(q);
+      const matchPhone = l.phone.includes(q) || (cleanDigits.length >= 3 && leadPhoneDigits.includes(cleanDigits));
       const matchEmail = (l.email || '').toLowerCase().includes(q);
       const matchPlan = (l.interestedPlan || '').toLowerCase().includes(q);
       return matchName || matchPhone || matchEmail || matchPlan;

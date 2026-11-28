@@ -34,6 +34,43 @@ export const Customer360Modal: React.FC<Customer360ModalProps> = ({
   const [customer, setCustomer] = useState<any | null>(null);
   const [searchError, setSearchError] = useState<string | null>(null);
 
+  // Live Autocomplete Suggestions as user types mobile number or name
+  const suggestions = useMemo(() => {
+    const q = mobileQuery.trim().toLowerCase();
+    if (!q || q.length < 2) return [];
+
+    const cleanQ = q.replace(/\D/g, '');
+    const diskCusts = (JSON.parse(localStorage.getItem('mockCustomers') || '[]')).filter((c: any) => !isMockCustomer(c));
+    const results: any[] = [];
+    const seen = new Set<string>();
+
+    diskCusts.forEach((c: any) => {
+      const cMobile = (c.mobile || c.phone || '').replace(/\D/g, '');
+      const cId = String(c.id || c.customerCode || '').toLowerCase();
+      const cName = String(c.name || c.fullName || '').toLowerCase();
+      const isMatch = (cleanQ && cMobile.includes(cleanQ)) || cId.includes(q) || cName.includes(q);
+      const key = c.id || c.customerCode || cMobile;
+      if (isMatch && !seen.has(key)) {
+        seen.add(key);
+        results.push({
+          id: c.id || c.customerCode,
+          name: c.name || c.fullName || 'Customer',
+          mobile: c.mobile || c.phone || c.id,
+          activeChits: c.activeChits || (Array.isArray(c.chits) ? c.chits.length : 0),
+          rawCustomer: c
+        });
+      }
+    });
+
+    return results.slice(0, 6);
+  }, [mobileQuery]);
+
+  const handleSelectSuggestion = (sugg: any) => {
+    setMobileQuery(sugg.mobile || sugg.id);
+    setCustomer(sugg.rawCustomer);
+    setSearchError(null);
+  };
+
   useEffect(() => {
     if (initialMobile) {
       setMobileQuery(initialMobile);
@@ -376,6 +413,38 @@ export const Customer360Modal: React.FC<Customer360ModalProps> = ({
                   ✕
                 </button>
               )}
+
+              {/* Suggestions Dropdown */}
+              {suggestions.length > 0 && !customer && (
+                <div className="absolute left-0 right-0 top-full mt-1.5 bg-white rounded-2xl shadow-xl border border-slate-200 z-50 overflow-hidden divide-y divide-slate-100">
+                  <div className="px-3 py-1.5 bg-slate-50 text-[10px] font-bold text-slate-400 uppercase tracking-wider">
+                    Suggested Matching Customers
+                  </div>
+                  {suggestions.map((sugg) => (
+                    <button
+                      key={sugg.id}
+                      type="button"
+                      onClick={() => handleSelectSuggestion(sugg)}
+                      className="w-full px-3.5 py-2.5 text-left hover:bg-blue-50/70 transition-colors flex items-center justify-between group cursor-pointer"
+                    >
+                      <div className="flex items-center gap-2.5">
+                        <div className="w-7 h-7 rounded-full bg-blue-100 text-blue-800 flex items-center justify-center font-bold text-xs shrink-0">
+                          {sugg.name.charAt(0)}
+                        </div>
+                        <div>
+                          <p className="font-bold text-xs text-slate-900 group-hover:text-blue-900">{sugg.name}</p>
+                          <p className="text-[11px] font-mono text-slate-500">{sugg.mobile}</p>
+                        </div>
+                      </div>
+                      <div className="text-right">
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-700">
+                          {sugg.activeChits} Chits
+                        </span>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
             <button
               type="submit"
@@ -570,9 +639,17 @@ export const Customer360Modal: React.FC<Customer360ModalProps> = ({
                                 #{plan.ticketNumber}
                               </span>
                               <div>
-                                <div className="flex items-center gap-2">
-                                  <h5 className="font-bold text-slate-900 text-sm">
-                                    {plan.groupName}
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  <h5 className="font-black text-slate-900 text-base">
+                                    {(() => {
+                                      if (plan.groupName && !plan.groupName.startsWith('CG-')) return plan.groupName;
+                                      try {
+                                        const allGroups = JSON.parse(localStorage.getItem('mockChitGroups') || '[]');
+                                        const match = allGroups.find((g: any) => g.id === plan.groupId || g.code === plan.groupId || g.name === plan.groupId);
+                                        if (match?.name) return match.name;
+                                      } catch {}
+                                      return plan.groupName || plan.groupId || 'Chit Plan';
+                                    })()}
                                   </h5>
                                   <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-200">
                                     {plan.scheme || 'Regular'} Plan

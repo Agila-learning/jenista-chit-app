@@ -502,9 +502,11 @@ export const AddModifyCustomer = () => {
           return;
         }
 
-        const isDuplicate = mockCustomers.some(c => (c.mobile && c.mobile.replace(/\D/g, '') === cleanMobile) || (c.phone && c.phone.replace(/\D/g, '') === cleanMobile));
-        if (isDuplicate) {
-          alert('Already registered sign in to continue');
+        const existingCust = mockCustomers.find(c => (c.mobile && c.mobile.replace(/\D/g, '') === cleanMobile) || (c.phone && c.phone.replace(/\D/g, '') === cleanMobile));
+        if (existingCust) {
+          const matchedName = existingCust.name || existingCust.fullName || 'Customer';
+          const matchedId = existingCust.id || existingCust.customerCode;
+          alert(`Already registered sign in to continue.\n\nMatched Member: ${matchedName} (Mobile: ${cleanMobile}, ID: ${matchedId}).\n\nPlease find them in the Customer Directory to view or assign chits.`);
           return;
         }
 
@@ -562,7 +564,7 @@ export const AddModifyCustomer = () => {
         } catch (err: any) {
           const msg = err.message || '';
           if (msg.includes('Already registered') || msg.includes('409') || msg.includes('exists')) {
-            alert('Already registered sign in to continue');
+            alert(`Already registered sign in to continue (Mobile: ${cleanMobile}).\nPlease find them in the Customer Directory to view or assign chits.`);
             return;
           }
           console.warn('Could not post customer to MongoDB directly:', err);

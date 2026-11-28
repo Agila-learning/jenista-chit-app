@@ -332,8 +332,9 @@ export const CustomerChitScheduleScreen = () => {
       }
       const matchesCust = t.customerId === scheduleData?.customerId;
       const matchesGroup = t.groupId === scheduleData?.groupId;
+      const matchesTicket = !t.ticketNumber || !scheduleData?.ticketNumber || String(t.ticketNumber) === String(scheduleData?.ticketNumber);
       const matchesMonth = t.monthNumber === selectedMonthNumber || (t.description && t.description.toLowerCase().includes(`month ${selectedMonthNumber}`));
-      if (matchesCust && matchesGroup && matchesMonth) {
+      if (matchesCust && matchesGroup && matchesTicket && matchesMonth) {
         removedAmount = Number(t.amount) || removedAmount;
         return false;
       }
@@ -474,6 +475,9 @@ export const CustomerChitScheduleScreen = () => {
           customerName: scheduleData.customerName,
           customerId: scheduleData.customerId,
           groupId: scheduleData.groupId,
+          groupName: scheduleData.groupName,
+          ticketNumber: scheduleData.ticketNumber,
+          chitId: (scheduleData as any).id || (scheduleData as any).chitId,
           paymentMode: payMode,
           referenceNo: payRef,
           status: 'VERIFIED',
@@ -510,6 +514,9 @@ export const CustomerChitScheduleScreen = () => {
         customerName: scheduleData.customerName,
         customerId: scheduleData.customerId,
         groupId: scheduleData.groupId,
+        groupName: scheduleData.groupName,
+        ticketNumber: scheduleData.ticketNumber,
+        chitId: (scheduleData as any).id || (scheduleData as any).chitId,
         paymentMode: payMode,
         referenceNo: payRef,
         status: 'VERIFIED',
@@ -601,7 +608,9 @@ export const CustomerChitScheduleScreen = () => {
   const isCustomerView = !isOnAdminRoute && user?.role === 'CUSTOMER';
 
   const handleBackNavigation = () => {
-    if (isAdminOrStaff || isOnAdminRoute) {
+    if (window.history.length > 1) {
+      navigate(-1);
+    } else if (isAdminOrStaff || isOnAdminRoute) {
       navigate('/admin/dashboard');
     } else {
       navigate('/customer/dashboard');
@@ -665,9 +674,14 @@ export const CustomerChitScheduleScreen = () => {
                   <h1 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight">
                     {scheduleData.customerName}
                   </h1>
-                  <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-[#fef5e6] text-[#8c601c] border border-[#edd7b6]">
-                    Group: {scheduleData.groupName || scheduleData.groupId} (Ticket #{scheduleData.ticketNumber})
-                  </span>
+                  {(() => {
+                    const resolvedName = gDetails.group?.name || (scheduleData.groupName && !scheduleData.groupName.startsWith('CG-') ? scheduleData.groupName : (scheduleData.groupName || scheduleData.groupId));
+                    return (
+                      <span className="px-3 py-1 rounded-xl text-sm font-black bg-[#fef5e6] text-[#8c601c] border border-[#edd7b6] shadow-xs">
+                        Group: <strong className="text-base font-black text-slate-900">{resolvedName}</strong> (Ticket #{scheduleData.ticketNumber})
+                      </span>
+                    );
+                  })()}
                   <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-amber-50 text-amber-900 border border-amber-300 flex items-center gap-1.5 shadow-2xs">
                     <Users className="w-3.5 h-3.5 text-amber-700" />
                     <span>Total Members: <strong>{gDetails.totalMembers}</strong></span>

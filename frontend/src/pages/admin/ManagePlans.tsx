@@ -12,6 +12,7 @@ import {
 interface CategoryItem {
   id: number;
   value: number;
+  duration?: number;
 }
 
 const defaultFixedCategories: CategoryItem[] = [
@@ -53,6 +54,7 @@ export const ManagePlans = () => {
   const [modalMode, setModalMode] = useState<'add' | 'edit'>('add');
   const [editingId, setEditingId] = useState<number | null>(null);
   const [inputValue, setInputValue] = useState<string>('300000');
+  const [inputDuration, setInputDuration] = useState<string>('20');
   const [modalSchemeType, setModalSchemeType] = useState<'regular' | 'fixed' | 'auction'>('regular');
 
   // Full Schedule Modal
@@ -89,6 +91,7 @@ export const ManagePlans = () => {
     setModalMode('add');
     setModalSchemeType(activeTab);
     setInputValue('300000');
+    setInputDuration('20');
     setEditingId(null);
     setIsModalOpen(true);
   };
@@ -97,6 +100,7 @@ export const ManagePlans = () => {
     setModalMode('edit');
     setModalSchemeType(activeTab);
     setInputValue(item.value.toString());
+    setInputDuration((item.duration || 20).toString());
     setEditingId(item.id);
     setIsModalOpen(true);
   };
@@ -121,6 +125,8 @@ export const ManagePlans = () => {
       return;
     }
 
+    const dur = parseInt(inputDuration, 10) || 20;
+
     if (modalMode === 'add') {
       const targetList = modalSchemeType === 'regular' 
         ? regularCategories 
@@ -128,7 +134,7 @@ export const ManagePlans = () => {
           ? fixedCategories 
           : auctionCategories;
       const nextId = targetList.length > 0 ? Math.max(...targetList.map(c => c.id)) + 1 : 1;
-      const newItem = { id: nextId, value: val };
+      const newItem = { id: nextId, value: val, duration: dur };
       
       if (modalSchemeType === 'regular') {
         setRegularCategories(prev => [...prev.filter(c => c.value !== val), newItem].sort((a,b) => a.value - b.value));
@@ -140,11 +146,11 @@ export const ManagePlans = () => {
       setSelectedCategoryValue(val);
     } else if (modalMode === 'edit' && editingId !== null) {
       if (modalSchemeType === 'regular') {
-        setRegularCategories(prev => prev.map(c => c.id === editingId ? { ...c, value: val } : c).sort((a,b) => a.value - b.value));
+        setRegularCategories(prev => prev.map(c => c.id === editingId ? { ...c, value: val, duration: dur } : c).sort((a,b) => a.value - b.value));
       } else if (modalSchemeType === 'fixed') {
-        setFixedCategories(prev => prev.map(c => c.id === editingId ? { ...c, value: val } : c).sort((a,b) => a.value - b.value));
+        setFixedCategories(prev => prev.map(c => c.id === editingId ? { ...c, value: val, duration: dur } : c).sort((a,b) => a.value - b.value));
       } else {
-        setAuctionCategories(prev => prev.map(c => c.id === editingId ? { ...c, value: val } : c).sort((a,b) => a.value - b.value));
+        setAuctionCategories(prev => prev.map(c => c.id === editingId ? { ...c, value: val, duration: dur } : c).sort((a,b) => a.value - b.value));
       }
       setSelectedCategoryValue(val);
     }
@@ -163,14 +169,17 @@ export const ManagePlans = () => {
 
   // Preview calculations inside modal
   const previewValue = parseInt(inputValue, 10) || 100000;
-  const previewRegular = calculateRegularPlanSchedule(previewValue);
-  const previewFixed = calculateFixedPlanSchedule(previewValue);
-  const previewAuction = calculateAuctionPlanSchedule(previewValue);
+  const previewDuration = parseInt(inputDuration, 10) || 20;
+  const previewRegular = calculateRegularPlanSchedule(previewValue, previewDuration);
+  const previewFixed = calculateFixedPlanSchedule(previewValue, previewDuration);
+  const previewAuction = calculateAuctionPlanSchedule(previewValue, previewDuration);
 
   // Active category calculation for the table
-  const activeRegularDetails = calculateRegularPlanSchedule(selectedCategoryValue);
-  const activeFixedDetails = calculateFixedPlanSchedule(selectedCategoryValue);
-  const activeAuctionDetails = calculateAuctionPlanSchedule(selectedCategoryValue);
+  const selectedCatObj = currentCategories.find(c => c.value === selectedCategoryValue);
+  const selectedCatDuration = selectedCatObj?.duration || 20;
+  const activeRegularDetails = calculateRegularPlanSchedule(selectedCategoryValue, selectedCatDuration);
+  const activeFixedDetails = calculateFixedPlanSchedule(selectedCategoryValue, selectedCatDuration);
+  const activeAuctionDetails = calculateAuctionPlanSchedule(selectedCategoryValue, selectedCatDuration);
 
   return (
     <div className="space-y-6 animate-in fade-in duration-300">
@@ -744,6 +753,48 @@ export const ManagePlans = () => {
                 </p>
               </div>
 
+              {/* Plan Duration Field (e.g. 20 or 25 Months) */}
+              <div>
+                <div className="flex items-center justify-between mb-1.5">
+                  <label className="block text-xs font-bold text-neutral-700 uppercase tracking-wide">
+                    Duration (Months) *
+                  </label>
+                  <div className="flex gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setInputDuration('20')}
+                      className={`text-xs font-bold px-2 py-0.5 rounded-lg border transition-colors ${
+                        inputDuration === '20' ? 'bg-primary-100 text-primary-900 border-primary-300' : 'bg-neutral-50 text-neutral-600 border-neutral-200'
+                      }`}
+                    >
+                      20 Months
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setInputDuration('25')}
+                      className={`text-xs font-bold px-2 py-0.5 rounded-lg border transition-colors ${
+                        inputDuration === '25' ? 'bg-primary-100 text-primary-900 border-primary-300' : 'bg-neutral-50 text-neutral-600 border-neutral-200'
+                      }`}
+                    >
+                      25 Months
+                    </button>
+                  </div>
+                </div>
+                <input
+                  type="number"
+                  min="1"
+                  max="120"
+                  required
+                  value={inputDuration}
+                  onChange={(e) => setInputDuration(e.target.value)}
+                  placeholder="e.g. 20 or 25"
+                  className="w-full px-3.5 py-2.5 border border-neutral-300 rounded-xl text-base font-bold text-neutral-900 focus:outline-none focus:ring-2 focus:ring-primary-500"
+                />
+                <p className="text-xs text-neutral-500 mt-1">
+                  Standard chit schemes run for 20 or 25 months. Auto-calculates all month rows.
+                </p>
+              </div>
+
               {/* Live Auto-Calculation Preview Card */}
               <div className={`p-4 rounded-xl border space-y-3 ${
                 modalSchemeType === 'regular' 
@@ -753,7 +804,7 @@ export const ManagePlans = () => {
                     : 'bg-purple-50/50 border-purple-200'
               }`}>
                 <div className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-neutral-700">
-                  <Sparkles className="w-3.5 h-3.5 text-amber-500" /> Live Auto-Calculation Preview (20 Months)
+                  <Sparkles className="w-3.5 h-3.5 text-amber-500" /> Live Auto-Calculation Preview ({previewDuration} Months)
                 </div>
 
                 {modalSchemeType === 'regular' ? (

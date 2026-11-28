@@ -1009,6 +1009,7 @@ export const AdminDashboard = () => {
       ticketNumber: newTicketNum.toString(),
       joinedDate: new Date().toISOString(),
       dueDate: effectiveDueDate,
+      firstDueDate: effectiveDueDate,
       paymentStatus: 'DUE'
     };
 
@@ -1025,6 +1026,7 @@ export const AdminDashboard = () => {
       monthlyInstallment: installment,
       ticketNumber: newTicketNum.toString(),
       dueDate: effectiveDueDate,
+      firstDueDate: effectiveDueDate,
       paymentStatus: 'DUE',
       joinedAt: new Date().toISOString()
     };
@@ -1697,7 +1699,10 @@ export const AdminDashboard = () => {
     const handleDeleteGroupMember = (cust: any, _chit?: any) => {
       const custName = cust.name || 'this member';
       const groupName = activeGroup?.name || selectedGroup?.name || 'this group';
-      const confirmMsg = `Are you sure you want to remove member ${custName} from "${groupName}"?\n\nThis will remove their seat in this group and automatically update group enrolled counts.`;
+      const targetTicket = _chit?.ticketNumber || cust?.ticketNumber;
+      const targetChitId = _chit?.id || _chit?.chitId || cust?.chitId;
+      const ticketInfo = targetTicket ? ` (Ticket #${targetTicket})` : '';
+      const confirmMsg = `Are you sure you want to remove member ${custName}${ticketInfo} from "${groupName}"?\n\nThis will remove only their specific seat/ticket in this group and automatically update group enrolled counts without affecting any other chits.`;
 
       if (!window.confirm(confirmMsg)) return;
 
@@ -1706,17 +1711,25 @@ export const AdminDashboard = () => {
       const targetGroupCode = activeGroup?.code;
       const targetGroupName = activeGroup?.name;
 
-      // 1. Remove this group from customer's chits array in mockCustomers
+      // 1. Remove this specific chit from customer's chits array in mockCustomers
       const diskCusts = JSON.parse(localStorage.getItem('mockCustomers') || '[]');
       const updatedCusts = diskCusts.map((c: any) => {
         const cId = c.id || c.customerCode || c.mongoId;
         if (cId === targetId || (c.mobile && cust.mobile && c.mobile.replace(/\D/g, '') === cust.mobile.replace(/\D/g, ''))) {
           const remainingChits = Array.isArray(c.chits)
-            ? c.chits.filter((ch: any) => !(
-                (targetGroupId && ch.groupId === targetGroupId) ||
-                (targetGroupCode && ch.groupId === targetGroupCode) ||
-                (targetGroupName && (ch.groupName === targetGroupName || ch.groupId === targetGroupName))
-              ))
+            ? c.chits.filter((ch: any) => {
+                const matchesGroup = (targetGroupId && ch.groupId === targetGroupId) ||
+                  (targetGroupCode && ch.groupId === targetGroupCode) ||
+                  (targetGroupName && (ch.groupName === targetGroupName || ch.groupId === targetGroupName));
+                if (!matchesGroup) return true;
+                if (targetTicket && ch.ticketNumber) {
+                  return String(ch.ticketNumber) !== String(targetTicket);
+                }
+                if (targetChitId && ch.id) {
+                  return ch.id !== targetChitId;
+                }
+                return false;
+              })
             : [];
           return {
             ...c,
@@ -1737,6 +1750,10 @@ export const AdminDashboard = () => {
         if (matchesGroup) {
           const remainingMembers = Array.isArray(g.enrolledMembers)
             ? g.enrolledMembers.filter((m: any) => {
+                const mTicket = m.ticketNumber;
+                if (targetTicket && mTicket) {
+                  return String(mTicket) !== String(targetTicket);
+                }
                 const mId = m.customerId || m.id;
                 const mPhone = (m.mobile || m.phone || '').replace(/\D/g, '');
                 const targetPhone = (cust.mobile || cust.phone || '').replace(/\D/g, '');
@@ -1758,6 +1775,19 @@ export const AdminDashboard = () => {
       localStorage.setItem('mockChitGroups', JSON.stringify(updatedGroups));
       setChitGroups(updatedGroups);
 
+      // 3. Remove only specific ticket from chitGroupMemberships
+      const diskMemberships = JSON.parse(localStorage.getItem('chitGroupMemberships') || '[]');
+      const updatedMemberships = diskMemberships.filter((m: any) => {
+        const matchesGroup = (targetGroupId && m.groupId === targetGroupId) || (targetGroupCode && m.groupId === targetGroupCode) || (targetGroupName && (m.groupName === targetGroupName || m.groupId === targetGroupName));
+        if (!matchesGroup) return true;
+        if (targetTicket && m.ticketNumber) {
+          return String(m.ticketNumber) !== String(targetTicket);
+        }
+        const mId = m.customerId || m.id;
+        return mId !== targetId;
+      });
+      localStorage.setItem('chitGroupMemberships', JSON.stringify(updatedMemberships));
+
       // Keep activeGroup / selectedGroup updated in state
       const refreshedActive = updatedGroups.find((g: any) => 
         (targetGroupId && g.id === targetGroupId) || (targetGroupCode && g.code === targetGroupCode) || (targetGroupName && g.name === targetGroupName)
@@ -1765,15 +1795,6 @@ export const AdminDashboard = () => {
       if (refreshedActive) {
         setSelectedGroup(refreshedActive);
       }
-
-      // 3. Update chitGroupMemberships
-      const diskMemberships = JSON.parse(localStorage.getItem('chitGroupMemberships') || '[]');
-      const updatedMemberships = diskMemberships.filter((m: any) => {
-        const isTargetGroup = (targetGroupId && m.groupId === targetGroupId) || (targetGroupName && m.groupName === targetGroupName);
-        const isTargetMember = m.customerId === targetId || (m.mobile && cust.mobile && m.mobile.replace(/\D/g, '') === cust.mobile.replace(/\D/g, ''));
-        return !(isTargetGroup && isTargetMember);
-      });
-      localStorage.setItem('chitGroupMemberships', JSON.stringify(updatedMemberships));
 
       // 4. Update backend if customer exists
       fetchClient(`/customers/${targetId}`, {
@@ -2638,34 +2659,88 @@ export const AdminDashboard = () => {
                 {/* Duration & Due Date */}
                 <div className="grid grid-cols-2 gap-3">
                   <div>
-                    <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">
-                      3. Duration (Months) *
-                    </label>
+                    <div className="flex items-center justify-between mb-1.5">
+                      <label className="block text-xs font-bold uppercase tracking-wider text-slate-700">
+                        3. Duration (Months) *
+                      </label>
+                      <div className="flex gap-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCustomerEnrollMonths('20');
+                            const chitVal = Number(customChitValue) || 0;
+                            setCustomerEnrollInstallment(chitVal > 0 ? Math.round(chitVal / 20).toString() : '');
+                          }}
+                          className={`text-[10px] font-bold px-1.5 py-0.5 rounded border transition-colors ${
+                            customerEnrollMonths === '20' ? 'bg-amber-100 text-amber-900 border-amber-300' : 'bg-slate-50 text-slate-600 border-slate-200'
+                          }`}
+                        >
+                          20M
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCustomerEnrollMonths('25');
+                            const chitVal = Number(customChitValue) || 0;
+                            setCustomerEnrollInstallment(chitVal > 0 ? Math.round(chitVal / 25).toString() : '');
+                          }}
+                          className={`text-[10px] font-bold px-1.5 py-0.5 rounded border transition-colors ${
+                            customerEnrollMonths === '25' ? 'bg-amber-100 text-amber-900 border-amber-300' : 'bg-slate-50 text-slate-600 border-slate-200'
+                          }`}
+                        >
+                          25M
+                        </button>
+                      </div>
+                    </div>
                     <input
-                      type="number"
-                      min="1"
+                      type="text"
                       className="w-full border border-slate-300 rounded-xl px-3 py-2 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-amber-500"
                       value={customerEnrollMonths}
                       onChange={(e) => {
-                        const m = e.target.value;
+                        const m = e.target.value.replace(/\D/g, '');
                         setCustomerEnrollMonths(m);
                         const chitVal = Number(customChitValue) || 0;
                         const monthsNum = Number(m) || 20;
                         setCustomerEnrollInstallment(chitVal > 0 && monthsNum > 0 ? Math.round(chitVal / monthsNum).toString() : '');
                       }}
+                      placeholder="e.g. 20 or 25"
                     />
                   </div>
 
                   <div>
                     <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">
-                      First Due Date *
+                      First Due Date (Typing & Calendar) *
                     </label>
-                    <input
-                      type="date"
-                      className="w-full border border-slate-300 rounded-xl px-3 py-2 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-amber-500"
-                      value={dueDate}
-                      onChange={(e) => setDueDate(e.target.value)}
-                    />
+                    <div className="relative">
+                      <input
+                        type="text"
+                        placeholder="YYYY-MM-DD"
+                        className="w-full border border-slate-300 rounded-xl pl-3 pr-10 py-2 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-amber-500 font-mono"
+                        value={dueDate}
+                        onChange={(e) => setDueDate(e.target.value)}
+                      />
+                      <input
+                        type="date"
+                        id="adminEnrollDatePicker"
+                        value={dueDate && dueDate.length === 10 ? dueDate : ''}
+                        onChange={(e) => setDueDate(e.target.value)}
+                        className="sr-only"
+                        tabIndex={-1}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const picker = document.getElementById('adminEnrollDatePicker') as HTMLInputElement;
+                          if (picker) {
+                            try { picker.showPicker(); } catch { picker.focus(); }
+                          }
+                        }}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-amber-600 p-1"
+                        title="Open Calendar Picker"
+                      >
+                        <Calendar className="w-4 h-4" />
+                      </button>
+                    </div>
                   </div>
                 </div>
 

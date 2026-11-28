@@ -124,7 +124,7 @@ export const buildCustomerChitSchedule = (params: {
     else scheme = 'Regular';
   }
 
-  // Joining / start date determination
+  // Joining / start date & First Due Date determination
   const joiningDateIso = chit?.joiningDate || chit?.createdAt || new Date().toISOString();
   const startDate = new Date(joiningDateIso);
   if (isNaN(startDate.getTime())) {
@@ -133,8 +133,21 @@ export const buildCustomerChitSchedule = (params: {
 
   // Due Day determination (default 15)
   let dueDayOfMonth = 15;
-  if (chit?.dueDate) {
-    const parts = chit.dueDate.split('-');
+  let firstDueYear: number | null = null;
+  let firstDueMonth: number | null = null;
+  let firstDueDay: number = 15;
+
+  const explicitDueDate = chit?.firstDueDate || chit?.dueDate;
+  if (explicitDueDate) {
+    const parsedDue = new Date(explicitDueDate);
+    if (!isNaN(parsedDue.getTime())) {
+      firstDueYear = parsedDue.getFullYear();
+      firstDueMonth = parsedDue.getMonth();
+      firstDueDay = parsedDue.getDate();
+      dueDayOfMonth = firstDueDay;
+    }
+  } else if (chit?.dueDate) {
+    const parts = String(chit.dueDate).split('-');
     if (parts.length >= 3) {
       const d = parseInt(parts[2], 10);
       if (!isNaN(d) && d >= 1 && d <= 31) dueDayOfMonth = d;
@@ -210,7 +223,9 @@ export const buildCustomerChitSchedule = (params: {
   const groupIdentifierLower = groupId.toLowerCase();
   const groupNameLower = groupName.toLowerCase();
 
-  // Filter credit payments for this customer and this group
+  const chTicketNo = ticketNumber ? String(ticketNumber).trim() : null;
+
+  // Filter credit payments for this customer and this group with multi-chit ticket isolation
   const matchedPayments = rawLedger
     .filter((t: any) => {
       if (t.type !== 'CREDIT' && t.category !== 'INSTALLMENT') return false;
@@ -233,7 +248,24 @@ export const buildCustomerChitSchedule = (params: {
         desc.includes(groupIdentifierLower) ||
         desc.includes(groupNameLower);
 
-      return matchesCustomer && matchesGroup;
+      if (!matchesCustomer || !matchesGroup) return false;
+
+      // Multi-chit isolation: if ledger transaction or reference specifies ticket number, verify it matches
+      const tTicketNo = t.ticketNumber ? String(t.ticketNumber).trim() : null;
+      if (tTicketNo && chTicketNo && tTicketNo !== chTicketNo) {
+        return false;
+      }
+      if (t.chitId && chit?.id && String(t.chitId) !== String(chit.id)) {
+        return false;
+      }
+      if (chTicketNo && ref.includes('#')) {
+        const ticketMatch = ref.match(/#(\d+)/);
+        if (ticketMatch && ticketMatch[1] !== chTicketNo) {
+          return false;
+        }
+      }
+
+      return true;
     })
     .sort((a: any, b: any) => new Date(a.date).getTime() - new Date(b.date).getTime());
 
@@ -280,9 +312,10 @@ export const buildCustomerChitSchedule = (params: {
   let currentDueMonthIndex = 1;
 
   for (let m = 1; m <= totalDurationMonths; m++) {
-    // Customers start making monthly payments from the next month after joining/registration
-    // e.g., Joining in October 2026 starts Month 1 in November 2026 on the dueDayOfMonth
-    const rowDate = new Date(startDate.getFullYear(), startDate.getMonth() + m, dueDayOfMonth);
+    // Use explicit First Due Date if configured (Month 1 begins on that exact date/month); otherwise default to next month after registration
+    const rowDate = (firstDueYear !== null && firstDueMonth !== null)
+      ? new Date(firstDueYear, firstDueMonth + (m - 1), firstDueDay)
+      : new Date(startDate.getFullYear(), startDate.getMonth() + m, dueDayOfMonth);
     const dueDateIso = rowDate.toISOString().split('T')[0];
     const dueDateFormatted = rowDate.toLocaleDateString('en-IN', {
       day: 'numeric',

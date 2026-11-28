@@ -50,6 +50,8 @@ export const ChitGroupDetail = () => {
   const [schemeInput, setSchemeInput] = useState('Regular');
   const [customChitValueInput, setCustomChitValueInput] = useState('');
   const [customInstallmentInput, setCustomInstallmentInput] = useState('');
+  const [durationInput, setDurationInput] = useState('20');
+  const [firstDueDateInput, setFirstDueDateInput] = useState(() => new Date().toISOString().split('T')[0]);
   const [joiningDateInput, setJoiningDateInput] = useState(() => new Date().toISOString().split('T')[0]);
 
   // Plan filtering & search in members tab
@@ -314,11 +316,15 @@ export const ChitGroupDetail = () => {
   }, [group, customers, groupRefreshTrigger]);
 
   const isMemberPaid = (m: any) => {
-    return ledger.some((t: any) =>
-      (t.type === 'CREDIT' || t.category === 'INSTALLMENT') &&
-      ((t.reference?.includes(m.customerId) || t.reference?.includes(m.customerName) || t.description?.includes(m.customerName) || t.description?.includes(m.customerId) || t.customerName === m.customerName || t.customerId === m.customerId) &&
-        (t.reference?.includes(group.id) || t.reference?.includes(group.name) || t.description?.includes(group.id) || t.description?.includes(group.name) || t.groupId === group.id || t.chitGroup === group.name))
-    );
+    return ledger.some((t: any) => {
+      if (t.type !== 'CREDIT' && t.category !== 'INSTALLMENT') return false;
+      const matchesGroup = (t.reference?.includes(group.id) || t.reference?.includes(group.name) || t.description?.includes(group.id) || t.description?.includes(group.name) || t.groupId === group.id || t.chitGroup === group.name);
+      if (!matchesGroup) return false;
+      const matchesCust = (t.reference?.includes(m.customerId) || t.reference?.includes(m.customerName) || t.description?.includes(m.customerName) || t.description?.includes(m.customerId) || t.customerName === m.customerName || t.customerId === m.customerId);
+      if (!matchesCust) return false;
+      if (t.ticketNumber && m.ticketNumber && String(t.ticketNumber) !== String(m.ticketNumber)) return false;
+      return true;
+    });
   };
 
   const paidMembersCount = groupMembers.filter(isMemberPaid).length;
@@ -390,6 +396,8 @@ export const ChitGroupDetail = () => {
     setSchemeInput(isAuction ? 'Auction' : group?.type?.includes('FIX') ? 'Fixed' : 'Regular');
     setCustomChitValueInput(String(chitValue || 100000));
     setCustomInstallmentInput(String(installmentPerMember || 5000));
+    setDurationInput(String(group?.duration || group?.months || 20));
+    setFirstDueDateInput(new Date().toISOString().split('T')[0]);
     setSelectedCustomer(null);
     setMemberSearchQuery('');
     setManageMembersModalTab(targetTab);
@@ -427,7 +435,9 @@ export const ChitGroupDetail = () => {
     const cleanChitVal = Number(String(customChitValueInput).replace(/\D/g, ''));
     const cleanInstVal = Number(String(customInstallmentInput).replace(/\D/g, ''));
     const finalChitValue = cleanChitVal > 0 ? cleanChitVal : (Number(chitValue) || 100000);
-    const finalInstallment = cleanInstVal > 0 ? cleanInstVal : (duration > 0 ? Math.round(finalChitValue / duration) : (Number(installmentPerMember) || 5000));
+    const finalDuration = Number(durationInput) || duration || 20;
+    const finalInstallment = cleanInstVal > 0 ? cleanInstVal : (finalDuration > 0 ? Math.round(finalChitValue / finalDuration) : (Number(installmentPerMember) || 5000));
+    const effectiveFirstDueDate = firstDueDateInput || joiningDateInput;
 
     // 1. Add to chitGroupMemberships in localStorage
     const existingMemberships = JSON.parse(localStorage.getItem('chitGroupMemberships') || '[]');
@@ -440,11 +450,14 @@ export const ChitGroupDetail = () => {
       mobile: custMobile,
       ticketNumber: ticketNo,
       scheme: schemeInput,
-      duration: duration,
+      duration: finalDuration,
+      months: finalDuration,
       chitValue: finalChitValue,
       monthlyInstallment: finalInstallment,
       joiningDate: joiningDateInput,
       joinedAt: joiningDateInput,
+      firstDueDate: effectiveFirstDueDate,
+      dueDate: effectiveFirstDueDate,
       status: 'ACTIVE'
     };
     localStorage.setItem('chitGroupMemberships', JSON.stringify([newMembership, ...existingMemberships]));
@@ -458,9 +471,12 @@ export const ChitGroupDetail = () => {
       chitValue: finalChitValue,
       monthlyInstallment: finalInstallment,
       ticketNumber: ticketNo,
-      duration: duration,
+      duration: finalDuration,
+      months: finalDuration,
       scheme: schemeInput,
       joiningDate: joiningDateInput,
+      firstDueDate: effectiveFirstDueDate,
+      dueDate: effectiveFirstDueDate,
       status: 'ACTIVE'
     };
 
@@ -621,12 +637,12 @@ export const ChitGroupDetail = () => {
       const mGId = String(mem.groupId || '').trim().toLowerCase();
       const mGName = String(mem.groupName || '').trim().toLowerCase();
       const isThisGroup = mGId === targetGId || mGName === targetGName;
-      const isThisMember = String(mem.ticketNumber) === String(ticketNo) || mem.customerId === m.customerId;
+      const isThisMember = String(mem.ticketNumber) === String(ticketNo);
       return !(isThisGroup && isThisMember);
     });
     localStorage.setItem('chitGroupMemberships', JSON.stringify(filteredMems));
 
-    // 2. Remove chit from customer chits in mockCustomers
+    // 2. Remove only this specific chit/ticket from customer chits in mockCustomers
     const storedCusts = JSON.parse(localStorage.getItem('mockCustomers') || '[]');
     const updatedCusts = storedCusts.map((c: any) => {
       if (c.id === m.customerId || c.customerCode === m.customerId || c.mongoId === m.customerId) {
@@ -648,12 +664,12 @@ export const ChitGroupDetail = () => {
     });
     localStorage.setItem('mockCustomers', JSON.stringify(updatedCusts));
 
-    // 3. Update mockChitGroups
+    // 3. Update mockChitGroups - isolate by ticketNumber
     const storedGroups = JSON.parse(localStorage.getItem('mockChitGroups') || '[]');
     const updatedGroups = storedGroups.map((g: any) => {
       if (g.id === group.id || g.name === group.name || g.code === group.id) {
         const enrolled = Array.isArray(g.enrolledMembers) ? g.enrolledMembers : [];
-        const nextEnrolled = enrolled.filter((mem: any) => String(mem.ticketNumber) !== String(ticketNo) && mem.customerId !== m.customerId);
+        const nextEnrolled = enrolled.filter((mem: any) => String(mem.ticketNumber) !== String(ticketNo));
         return {
           ...g,
           filled: nextEnrolled.length,
@@ -1647,18 +1663,134 @@ export const ChitGroupDetail = () => {
                   </div>
                 </div>
 
+                {/* Duration & First Due Date */}
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider">
+                        Duration (Months) *
+                      </label>
+                      <div className="flex gap-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDurationInput('20');
+                            const cleanChitVal = Number(String(customChitValueInput).replace(/\D/g, '')) || Number(chitValue || 100000);
+                            setCustomInstallmentInput(String(Math.round(cleanChitVal / 20)));
+                          }}
+                          className={`text-[10px] font-bold px-1.5 py-0.5 rounded border transition-colors ${
+                            durationInput === '20' ? 'bg-blue-100 text-blue-900 border-blue-300' : 'bg-slate-50 text-slate-600 border-slate-200'
+                          }`}
+                        >
+                          20M
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDurationInput('25');
+                            const cleanChitVal = Number(String(customChitValueInput).replace(/\D/g, '')) || Number(chitValue || 100000);
+                            setCustomInstallmentInput(String(Math.round(cleanChitVal / 25)));
+                          }}
+                          className={`text-[10px] font-bold px-1.5 py-0.5 rounded border transition-colors ${
+                            durationInput === '25' ? 'bg-blue-100 text-blue-900 border-blue-300' : 'bg-slate-50 text-slate-600 border-slate-200'
+                          }`}
+                        >
+                          25M
+                        </button>
+                      </div>
+                    </div>
+                    <input
+                      type="text"
+                      value={durationInput}
+                      onChange={(e) => {
+                        const m = e.target.value.replace(/\D/g, '');
+                        setDurationInput(m);
+                        const cleanChitVal = Number(String(customChitValueInput).replace(/\D/g, '')) || Number(chitValue || 100000);
+                        const monthsNum = Number(m) || 20;
+                        if (cleanChitVal > 0 && monthsNum > 0) {
+                          setCustomInstallmentInput(String(Math.round(cleanChitVal / monthsNum)));
+                        }
+                      }}
+                      required
+                      placeholder="e.g. 20 or 25"
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
+                      First Due Date (Typing & Picker) *
+                    </label>
+                    <div className="relative">
+                      <input
+                        type="text"
+                        placeholder="YYYY-MM-DD"
+                        value={firstDueDateInput}
+                        onChange={(e) => setFirstDueDateInput(e.target.value)}
+                        required
+                        className="w-full px-3 py-2 pr-9 rounded-xl border border-slate-200 text-xs font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600 font-mono"
+                      />
+                      <input
+                        type="date"
+                        id="enrollGroupFirstDueDate"
+                        value={firstDueDateInput.length === 10 ? firstDueDateInput : ''}
+                        onChange={(e) => setFirstDueDateInput(e.target.value)}
+                        className="sr-only"
+                        tabIndex={-1}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const picker = document.getElementById('enrollGroupFirstDueDate') as HTMLInputElement;
+                          if (picker) {
+                            try { picker.showPicker(); } catch { picker.focus(); }
+                          }
+                        }}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-blue-600 p-0.5"
+                        title="Pick Date"
+                      >
+                        <Calendar className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
                 {/* Joining Date */}
                 <div>
                   <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
-                    Joining Date *
+                    Joining Date (Typing & Picker) *
                   </label>
-                  <input
-                    type="date"
-                    value={joiningDateInput}
-                    onChange={(e) => setJoiningDateInput(e.target.value)}
-                    required
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
-                  />
+                  <div className="relative">
+                    <input
+                      type="text"
+                      placeholder="YYYY-MM-DD"
+                      value={joiningDateInput}
+                      onChange={(e) => setJoiningDateInput(e.target.value)}
+                      required
+                      className="w-full px-3 py-2 pr-9 rounded-xl border border-slate-200 text-xs font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600 font-mono"
+                    />
+                    <input
+                      type="date"
+                      id="enrollGroupJoiningDate"
+                      value={joiningDateInput.length === 10 ? joiningDateInput : ''}
+                      onChange={(e) => setJoiningDateInput(e.target.value)}
+                      className="sr-only"
+                      tabIndex={-1}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const picker = document.getElementById('enrollGroupJoiningDate') as HTMLInputElement;
+                        if (picker) {
+                          try { picker.showPicker(); } catch { picker.focus(); }
+                        }
+                      }}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-blue-600 p-0.5"
+                      title="Pick Date"
+                    >
+                      <Calendar className="w-4 h-4" />
+                    </button>
+                  </div>
                 </div>
 
                 {/* Submit Buttons */}

@@ -6,7 +6,7 @@ import {
   User, Phone, MapPin, Building, 
   Wallet, FileText, AlertCircle, CheckCircle2,
   Calendar, Mail, CreditCard, Activity, ArrowUpRight, ArrowDownRight, Clock, Layers, X, Users, BookOpen, Download, Award,
-  Eye, ExternalLink, Printer, Landmark, Filter, UserX, UserCheck, Pencil, Check, Receipt
+  Eye, ExternalLink, Printer, Landmark, Filter, UserX, UserCheck, Pencil, Check, Receipt, Edit2
 } from 'lucide-react';
 import { cn } from '../../../utils/cn';
 import { fetchClient } from '../../../api/client';
@@ -77,6 +77,85 @@ export const CustomerProfile = () => {
   const [isStatusConfirmModalOpen, setIsStatusConfirmModalOpen] = useState(false);
   const [statusActionLoading, setStatusActionLoading] = useState(false);
   const [statusActionSuccess, setStatusActionSuccess] = useState<string | null>(null);
+
+  // Customer Name Edit States
+  const [isEditNameModalOpen, setIsEditNameModalOpen] = useState(false);
+  const [editNameInput, setEditNameInput] = useState('');
+  const [isUpdatingName, setIsUpdatingName] = useState(false);
+  const [nameUpdateSuccess, setNameUpdateSuccess] = useState<string | null>(null);
+
+  const resolveRealGroupName = (ch: any) => {
+    if (ch.groupName && !ch.groupName.startsWith('CG-')) return ch.groupName;
+    try {
+      const allGroups = JSON.parse(localStorage.getItem('mockChitGroups') || '[]');
+      const match = allGroups.find((g: any) => 
+        g.id === ch.groupId || g.code === ch.groupId || g.name === ch.groupId || g.id === ch.id
+      );
+      if (match?.name) return match.name;
+    } catch {}
+    if (ch.groupName) return ch.groupName;
+    return ch.groupId || 'Chit Group';
+  };
+
+  const handleSaveCustomerName = async () => {
+    if (!editNameInput.trim()) {
+      alert('Please enter a valid customer name.');
+      return;
+    }
+    setIsUpdatingName(true);
+    const newName = editNameInput.trim();
+    const targetId = customer?.id || customer?.customerCode || id;
+
+    try {
+      // 1. Update mockCustomers
+      const stored = JSON.parse(localStorage.getItem('mockCustomers') || '[]');
+      const updated = stored.map((c: any) => {
+        if (c.id === targetId || c.customerCode === targetId || c.mongoId === targetId) {
+          return { ...c, name: newName, fullName: newName };
+        }
+        return c;
+      });
+      localStorage.setItem('mockCustomers', JSON.stringify(updated));
+
+      // 2. Update chitGroupMemberships
+      const mems = JSON.parse(localStorage.getItem('chitGroupMemberships') || '[]');
+      const updatedMems = mems.map((m: any) => {
+        if (m.customerId === targetId) {
+          return { ...m, customerName: newName };
+        }
+        return m;
+      });
+      localStorage.setItem('chitGroupMemberships', JSON.stringify(updatedMems));
+
+      // 3. Update ledgerTransactions
+      const txns = JSON.parse(localStorage.getItem('ledgerTransactions') || '[]');
+      const updatedTxns = txns.map((t: any) => {
+        if (t.customerId === targetId) {
+          return { ...t, customerName: newName };
+        }
+        return t;
+      });
+      localStorage.setItem('ledgerTransactions', JSON.stringify(updatedTxns));
+
+      // 4. Update backend if target exists
+      if (customer?.mongoId || targetId) {
+        try {
+          await fetchClient(`/customers/${customer?.mongoId || targetId}`, {
+            method: 'PATCH',
+            body: JSON.stringify({ fullName: newName, name: newName })
+          });
+        } catch {}
+      }
+
+      setCustomer((prev: any) => prev ? { ...prev, name: newName, fullName: newName } : prev);
+      setIsEditNameModalOpen(false);
+      setNameUpdateSuccess(`Customer name updated to "${newName}" successfully.`);
+      setTimeout(() => setNameUpdateSuccess(null), 3500);
+      window.dispatchEvent(new Event('storage'));
+    } finally {
+      setIsUpdatingName(false);
+    }
+  };
 
   const handleApproveAccount = async () => {
     if (!customer) return;
@@ -1219,8 +1298,19 @@ export const CustomerProfile = () => {
             </div>
             
             <div className="mb-2">
-              <div className="flex items-center gap-2 mb-1">
+              <div className="flex items-center gap-2 mb-1 flex-wrap">
                 <h2 className="text-xl font-bold text-neutral-900">{displayName}</h2>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditNameInput(displayName);
+                    setIsEditNameModalOpen(true);
+                  }}
+                  className="p-1 text-slate-400 hover:text-blue-600 rounded-lg hover:bg-slate-100 transition-colors cursor-pointer"
+                  title="Edit Customer Name"
+                >
+                  <Edit2 className="w-4 h-4" />
+                </button>
                 {customer?.status === 'INACTIVE' || customer?.status === 'DEACTIVATED' ? (
                   <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-bold bg-danger/10 text-danger border border-danger/20">
                     <UserX className="w-3.5 h-3.5 text-danger" />
@@ -1235,6 +1325,12 @@ export const CustomerProfile = () => {
                   <CheckCircle2 className="w-5 h-5 text-success" />
                 )}
               </div>
+              {nameUpdateSuccess && (
+                <div className="mb-2 p-2 bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-lg text-xs font-bold flex items-center gap-1.5 animate-in fade-in">
+                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                  <span>{nameUpdateSuccess}</span>
+                </div>
+              )}
               <div className="flex items-center gap-2 flex-wrap">
                 <p className="text-sm font-medium text-primary-900 bg-primary-50 inline-flex px-2 py-0.5 rounded">
                   {displayId}
@@ -1553,9 +1649,10 @@ export const CustomerProfile = () => {
               {customer.chits.map((ch: any) => {
                 const grpId = ch.groupId || ch.groupName;
                 const isSelected = selectedGroupScope === grpId;
+                const realName = resolveRealGroupName(ch);
                 return (
                   <button
-                    key={grpId}
+                    key={`${grpId}-${ch.ticketNumber || ''}`}
                     onClick={() => {
                       setSelectedGroupScope(grpId);
                       setSearchParams(prev => {
@@ -1571,7 +1668,8 @@ export const CustomerProfile = () => {
                         : "bg-neutral-50 hover:bg-neutral-100 text-neutral-700 border-neutral-200"
                     )}
                   >
-                    <span>{grpId}</span>
+                    <span className="font-extrabold">{realName}</span>
+                    <span className="text-[10px] opacity-80">(#{ch.ticketNumber || '1'})</span>
                   </button>
                 );
               })}
@@ -1824,8 +1922,12 @@ export const CustomerProfile = () => {
                         <Layers className="w-6 h-6" />
                       </div>
                       <div>
-                        <h4 className="text-lg font-bold text-slate-800">{chit.groupId}</h4>
-                        <p className="text-sm font-medium text-slate-500">{chit.scheme}</p>
+                        <h4 className="text-xl font-black text-slate-900 tracking-tight">{resolveRealGroupName(chit)}</h4>
+                        <div className="flex items-center gap-2 mt-0.5">
+                          <span className="text-xs font-semibold text-slate-500 font-mono">Code: {chit.groupId}</span>
+                          <span className="text-slate-300">•</span>
+                          <span className="text-xs font-bold text-amber-700 bg-amber-50 px-2 py-0.5 rounded-full border border-amber-200">{chit.scheme}</span>
+                        </div>
                       </div>
                     </div>
                     
@@ -3054,6 +3156,76 @@ export const CustomerProfile = () => {
                 )}
               </button>
             </div>
+          </div>
+        </div>
+      )}
+      {/* Edit Customer Name Modal */}
+      {isEditNameModalOpen && (
+        <div className="fixed inset-0 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4 z-50 animate-in fade-in duration-150">
+          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md overflow-hidden border border-slate-200 animate-in zoom-in-95 duration-150">
+            <div className="px-6 py-4 bg-slate-50 border-b border-slate-100 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Edit2 className="w-4 h-4 text-primary-700" />
+                <h3 className="text-sm font-bold text-slate-900">Edit Customer Directory Name</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsEditNameModalOpen(false)}
+                className="text-slate-400 hover:text-slate-600 p-1 rounded-lg"
+              >
+                ✕
+              </button>
+            </div>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                handleSaveCustomerName();
+              }}
+              className="p-6 space-y-4"
+            >
+              <div>
+                <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">
+                  Customer Full Name *
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={editNameInput}
+                  onChange={(e) => setEditNameInput(e.target.value)}
+                  placeholder="Enter updated customer full name"
+                  className="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl text-sm font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-primary-500"
+                  autoFocus
+                />
+                <p className="text-[11px] text-slate-500 mt-1.5">
+                  This updates the name across the customer directory, member allocations, passbooks, and payment ledgers.
+                </p>
+              </div>
+
+              <div className="pt-3 border-t border-slate-100 flex justify-end gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setIsEditNameModalOpen(false)}
+                  className="px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-100 rounded-xl"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isUpdatingName || !editNameInput.trim()}
+                  className="px-5 py-2 bg-primary-900 hover:bg-primary-800 disabled:opacity-50 text-white text-xs font-bold rounded-xl shadow-xs transition-all flex items-center gap-1.5"
+                >
+                  {isUpdatingName ? (
+                    <span>Saving...</span>
+                  ) : (
+                    <>
+                      <Check className="w-4 h-4" />
+                      <span>Save Name</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

@@ -43,6 +43,7 @@ export const CustomerList = () => {
 
   // Modal state for assigning or updating customer plan
   const [editingCustomer, setEditingCustomer] = useState<any | null>(null);
+  const [editCustomerName, setEditCustomerName] = useState<string>('');
   const [assignScheme, setAssignScheme] = useState<'Auction' | 'Fixed' | 'Regular'>('Auction');
   const [assignGroup, setAssignGroup] = useState<string>('');
   const [assignChitValue, setAssignChitValue] = useState<string>('100000');
@@ -230,8 +231,11 @@ export const CustomerList = () => {
       }
 
       // Search filters
-      if (searchName && !String(c.name || '').toLowerCase().includes(searchName.toLowerCase())) return false;
-      if (searchMobile && !String(c.phone || c.mobile || '').includes(searchMobile)) return false;
+      const custName = String(c.fullName || c.name || '').toLowerCase();
+      if (searchName && !custName.includes(searchName.toLowerCase().trim())) return false;
+      const cleanMobile = String(c.phone || c.mobile || '').replace(/\D/g, '');
+      const cleanSearch = searchMobile.replace(/\D/g, '');
+      if (cleanSearch && !cleanMobile.includes(cleanSearch)) return false;
       if (searchAadhar && !String(c.aadhar || '').replace(/\s/g, '').includes(searchAadhar.replace(/\s/g, ''))) return false;
       if (searchPan && !String(c.pan || '').toLowerCase().includes(searchPan.toLowerCase())) return false;
 
@@ -285,6 +289,7 @@ export const CustomerList = () => {
   // Open modal to assign or change plan
   const handleOpenAssignModal = (customer: any) => {
     setEditingCustomer(customer);
+    setEditCustomerName(customer.name || customer.fullName || '');
     const existingScheme = customer.scheme || (customer.chits?.[0]?.scheme) || 'Auction';
     setAssignScheme(existingScheme);
     
@@ -450,6 +455,7 @@ export const CustomerList = () => {
     const monthsNum = Number(assignMonths) || 20;
     const installmentNum = Number(assignInstallment) || (monthsNum > 0 ? Math.round(chitValNum / monthsNum) : 5000);
     const groupNameStr = assignGroup.trim() || `${assignScheme} Series Plan`;
+    const finalCustName = editCustomerName.trim() || editingCustomer.name || editingCustomer.fullName;
 
     const updatedChit = {
       groupId: groupNameStr.replace(/\s+/g, '-').toUpperCase(),
@@ -467,6 +473,8 @@ export const CustomerList = () => {
       if (c.id === editingCustomer.id || (editingCustomer.mongoId && c.mongoId === editingCustomer.mongoId)) {
         return {
           ...c,
+          name: finalCustName,
+          fullName: finalCustName,
           scheme: assignScheme,
           interestedPlan: groupNameStr,
           chits: [updatedChit, ...(c.chits?.slice(1) || [])],
@@ -488,6 +496,7 @@ export const CustomerList = () => {
         if (m.customerId === editingCustomer.id || (cleanPhone && mPhone === cleanPhone)) {
           return {
             ...m,
+            customerName: finalCustName,
             scheme: assignScheme,
             groupName: groupNameStr,
             chitValue: chitValNum,
@@ -960,6 +969,20 @@ export const CustomerList = () => {
                 </div>
               ) : (
                 <div className="space-y-4 text-xs">
+                  {/* Customer Full Name Edit */}
+                  <div>
+                    <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">
+                      Customer Full Name *
+                    </label>
+                    <input
+                      type="text"
+                      className="w-full border border-slate-300 rounded-xl px-3 py-2 text-xs font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-primary-500"
+                      value={editCustomerName}
+                      onChange={(e) => setEditCustomerName(e.target.value)}
+                      placeholder="Enter customer full name"
+                    />
+                  </div>
+
                   {/* Scheme Selection */}
                   <div>
                     <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">

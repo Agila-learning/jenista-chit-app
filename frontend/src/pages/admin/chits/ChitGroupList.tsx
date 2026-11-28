@@ -281,30 +281,33 @@ export const ChitGroupList = () => {
   };
 
   const filteredGroups = useMemo(() => {
-    const list = groups.filter(g => {
-      // 1. Search term (Group Name or ID)
-      const matchesSearch = !searchTerm || 
-        g.id.toLowerCase().includes(searchTerm.toLowerCase()) || 
-        g.name.toLowerCase().includes(searchTerm.toLowerCase());
+    const list = groups.filter((g: any) => {
+      // 1. Search term (Group Name or ID or Code)
+      const q = searchTerm.toLowerCase().trim();
+      const gId = String(g.id || g.code || '').toLowerCase();
+      const gName = String(g.name || '').toLowerCase();
+      const matchesSearch = !q || gId.includes(q) || gName.includes(q);
       if (!matchesSearch) return false;
 
       // 2. Scheme Type Filter
       if (filterType) {
         const bd = getGroupBreakdown(g);
-        if (filterType === 'MULTI' && !(g.type === 'MULTI' || bd.isMulti)) return false;
-        if (filterType === 'REGULAR' && !(g.type === 'REGULAR' || bd.reg > 0)) return false;
-        if (filterType === 'FIXED' && !(g.type === 'FIXED' || bd.fix > 0)) return false;
-        if (filterType === 'AUCTION' && !(g.type === 'AUCTION' || bd.auc > 0)) return false;
+        const groupType = String(g.type || g.scheme || '').toUpperCase();
+        if (filterType === 'MULTI' && !(groupType.includes('MULTI') || bd.isMulti)) return false;
+        if (filterType === 'REGULAR' && !(groupType.includes('REGULAR') || groupType.includes('NORMAL') || bd.reg > 0)) return false;
+        if (filterType === 'FIXED' && !(groupType.includes('FIXED') || bd.fix > 0)) return false;
+        if (filterType === 'AUCTION' && !(groupType.includes('AUCTION') || bd.auc > 0)) return false;
       }
 
       // 3. Status Filter
-      if (filterStatus && g.status !== filterStatus) {
-        return false;
+      if (filterStatus) {
+        const gStat = String(g.status || '').toUpperCase();
+        if (gStat !== filterStatus.toUpperCase()) return false;
       }
 
       // 4. Value Range Filter
       if (filterValueRange) {
-        const val = g.value || 0;
+        const val = Number(g.value || (g.customerChitAmount ? Number(g.customerChitAmount) * Number(g.members || 20) : 0)) || 0;
         if (filterValueRange === 'under-1l' && val >= 100000) return false;
         if (filterValueRange === '1l-3l' && (val < 100000 || val > 300000)) return false;
         if (filterValueRange === '3l-5l' && (val < 300000 || val > 500000)) return false;
@@ -314,7 +317,7 @@ export const ChitGroupList = () => {
 
       // 5. Duration Filter
       if (filterDuration) {
-        const dur = g.duration || 0;
+        const dur = Number(g.duration || g.months || 20);
         if (filterDuration === 'short' && dur > 20) return false;
         if (filterDuration === 'medium' && (dur <= 20 || dur > 30)) return false;
         if (filterDuration === 'long' && dur <= 30) return false;
