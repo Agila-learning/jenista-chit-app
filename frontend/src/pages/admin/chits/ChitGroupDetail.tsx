@@ -397,7 +397,8 @@ export const ChitGroupDetail = () => {
     setCustomChitValueInput(String(chitValue || 100000));
     setCustomInstallmentInput(String(installmentPerMember || 5000));
     setDurationInput(String(group?.duration || group?.months || 20));
-    setFirstDueDateInput(new Date().toISOString().split('T')[0]);
+    const gStart = (group as any)?.startMonth || (group as any)?.startingMonth;
+    setFirstDueDateInput(gStart ? `${gStart}-15` : new Date().toISOString().split('T')[0]);
     setSelectedCustomer(null);
     setMemberSearchQuery('');
     setManageMembersModalTab(targetTab);
@@ -438,6 +439,7 @@ export const ChitGroupDetail = () => {
     const finalDuration = Number(durationInput) || duration || 20;
     const finalInstallment = cleanInstVal > 0 ? cleanInstVal : (finalDuration > 0 ? Math.round(finalChitValue / finalDuration) : (Number(installmentPerMember) || 5000));
     const effectiveFirstDueDate = firstDueDateInput || joiningDateInput;
+    const gStartMonth = (group as any)?.startMonth || (group as any)?.startingMonth || (effectiveFirstDueDate ? effectiveFirstDueDate.slice(0, 7) : undefined);
 
     // 1. Add to chitGroupMemberships in localStorage
     const existingMemberships = JSON.parse(localStorage.getItem('chitGroupMemberships') || '[]');
@@ -458,6 +460,7 @@ export const ChitGroupDetail = () => {
       joinedAt: joiningDateInput,
       firstDueDate: effectiveFirstDueDate,
       dueDate: effectiveFirstDueDate,
+      startMonth: gStartMonth,
       status: 'ACTIVE'
     };
     localStorage.setItem('chitGroupMemberships', JSON.stringify([newMembership, ...existingMemberships]));
@@ -477,6 +480,7 @@ export const ChitGroupDetail = () => {
       joiningDate: joiningDateInput,
       firstDueDate: effectiveFirstDueDate,
       dueDate: effectiveFirstDueDate,
+      startMonth: gStartMonth,
       status: 'ACTIVE'
     };
 
@@ -747,8 +751,21 @@ export const ChitGroupDetail = () => {
                 {group.status || 'ACTIVE'}
               </span>
             </div>
-            <p className="text-blue-200 text-xs sm:text-sm font-medium">
-              {group.id || group.code} • {isAuction ? 'Registered Auction Plan' : 'Fixed Collection Plan'} • {duration} Months
+            <p className="text-blue-200 text-xs sm:text-sm font-medium flex items-center flex-wrap gap-2">
+              <span>{group.id || group.code} • {isAuction ? 'Registered Auction Plan' : 'Fixed Collection Plan'} • {duration} Months</span>
+              {(group as any)?.startMonth && (
+                <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-amber-400 text-slate-950 font-black text-xs">
+                  Starts: {(() => {
+                    try {
+                      const parts = String((group as any).startMonth).split('-');
+                      const d = new Date(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1, 1);
+                      return d.toLocaleDateString('en-IN', { month: 'short', year: 'numeric' });
+                    } catch {
+                      return (group as any).startMonth;
+                    }
+                  })()}
+                </span>
+              )}
             </p>
           </div>
         </div>
@@ -1878,7 +1895,16 @@ export const ChitGroupDetail = () => {
               </div>
             ) : (
               /* Modal Form */
-              <form onSubmit={handleCollectSubmit} className="p-6 overflow-y-auto space-y-4 flex-1 text-xs sm:text-sm">
+              <form 
+                onSubmit={handleCollectSubmit} 
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && (e.target as HTMLElement).tagName !== 'BUTTON' && (e.target as HTMLElement).tagName !== 'TEXTAREA') {
+                    e.preventDefault();
+                    handleCollectSubmit(e);
+                  }
+                }}
+                className="p-6 overflow-y-auto space-y-4 flex-1 text-xs sm:text-sm"
+              >
                 {/* Member Selection */}
                 <div>
                   <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">

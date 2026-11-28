@@ -2,8 +2,8 @@ import { useState, useEffect } from 'react';
 import { useParams, Link, useSearchParams } from 'react-router-dom';
 import { Button } from '../../../components/common/Button';
 import { formatCurrency, formatDate } from '../../../utils/format';
-import { 
-  User, Phone, MapPin, Building, 
+import {
+  User, Phone, MapPin, Building,
   Wallet, FileText, AlertCircle, CheckCircle2,
   Calendar, Mail, CreditCard, Activity, ArrowUpRight, ArrowDownRight, Clock, Layers, X, Users, BookOpen, Download, Award,
   Eye, ExternalLink, Printer, Landmark, Filter, UserX, UserCheck, Pencil, Check, Receipt, Edit2
@@ -13,11 +13,11 @@ import { fetchClient } from '../../../api/client';
 import { printCashReceipt } from '../../../utils/receiptPrinter';
 import { downloadPassbookPDF } from '../../../utils/passbookPrinter';
 import { calculateFixedPlanSchedule } from '../../../utils/chitCalculations';
-import { 
-  getStoredBankAccounts, 
-  getStoredBankAssignments, 
-  assignBankToCustomer, 
-  resolveBankForPayment 
+import {
+  getStoredBankAccounts,
+  getStoredBankAssignments,
+  assignBankToCustomer,
+  resolveBankForPayment
 } from '../../../utils/bankAccountsData';
 import { isMockGroup } from '../../../utils/cleanMockData';
 import { addSystemNotification } from '../../../utils/notificationsData';
@@ -88,11 +88,11 @@ export const CustomerProfile = () => {
     if (ch.groupName && !ch.groupName.startsWith('CG-')) return ch.groupName;
     try {
       const allGroups = JSON.parse(localStorage.getItem('mockChitGroups') || '[]');
-      const match = allGroups.find((g: any) => 
+      const match = allGroups.find((g: any) =>
         g.id === ch.groupId || g.code === ch.groupId || g.name === ch.groupId || g.id === ch.id
       );
       if (match?.name) return match.name;
-    } catch {}
+    } catch { }
     if (ch.groupName) return ch.groupName;
     return ch.groupId || 'Chit Group';
   };
@@ -144,7 +144,7 @@ export const CustomerProfile = () => {
             method: 'PATCH',
             body: JSON.stringify({ fullName: newName, name: newName })
           });
-        } catch {}
+        } catch { }
       }
 
       setCustomer((prev: any) => prev ? { ...prev, name: newName, fullName: newName } : prev);
@@ -221,9 +221,9 @@ export const CustomerProfile = () => {
       const updatedCustomers = customers.map((c: any) => {
         const cPhone = (c.mobile || c.phone || '').replace(/\D/g, '');
         if (
-          c.id === targetId || 
-          c.mongoId === targetId || 
-          c.customerCode === targetId || 
+          c.id === targetId ||
+          c.mongoId === targetId ||
+          c.customerCode === targetId ||
           (phone && cPhone === phone)
         ) {
           return { ...c, status: newStatus };
@@ -263,8 +263,8 @@ export const CustomerProfile = () => {
     setStatusActionLoading(false);
     setIsStatusConfirmModalOpen(false);
     setStatusActionSuccess(
-      newStatus === 'INACTIVE' 
-        ? 'Customer deactivated successfully. App access has been restricted.' 
+      newStatus === 'INACTIVE'
+        ? 'Customer deactivated successfully. App access has been restricted.'
         : 'Customer reactivated successfully. App access has been restored.'
     );
     setTimeout(() => setStatusActionSuccess(null), 4000);
@@ -409,14 +409,14 @@ export const CustomerProfile = () => {
 
       // Calculate total verified payments directly from ledger transactions
       const ledger = JSON.parse(localStorage.getItem('ledgerTransactions') || '[]');
-      const customerLedgerCredits = ledger.filter((t: any) => 
-        (t.type === 'CREDIT' || t.category === 'INSTALLMENT') && 
+      const customerLedgerCredits = ledger.filter((t: any) =>
+        (t.type === 'CREDIT' || t.category === 'INSTALLMENT') &&
         (t.customerId === id || t.reference?.includes(id) || t.description?.includes(id))
       );
       const ledgerTotalPaid = customerLedgerCredits.reduce((sum: number, t: any) => sum + (Number(t.amount) || 0), 0);
 
-      const customerLedgerDebits = ledger.filter((t: any) => 
-        t.type === 'DEBIT' && 
+      const customerLedgerDebits = ledger.filter((t: any) =>
+        t.type === 'DEBIT' &&
         (t.customerId === id || t.reference?.includes(id) || t.description?.includes(id))
       );
       const ledgerTotalWithdrawn = customerLedgerDebits.reduce((sum: number, t: any) => sum + (Number(t.amount) || 0), 0);
@@ -460,9 +460,9 @@ export const CustomerProfile = () => {
       // 2. Query all local data sources for customer data
       // A. websiteLeads (e.g. Lead converted to customer)
       const storedLeads = JSON.parse(localStorage.getItem('websiteLeads') || '[]');
-      let matchedLead = storedLeads.find((l: any) => 
-        l.convertedCustomerId === id || 
-        l.id === id || 
+      let matchedLead = storedLeads.find((l: any) =>
+        l.convertedCustomerId === id ||
+        l.id === id ||
         (l.phone && (id.replace(/\D/g, '').length >= 10 && id.replace(/\D/g, '') === l.phone.replace(/\D/g, '')))
       );
 
@@ -473,31 +473,31 @@ export const CustomerProfile = () => {
           matchedLead.convertedCustomerId = id;
           try {
             localStorage.setItem('websiteLeads', JSON.stringify(storedLeads));
-          } catch (e) {}
+          } catch (e) { }
         }
       }
 
       // B. ledgerTransactions (check if real name or phone was recorded during transactions)
-      const ledgerTxnWithRealName = ledger.find((t: any) => 
-        (t.customerId === id || t.reference?.includes(id) || t.description?.includes(id)) && 
-        t.customerName && 
-        t.customerName.trim().toLowerCase() !== 'customer' && 
+      const ledgerTxnWithRealName = ledger.find((t: any) =>
+        (t.customerId === id || t.reference?.includes(id) || t.description?.includes(id)) &&
+        t.customerName &&
+        t.customerName.trim().toLowerCase() !== 'customer' &&
         t.customerName.trim().toLowerCase() !== 'n/a'
       );
 
       // C. withdrawalRequests
       const withdrawals = JSON.parse(localStorage.getItem('withdrawalRequests') || '[]');
-      const withdrawalWithRealName = withdrawals.find((w: any) => 
-        (w.customerId === id || w.customerCode === id) && 
-        w.customerName && 
+      const withdrawalWithRealName = withdrawals.find((w: any) =>
+        (w.customerId === id || w.customerCode === id) &&
+        w.customerName &&
         w.customerName.trim().toLowerCase() !== 'customer'
       );
 
       // D. paymentRequests
       const paymentReqs = JSON.parse(localStorage.getItem('paymentRequests') || '[]');
-      const payReqWithRealName = paymentReqs.find((p: any) => 
-        (p.customerId === id || p.customerCode === id) && 
-        p.customerName && 
+      const payReqWithRealName = paymentReqs.find((p: any) =>
+        (p.customerId === id || p.customerCode === id) &&
+        p.customerName &&
         p.customerName.trim().toLowerCase() !== 'customer'
       );
 
@@ -872,7 +872,7 @@ export const CustomerProfile = () => {
     const targetGroupId = selectedChitForPayment || selectedGroupScope;
     const targetMonthStr = paymentMonth && paymentMonth !== 'GENERAL' ? `Month ${paymentMonth}` : 'General Installment';
     const groupRef = targetGroupId && targetGroupId !== 'ALL' ? `${targetGroupId} (${targetMonthStr})` : targetMonthStr;
-    
+
     // Add to ledger
     const ledger = JSON.parse(localStorage.getItem('ledgerTransactions') || '[]');
     const newTxn = {
@@ -917,16 +917,16 @@ export const CustomerProfile = () => {
       pending: newPending,
       chits: updatedChits
     };
-    
+
     setCustomer(updatedCustomer);
-    
+
     // Update mockCustomers
     const saved = localStorage.getItem('mockCustomers');
     if (saved) {
       const parsed = JSON.parse(saved);
-      const newCustomers = parsed.map((c: any) => 
-        (c.id === customer.id || c.customerCode === customer.customerCode || c.mongoId === customer.mongoId) 
-          ? updatedCustomer 
+      const newCustomers = parsed.map((c: any) =>
+        (c.id === customer.id || c.customerCode === customer.customerCode || c.mongoId === customer.mongoId)
+          ? updatedCustomer
           : c
       );
       localStorage.setItem('mockCustomers', JSON.stringify(newCustomers));
@@ -999,7 +999,7 @@ export const CustomerProfile = () => {
 
   const displayActiveChits = customer?.chits?.length || customer?.activeChits || 0;
   const displayAgent = customer?.agent || 'System Admin';
-  
+
   const handlePrintReceiptSlip = (tx: any) => {
     printCashReceipt({
       receiptNo: tx.id,
@@ -1024,14 +1024,14 @@ export const CustomerProfile = () => {
       if (!isNaN(d.getTime())) {
         return d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
       }
-    } catch (e) {}
+    } catch (e) { }
     return String(dateVal);
   };
 
   // Helper to compile passbook transactions with running balance
   const getPassbookData = () => {
     const ledger = JSON.parse(localStorage.getItem('ledgerTransactions') || '[]');
-    let customerTxns = ledger.filter((t: any) => 
+    let customerTxns = ledger.filter((t: any) =>
       displayId !== 'N/A' && (t.reference?.includes(displayId) || t.description?.includes(displayId) || t.customerId === displayId)
     ).sort((a: any, b: any) => new Date(a.date).getTime() - new Date(b.date).getTime());
 
@@ -1142,7 +1142,7 @@ export const CustomerProfile = () => {
       const saved = localStorage.getItem('mockCustomers');
       if (saved) {
         const parsed = JSON.parse(saved);
-        const newCustomers = parsed.map((c: any) => 
+        const newCustomers = parsed.map((c: any) =>
           (c.id === displayId || c.mongoId === displayId || c.customerCode === displayId) ? updatedCustomer : c
         );
         localStorage.setItem('mockCustomers', JSON.stringify(newCustomers));
@@ -1204,10 +1204,10 @@ export const CustomerProfile = () => {
   const allRecentActivity = (() => {
     const ledger = JSON.parse(localStorage.getItem('ledgerTransactions') || '[]');
     const paymentReqs = JSON.parse(localStorage.getItem('paymentRequests') || '[]');
-    return ledger.filter((t: any) => 
+    return ledger.filter((t: any) =>
       (displayId !== 'N/A' && (t.reference?.includes(displayId) || t.description?.includes(displayId) || t.customerId === displayId))
     ).map((t: any) => {
-      const matchedReq = paymentReqs.find((r: any) => 
+      const matchedReq = paymentReqs.find((r: any) =>
         (r.customerId === t.customerId || (t.reference && t.reference.includes(r.customerId))) &&
         (r.paymentScreenshot || r.screenshotUrl)
       );
@@ -1232,12 +1232,12 @@ export const CustomerProfile = () => {
 
   // Group-scoped and overall calculations
   const scopedChits = (selectedGroupScope && selectedGroupScope !== 'ALL')
-    ? (customer?.chits || []).filter((ch: any) => 
-        ch.groupId === selectedGroupScope || 
-        ch.groupName === selectedGroupScope || 
-        (ch.groupId && ch.groupId.toLowerCase().includes(selectedGroupScope.toLowerCase())) ||
-        (ch.groupName && ch.groupName.toLowerCase().includes(selectedGroupScope.toLowerCase()))
-      )
+    ? (customer?.chits || []).filter((ch: any) =>
+      ch.groupId === selectedGroupScope ||
+      ch.groupName === selectedGroupScope ||
+      (ch.groupId && ch.groupId.toLowerCase().includes(selectedGroupScope.toLowerCase())) ||
+      (ch.groupName && ch.groupName.toLowerCase().includes(selectedGroupScope.toLowerCase()))
+    )
     : (customer?.chits || []);
 
   // Total Paid: scoped vs overall
@@ -1253,10 +1253,10 @@ export const CustomerProfile = () => {
   const displayTotalWithdrawn = (selectedGroupScope && selectedGroupScope !== 'ALL')
     ? Math.max(scopedChitsWithdrawnSum, scopedLedgerTotalWithdrawn)
     : Math.max(
-        Number(customer?.withdrawnAmount || 0),
-        (customer?.chits || []).filter((c: any) => c.isWithdrawn).reduce((s: number, c: any) => s + (Number(c.withdrawnAmount) || 0), 0),
-        allRecentActivity.filter((a: any) => a.type === 'debit').reduce((s: number, a: any) => s + (Number(a.amount) || 0), 0)
-      );
+      Number(customer?.withdrawnAmount || 0),
+      (customer?.chits || []).filter((c: any) => c.isWithdrawn).reduce((s: number, c: any) => s + (Number(c.withdrawnAmount) || 0), 0),
+      allRecentActivity.filter((a: any) => a.type === 'debit').reduce((s: number, a: any) => s + (Number(a.amount) || 0), 0)
+    );
 
   // Pending Dues: scoped vs overall
   // Calculate dynamic pending by comparing due installment against verified payments received
@@ -1290,13 +1290,13 @@ export const CustomerProfile = () => {
         <div className="bg-white rounded-xl shadow-sm border border-neutral-200 overflow-hidden">
           {/* Cover Photo / Top Accent */}
           <div className="h-24 bg-gradient-to-r from-primary-900 to-primary-700"></div>
-          
+
           <div className="px-6 pb-6 relative">
             {/* Avatar */}
             <div className="w-24 h-24 bg-white rounded-xl shadow-md border-4 border-white flex items-center justify-center -mt-12 mb-4">
               <User className="w-12 h-12 text-primary-200" />
             </div>
-            
+
             <div className="mb-2">
               <div className="flex items-center gap-2 mb-1 flex-wrap">
                 <h2 className="text-xl font-bold text-neutral-900">{displayName}</h2>
@@ -1384,7 +1384,7 @@ export const CustomerProfile = () => {
               </div>
             )}
           </div>
-          
+
           <div className="border-t border-neutral-100 px-6 py-5 bg-neutral-50/50 space-y-4">
             <h3 className="text-xs font-bold text-neutral-500 uppercase tracking-wider mb-2">Contact Info</h3>
             <div className="flex items-start gap-3">
@@ -1400,7 +1400,7 @@ export const CustomerProfile = () => {
               <div className="text-sm text-neutral-700 leading-relaxed">{displayAddress}</div>
             </div>
           </div>
-          
+
           <div className="border-t border-neutral-100 px-6 py-5 bg-neutral-50/50 space-y-4">
             <h3 className="text-xs font-bold text-neutral-500 uppercase tracking-wider mb-2">Account Info</h3>
             <div className="flex justify-between items-center text-sm">
@@ -1417,7 +1417,7 @@ export const CustomerProfile = () => {
             </div>
           </div>
         </div>
-        
+
         {/* Designated Receiving Bank Account for UPI/Bank Transfer */}
         {(() => {
           const firstGroupKey = customer?.chits?.[0]?.groupId || customer?.chits?.[0]?.groupName;
@@ -1455,9 +1455,8 @@ export const CustomerProfile = () => {
                     <span className="font-extrabold text-sm text-neutral-900 block">{resolvedBankResult.bank.bankName}</span>
                     <span className="text-[11px] text-neutral-500 font-medium">{resolvedBankResult.bank.accountHolderName}</span>
                   </div>
-                  <span className={`text-[9px] font-black uppercase px-2 py-0.5 rounded-full ${
-                    resolvedBankResult.scope === 'CUSTOMER' ? 'bg-primary-100 text-primary-900 border border-primary-200' : 'bg-neutral-100 text-neutral-600'
-                  }`}>
+                  <span className={`text-[9px] font-black uppercase px-2 py-0.5 rounded-full ${resolvedBankResult.scope === 'CUSTOMER' ? 'bg-primary-100 text-primary-900 border border-primary-200' : 'bg-neutral-100 text-neutral-600'
+                    }`}>
                     {resolvedBankResult.scope === 'CUSTOMER' ? 'Custom Customer' : 'Group / Default'}
                   </span>
                 </div>
@@ -1546,7 +1545,7 @@ export const CustomerProfile = () => {
               </button>
             )}
 
-            <button 
+            <button
               type="button"
               className="bg-emerald-600 hover:bg-emerald-700 text-white px-3.5 py-1.5 rounded-lg text-xs font-bold transition-colors flex items-center gap-1.5 shadow-xs"
               onClick={() => {
@@ -1566,7 +1565,7 @@ export const CustomerProfile = () => {
               <span>Add Past / Existing Record</span>
             </button>
 
-            <button 
+            <button
               className="bg-primary-600 text-white px-4 py-1.5 rounded-lg font-semibold hover:bg-primary-700 transition-colors text-xs sm:text-sm"
               onClick={() => {
                 if (selectedGroupScope && selectedGroupScope !== 'ALL') {
@@ -1617,7 +1616,7 @@ export const CustomerProfile = () => {
                   )}
                 </p>
                 <p className="text-[11px] text-neutral-500">
-                  {selectedGroupScope && selectedGroupScope !== 'ALL' 
+                  {selectedGroupScope && selectedGroupScope !== 'ALL'
                     ? `Showing passbook, payments, dues & transactions for ${selectedGroupScope} only to prevent payment confusions.`
                     : 'Showing aggregated summary of all enrollments, passbooks, and total payments across all groups.'}
                 </p>
@@ -1685,8 +1684,8 @@ export const CustomerProfile = () => {
               onClick={() => setActiveTab(tab.id)}
               className={cn(
                 "flex-1 px-6 py-2.5 text-sm font-semibold rounded-lg transition-all whitespace-nowrap",
-                activeTab === tab.id 
-                  ? "bg-primary-50 text-primary-900 shadow-sm" 
+                activeTab === tab.id
+                  ? "bg-primary-50 text-primary-900 shadow-sm"
                   : "text-neutral-500 hover:text-neutral-800 hover:bg-neutral-50"
               )}
             >
@@ -1723,8 +1722,8 @@ export const CustomerProfile = () => {
                   {selectedGroupScope && selectedGroupScope !== 'ALL' ? 'Group Scheme' : 'Active Chits'}
                 </p>
                 <h4 className="text-2xl font-bold text-neutral-900">
-                  {selectedGroupScope && selectedGroupScope !== 'ALL' 
-                    ? (scopedChits[0]?.scheme || 'Chit Plan') 
+                  {selectedGroupScope && selectedGroupScope !== 'ALL'
+                    ? (scopedChits[0]?.scheme || 'Chit Plan')
                     : displayActiveChitsCount}
                 </h4>
               </div>
@@ -1796,7 +1795,7 @@ export const CustomerProfile = () => {
                 <h3 className="text-lg font-bold text-neutral-900">Recent Activity</h3>
                 <Button variant="secondary" className="!py-1.5 !px-3 !text-xs !rounded-md">View All</Button>
               </div>
-              
+
               {recentActivity.length > 0 ? (
                 <div className="overflow-x-auto">
                   <table className="min-w-full divide-y divide-neutral-200">
@@ -1848,11 +1847,10 @@ export const CustomerProfile = () => {
                               )}
                               <button
                                 onClick={() => handlePrintReceiptSlip(act)}
-                                className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold rounded-lg border shadow-2xs transition-all hover:scale-105 ${
-                                  (act.title || '').toLowerCase().includes('cash')
-                                    ? 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-600'
-                                    : 'bg-neutral-50 hover:bg-neutral-100 text-neutral-700 border-neutral-300'
-                                }`}
+                                className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold rounded-lg border shadow-2xs transition-all hover:scale-105 ${(act.title || '').toLowerCase().includes('cash')
+                                  ? 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-600'
+                                  : 'bg-neutral-50 hover:bg-neutral-100 text-neutral-700 border-neutral-300'
+                                  }`}
                                 title="Print Official Payment Receipt"
                               >
                                 <Printer className="w-3.5 h-3.5" /> Print
@@ -1912,7 +1910,7 @@ export const CustomerProfile = () => {
                 </button>
               )}
             </div>
-            
+
             {scopedChits.length > 0 ? (
               <div className="p-6 grid grid-cols-1 gap-4">
                 {scopedChits.map((chit: any, i: number) => (
@@ -1930,13 +1928,13 @@ export const CustomerProfile = () => {
                         </div>
                       </div>
                     </div>
-                    
+
                     <div className="flex flex-col md:flex-row items-center gap-6">
                       <div className="text-center md:text-right">
                         <p className="text-xs font-bold text-slate-400 uppercase tracking-wider mb-1">Ticket / Joined</p>
                         <p className="text-sm font-semibold text-slate-700">#{chit.ticketNumber} • {formatChitDate(chit.joinedAt || chit.joiningDate)}</p>
                       </div>
-                      
+
                       <div className="text-center md:text-right">
                         <p className="text-xs font-bold text-slate-400 uppercase tracking-wider mb-1">Chit Value</p>
                         <p className="text-lg font-black text-amber-600">{formatCurrency(chit.chitValue || chit.amount || 0)}</p>
@@ -1944,9 +1942,9 @@ export const CustomerProfile = () => {
 
                       {(() => {
                         const wReqs = JSON.parse(localStorage.getItem('withdrawalRequests') || '[]');
-                        const hasWReq = wReqs.some((r: any) => 
-                          (r.customerId === displayId || r.customerId === customer?.customerCode) && 
-                          r.groupId === chit.groupId && 
+                        const hasWReq = wReqs.some((r: any) =>
+                          (r.customerId === displayId || r.customerId === customer?.customerCode) &&
+                          r.groupId === chit.groupId &&
                           r.status === 'PENDING_ADMIN_DISBURSAL'
                         );
 
@@ -1992,13 +1990,13 @@ export const CustomerProfile = () => {
                                   Eligible
                                 </span>
                               )}
-                              
-                              <button 
+
+                              <button
                                 onClick={() => openWithdrawModal(chit)}
                                 className={cn(
                                   "text-xs px-3.5 py-1.5 rounded-lg font-bold transition-all shadow-sm flex items-center gap-1.5 whitespace-nowrap",
-                                  hasWReq 
-                                    ? "bg-amber-600 hover:bg-amber-700 text-white" 
+                                  hasWReq
+                                    ? "bg-amber-600 hover:bg-amber-700 text-white"
                                     : "bg-primary-600 hover:bg-primary-700 text-white"
                                 )}
                               >
@@ -2094,119 +2092,118 @@ export const CustomerProfile = () => {
             <div className="overflow-x-auto">
               <table className="w-full text-left min-w-full">
                 <thead className="bg-neutral-50 text-xs font-bold text-neutral-500 uppercase tracking-wider border-b border-neutral-200">
-                <tr>
-                  <th className="p-4">Receipt ID</th>
-                  <th 
-                    className="p-4 cursor-pointer hover:bg-neutral-100 transition-colors select-none"
-                    onClick={() => setPaymentSortOrder(prev => prev === 'DESC' ? 'ASC' : 'DESC')}
-                    title="Click to toggle Date sorting (Newest / Oldest)"
-                  >
-                    <div className="flex items-center gap-1.5">
-                      <span>Date</span>
-                      <span className="text-[10px] text-primary-700 bg-primary-100 px-1.5 py-0.5 rounded font-black tracking-wider">
-                        {paymentSortOrder === 'DESC' ? '↓ Newest' : '↑ Oldest'}
-                      </span>
-                    </div>
-                  </th>
-                  <th className="p-4">Group / Reference</th>
-                  <th className="p-4">Description</th>
-                  <th className="p-4 text-center">Receipt</th>
-                  <th className="p-4 text-right">Amount</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-neutral-100 bg-white">
-                {(() => {
-                  const ledger = JSON.parse(localStorage.getItem('ledgerTransactions') || '[]');
-                  let customerTxns = ledger.filter((t: any) => 
-                    t.reference?.includes(displayId) || t.description?.includes(displayId) || t.customerId === displayId
-                  ).sort((a: any, b: any) => {
-                    const timeA = new Date(a.date).getTime() || 0;
-                    const timeB = new Date(b.date).getTime() || 0;
-                    return paymentSortOrder === 'DESC' ? timeB - timeA : timeA - timeB;
-                  });
+                  <tr>
+                    <th className="p-4">Receipt ID</th>
+                    <th
+                      className="p-4 cursor-pointer hover:bg-neutral-100 transition-colors select-none"
+                      onClick={() => setPaymentSortOrder(prev => prev === 'DESC' ? 'ASC' : 'DESC')}
+                      title="Click to toggle Date sorting (Newest / Oldest)"
+                    >
+                      <div className="flex items-center gap-1.5">
+                        <span>Date</span>
+                        <span className="text-[10px] text-primary-700 bg-primary-100 px-1.5 py-0.5 rounded font-black tracking-wider">
+                          {paymentSortOrder === 'DESC' ? '↓ Newest' : '↑ Oldest'}
+                        </span>
+                      </div>
+                    </th>
+                    <th className="p-4">Group / Reference</th>
+                    <th className="p-4">Description</th>
+                    <th className="p-4 text-center">Receipt</th>
+                    <th className="p-4 text-right">Amount</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-neutral-100 bg-white">
+                  {(() => {
+                    const ledger = JSON.parse(localStorage.getItem('ledgerTransactions') || '[]');
+                    let customerTxns = ledger.filter((t: any) =>
+                      t.reference?.includes(displayId) || t.description?.includes(displayId) || t.customerId === displayId
+                    ).sort((a: any, b: any) => {
+                      const timeA = new Date(a.date).getTime() || 0;
+                      const timeB = new Date(b.date).getTime() || 0;
+                      return paymentSortOrder === 'DESC' ? timeB - timeA : timeA - timeB;
+                    });
 
-                  if (selectedGroupScope && selectedGroupScope !== 'ALL') {
-                    customerTxns = customerTxns.filter((t: any) => matchesGroupScope(t, selectedGroupScope));
-                  }
+                    if (selectedGroupScope && selectedGroupScope !== 'ALL') {
+                      customerTxns = customerTxns.filter((t: any) => matchesGroupScope(t, selectedGroupScope));
+                    }
 
-                  if (customerTxns.length === 0) {
-                    return (
-                      <tr>
-                        <td colSpan={6} className="py-12 text-center text-neutral-400">
-                          <Wallet className="w-8 h-8 mx-auto mb-3 text-neutral-300" />
-                          <p>
-                            {selectedGroupScope && selectedGroupScope !== 'ALL'
-                              ? `No payments recorded for group "${selectedGroupScope}".`
-                              : 'No payments recorded for this customer.'}
-                          </p>
-                        </td>
-                      </tr>
-                    );
-                  }
+                    if (customerTxns.length === 0) {
+                      return (
+                        <tr>
+                          <td colSpan={6} className="py-12 text-center text-neutral-400">
+                            <Wallet className="w-8 h-8 mx-auto mb-3 text-neutral-300" />
+                            <p>
+                              {selectedGroupScope && selectedGroupScope !== 'ALL'
+                                ? `No payments recorded for group "${selectedGroupScope}".`
+                                : 'No payments recorded for this customer.'}
+                            </p>
+                          </td>
+                        </tr>
+                      );
+                    }
 
-                  return customerTxns.map((t: any, idx: number) => {
-                    const isCash = (t.description || '').toLowerCase().includes('cash');
-                    return (
-                      <tr key={idx} className="hover:bg-neutral-50 transition-colors">
-                        <td className="p-4 font-bold text-primary-900 font-mono">{t.id}</td>
-                        <td className="p-4 text-sm text-neutral-600">{new Date(t.date).toLocaleDateString('en-GB')}</td>
-                        <td className="p-4 text-sm font-bold text-neutral-800">{t.reference}</td>
-                        <td className="p-4 text-sm text-neutral-600">
-                          <div className="flex items-center gap-1.5 flex-wrap">
-                            <span>{t.description}</span>
-                            {isCash && (
-                              <span className="px-1.5 py-0.5 rounded text-[9px] font-black bg-emerald-100 text-emerald-800 uppercase tracking-wider">
-                                CASH
-                              </span>
-                            )}
-                          </div>
-                        </td>
-                        <td className="p-4 text-center whitespace-nowrap">
-                          <div className="flex items-center justify-center gap-1.5">
-                            {t.paymentScreenshot && (
+                    return customerTxns.map((t: any, idx: number) => {
+                      const isCash = (t.description || '').toLowerCase().includes('cash');
+                      return (
+                        <tr key={idx} className="hover:bg-neutral-50 transition-colors">
+                          <td className="p-4 font-bold text-primary-900 font-mono">{t.id}</td>
+                          <td className="p-4 text-sm text-neutral-600">{new Date(t.date).toLocaleDateString('en-GB')}</td>
+                          <td className="p-4 text-sm font-bold text-neutral-800">{t.reference}</td>
+                          <td className="p-4 text-sm text-neutral-600">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span>{t.description}</span>
+                              {isCash && (
+                                <span className="px-1.5 py-0.5 rounded text-[9px] font-black bg-emerald-100 text-emerald-800 uppercase tracking-wider">
+                                  CASH
+                                </span>
+                              )}
+                            </div>
+                          </td>
+                          <td className="p-4 text-center whitespace-nowrap">
+                            <div className="flex items-center justify-center gap-1.5">
+                              {t.paymentScreenshot && (
+                                <button
+                                  onClick={() => setSelectedProofModal({
+                                    url: t.paymentScreenshot,
+                                    title: t.description,
+                                    amount: t.amount,
+                                    desc: t.reference,
+                                    date: t.date
+                                  })}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold text-primary-700 bg-primary-50 hover:bg-primary-100 rounded-lg border border-primary-200 shadow-2xs transition-all hover:scale-105"
+                                  title="View Customer Proof Screenshot"
+                                >
+                                  <Eye className="w-3.5 h-3.5" /> Proof
+                                </button>
+                              )}
                               <button
-                                onClick={() => setSelectedProofModal({
-                                  url: t.paymentScreenshot,
-                                  title: t.description,
-                                  amount: t.amount,
-                                  desc: t.reference,
-                                  date: t.date
-                                })}
-                                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold text-primary-700 bg-primary-50 hover:bg-primary-100 rounded-lg border border-primary-200 shadow-2xs transition-all hover:scale-105"
-                                title="View Customer Proof Screenshot"
-                              >
-                                <Eye className="w-3.5 h-3.5" /> Proof
-                              </button>
-                            )}
-                            <button
-                              onClick={() => handlePrintReceiptSlip(t)}
-                              className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold rounded-lg border shadow-2xs transition-all hover:scale-105 ${
-                                isCash
+                                onClick={() => handlePrintReceiptSlip(t)}
+                                className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold rounded-lg border shadow-2xs transition-all hover:scale-105 ${isCash
                                   ? 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-600'
                                   : 'bg-neutral-50 hover:bg-neutral-100 text-neutral-700 border-neutral-300'
-                              }`}
-                              title="Print Official Payment Receipt Voucher"
-                            >
-                              <Printer className="w-3.5 h-3.5" /> Print
-                            </button>
-                            <button
-                              onClick={() => handleOpenEditTxn(t)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded-lg shadow-2xs transition-all hover:scale-105"
-                              title="Edit payment amount / details"
-                            >
-                              <Pencil className="w-3.5 h-3.5 text-slate-600" /> Edit
-                            </button>
-                          </div>
-                        </td>
-                        <td className={`p-4 text-sm font-bold text-right whitespace-nowrap tabular-nums ${t.type === 'CREDIT' ? 'text-success' : 'text-danger'}`}>
-                          {t.type === 'CREDIT' ? '+' : '-'}{formatCurrency(t.amount)}
-                        </td>
-                      </tr>
-                    );
-                  });
-                })()}
-              </tbody>
-            </table>
+                                  }`}
+                                title="Print Official Payment Receipt Voucher"
+                              >
+                                <Printer className="w-3.5 h-3.5" /> Print
+                              </button>
+                              <button
+                                onClick={() => handleOpenEditTxn(t)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded-lg shadow-2xs transition-all hover:scale-105"
+                                title="Edit payment amount / details"
+                              >
+                                <Pencil className="w-3.5 h-3.5 text-slate-600" /> Edit
+                              </button>
+                            </div>
+                          </td>
+                          <td className={`p-4 text-sm font-bold text-right whitespace-nowrap tabular-nums ${t.type === 'CREDIT' ? 'text-success' : 'text-danger'}`}>
+                            {t.type === 'CREDIT' ? '+' : '-'}{formatCurrency(t.amount)}
+                          </td>
+                        </tr>
+                      );
+                    });
+                  })()}
+                </tbody>
+              </table>
             </div>
           </div>
         )}
@@ -2230,12 +2227,12 @@ export const CustomerProfile = () => {
                 <p className="text-2xl font-bold text-white whitespace-nowrap tabular-nums">{formatCurrency(displayTotalPaid - scopedPending)}</p>
               </div>
             </div>
-            
+
             <div className="overflow-x-auto w-full">
               <table className="w-full text-left border-collapse min-w-[760px]">
                 <thead className="bg-neutral-100/80 text-xs font-bold text-neutral-500 uppercase tracking-wider border-b border-neutral-200">
                   <tr>
-                    <th 
+                    <th
                       className="p-4 border-r border-neutral-200 whitespace-nowrap cursor-pointer hover:bg-neutral-200/60 select-none transition-colors"
                       onClick={() => setPassbookSortOrder(prev => prev === 'ASC' ? 'DESC' : 'ASC')}
                       title="Click to toggle Date sort order"
@@ -2258,7 +2255,7 @@ export const CustomerProfile = () => {
                 <tbody className="divide-y divide-neutral-100 bg-white">
                   {(() => {
                     const ledger = JSON.parse(localStorage.getItem('ledgerTransactions') || '[]');
-                    let customerTxns = ledger.filter((t: any) => 
+                    let customerTxns = ledger.filter((t: any) =>
                       t.reference?.includes(displayId) || t.description?.includes(displayId) || t.customerId === displayId
                     );
 
@@ -2339,11 +2336,10 @@ export const CustomerProfile = () => {
                               {t.type === 'CREDIT' ? (
                                 <button
                                   onClick={() => handlePrintReceiptSlip(t)}
-                                  className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold rounded-lg border shadow-2xs transition-all hover:scale-105 ${
-                                    isCash
-                                      ? 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-600'
-                                      : 'bg-neutral-50 hover:bg-neutral-100 text-neutral-700 border-neutral-300'
-                                  }`}
+                                  className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold rounded-lg border shadow-2xs transition-all hover:scale-105 ${isCash
+                                    ? 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-600'
+                                    : 'bg-neutral-50 hover:bg-neutral-100 text-neutral-700 border-neutral-300'
+                                    }`}
                                   title="Print Payment Receipt"
                                 >
                                   <Printer className="w-3 h-3" /> Print
@@ -2369,7 +2365,7 @@ export const CustomerProfile = () => {
             </div>
             <div className="p-4 border-t border-neutral-200 bg-neutral-50 flex justify-between items-center text-sm text-neutral-500">
               <p>Generated on {new Date().toLocaleString('en-IN')}</p>
-              <button 
+              <button
                 onClick={handleDownloadPassbook}
                 className="flex items-center text-primary-600 font-bold hover:text-primary-800 transition-colors cursor-pointer hover:underline"
               >
@@ -2403,14 +2399,14 @@ export const CustomerProfile = () => {
                   Record new collections or backfill existing records with custom payment date & month.
                 </p>
               </div>
-              <button 
-                onClick={() => setIsPaymentModalOpen(false)} 
+              <button
+                onClick={() => setIsPaymentModalOpen(false)}
                 className="text-white/70 hover:text-white p-1 rounded-lg hover:bg-white/10 transition-colors"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
-            
+
             <form 
               onSubmit={(e) => { 
                 e.preventDefault(); 
@@ -2432,7 +2428,7 @@ export const CustomerProfile = () => {
                     <Calendar className="w-3.5 h-3.5 text-primary-700" />
                     Payment Date *
                   </label>
-                  <input 
+                  <input
                     type="date"
                     className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary-600 bg-white"
                     value={paymentDate}
@@ -2472,7 +2468,7 @@ export const CustomerProfile = () => {
                 <label className="block text-xs font-bold uppercase tracking-wider text-neutral-700 mb-1">
                   Chit Group
                 </label>
-                <select 
+                <select
                   className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary-600 bg-white"
                   value={selectedChitForPayment}
                   onChange={(e) => {
@@ -2500,7 +2496,7 @@ export const CustomerProfile = () => {
                   </label>
                   <div className="relative">
                     <span className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400 font-bold text-sm">₹</span>
-                    <input 
+                    <input
                       type="number"
                       className="w-full border border-neutral-300 rounded-lg pl-8 pr-3 py-2 text-sm font-bold text-neutral-900 focus:outline-none focus:ring-2 focus:ring-primary-600 bg-white"
                       value={paymentAmount}
@@ -2516,7 +2512,7 @@ export const CustomerProfile = () => {
                   <label className="block text-xs font-bold uppercase tracking-wider text-neutral-700 mb-1">
                     Payment Mode *
                   </label>
-                  <select 
+                  <select
                     className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary-600 bg-white"
                     value={paymentMode}
                     onChange={(e) => setPaymentMode(e.target.value)}
@@ -2535,7 +2531,7 @@ export const CustomerProfile = () => {
                 <label className="block text-xs font-bold uppercase tracking-wider text-neutral-700 mb-1">
                   Receipt / Ref Number (Optional)
                 </label>
-                <input 
+                <input
                   type="text"
                   className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary-600 font-mono text-neutral-800 bg-white"
                   value={paymentReceiptNo}
@@ -2552,7 +2548,7 @@ export const CustomerProfile = () => {
                 <label className="block text-xs font-bold uppercase tracking-wider text-neutral-700 mb-1">
                   Remarks / Notes (Optional)
                 </label>
-                <input 
+                <input
                   type="text"
                   className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary-600 text-neutral-800 bg-white"
                   value={paymentRemarks}
@@ -2569,14 +2565,14 @@ export const CustomerProfile = () => {
               </div>
 
               <div className="flex justify-end space-x-3 pt-3 border-t border-neutral-100">
-                <button 
+                <button
                   type="button"
                   className="px-4 py-2 text-sm font-semibold text-neutral-700 hover:bg-neutral-100 rounded-lg transition-colors"
                   onClick={() => setIsPaymentModalOpen(false)}
                 >
                   Cancel
                 </button>
-                <button 
+                <button
                   type="submit"
                   className="px-5 py-2 bg-primary-600 hover:bg-primary-700 text-white rounded-lg text-sm font-bold shadow-md transition-all flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
                   disabled={!paymentAmount || Number(paymentAmount) <= 0}
@@ -2604,8 +2600,8 @@ export const CustomerProfile = () => {
                   <p className="text-xs text-neutral-500">Process outgoing prize payout for this chit group</p>
                 </div>
               </div>
-              <button 
-                onClick={() => setIsWithdrawModalOpen(false)} 
+              <button
+                onClick={() => setIsWithdrawModalOpen(false)}
                 className="text-neutral-400 hover:text-neutral-700 p-1 rounded-lg"
               >
                 <X className="w-5 h-5" />
@@ -2656,7 +2652,7 @@ export const CustomerProfile = () => {
                   <label className="block text-xs font-bold text-neutral-700 uppercase tracking-wider mb-1.5">
                     Payout Mode
                   </label>
-                  <select 
+                  <select
                     className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary-500 bg-white shadow-xs"
                     value={withdrawMode}
                     onChange={(e) => setWithdrawMode(e.target.value)}
@@ -2720,7 +2716,7 @@ export const CustomerProfile = () => {
                 <label className="block text-xs font-bold text-neutral-700 uppercase tracking-wider mb-1.5">
                   Disbursal Amount (₹) <span className="text-danger">*</span>
                 </label>
-                <input 
+                <input
                   type="number"
                   className="w-full border border-neutral-300 rounded-lg px-3.5 py-2.5 text-sm font-bold text-neutral-900 focus:outline-none focus:ring-2 focus:ring-primary-500 shadow-sm"
                   value={withdrawAmount}
@@ -2736,7 +2732,7 @@ export const CustomerProfile = () => {
                 <label className="block text-xs font-bold text-neutral-700 uppercase tracking-wider mb-1.5">
                   UTR / Cheque / Txn Ref No.
                 </label>
-                <input 
+                <input
                   type="text"
                   className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary-500 shadow-sm"
                   value={withdrawRef}
@@ -2749,7 +2745,7 @@ export const CustomerProfile = () => {
                 <label className="block text-xs font-bold text-neutral-700 uppercase tracking-wider mb-1.5">
                   Remarks / Purpose
                 </label>
-                <input 
+                <input
                   type="text"
                   className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary-500 shadow-sm"
                   value={withdrawNotes}
@@ -2759,13 +2755,13 @@ export const CustomerProfile = () => {
               </div>
 
               <div className="flex justify-end gap-3 pt-3 border-t border-neutral-100">
-                <button 
+                <button
                   className="px-4 py-2 text-xs font-bold text-neutral-600 hover:bg-neutral-100 rounded-lg transition-colors"
                   onClick={() => setIsWithdrawModalOpen(false)}
                 >
                   Cancel
                 </button>
-                <button 
+                <button
                   className="bg-primary-900 hover:bg-primary-950 text-white px-5 py-2 rounded-lg text-xs font-bold shadow-sm transition-colors flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
                   onClick={handleConfirmWithdrawal}
                   disabled={!withdrawAmount || Number(withdrawAmount) <= 0 || withdrawMonth === 1}
@@ -2930,8 +2926,8 @@ export const CustomerProfile = () => {
                   {displayName} ({displayId}) · {selectedProofModal.desc}
                 </p>
               </div>
-              <button 
-                onClick={() => setSelectedProofModal(null)} 
+              <button
+                onClick={() => setSelectedProofModal(null)}
                 className="text-white/80 hover:text-white p-1 rounded-lg hover:bg-white/10 transition-colors"
               >
                 <X className="w-5 h-5" />
@@ -2957,9 +2953,9 @@ export const CustomerProfile = () => {
               </div>
 
               <div className="bg-neutral-900 rounded-xl p-2 flex items-center justify-center max-h-[55vh] overflow-auto border border-neutral-300">
-                <img 
-                  src={selectedProofModal.url} 
-                  alt="Customer Payment Receipt Proof" 
+                <img
+                  src={selectedProofModal.url}
+                  alt="Customer Payment Receipt Proof"
                   className="max-h-[50vh] max-w-full object-contain rounded-lg shadow-md"
                 />
               </div>
@@ -3008,9 +3004,8 @@ export const CustomerProfile = () => {
                   Select Receiving Bank Account
                 </label>
                 <div className="space-y-2">
-                  <label className={`flex items-start p-3 rounded-xl border cursor-pointer transition-colors ${
-                    selectedBankToAssign === 'INHERIT' ? 'border-primary-600 bg-primary-50/50' : 'border-neutral-200 hover:bg-neutral-50'
-                  }`}>
+                  <label className={`flex items-start p-3 rounded-xl border cursor-pointer transition-colors ${selectedBankToAssign === 'INHERIT' ? 'border-primary-600 bg-primary-50/50' : 'border-neutral-200 hover:bg-neutral-50'
+                    }`}>
                     <input
                       type="radio"
                       name="bankChoice"
@@ -3026,9 +3021,8 @@ export const CustomerProfile = () => {
                   </label>
 
                   {getStoredBankAccounts().filter(b => b.status === 'ACTIVE').map(b => (
-                    <label key={b.id} className={`flex items-start p-3 rounded-xl border cursor-pointer transition-colors ${
-                      selectedBankToAssign === b.id ? 'border-primary-600 bg-primary-50/50' : 'border-neutral-200 hover:bg-neutral-50'
-                    }`}>
+                    <label key={b.id} className={`flex items-start p-3 rounded-xl border cursor-pointer transition-colors ${selectedBankToAssign === b.id ? 'border-primary-600 bg-primary-50/50' : 'border-neutral-200 hover:bg-neutral-50'
+                      }`}>
                       <input
                         type="radio"
                         name="bankChoice"
@@ -3052,27 +3046,27 @@ export const CustomerProfile = () => {
               </div>
             </div>
 
-              <div className="px-6 py-3.5 bg-neutral-50 border-t border-neutral-100 flex justify-end gap-2.5 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => setIsChangeBankModalOpen(false)}
-                  className="px-4 py-2 text-xs font-bold text-neutral-600 hover:bg-neutral-100 rounded-lg"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    assignBankToCustomer(displayId, selectedBankToAssign);
-                    setIsChangeBankModalOpen(false);
-                    setBankUpdateMsg('Payment bank account updated successfully!');
-                    setTimeout(() => setBankUpdateMsg(null), 3500);
-                  }}
-                  className="px-4 py-2 bg-primary-900 hover:bg-primary-800 text-white text-xs font-bold rounded-lg shadow-sm"
-                >
-                  Save Custom Bank
-                </button>
-              </div>
+            <div className="px-6 py-3.5 bg-neutral-50 border-t border-neutral-100 flex justify-end gap-2.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setIsChangeBankModalOpen(false)}
+                className="px-4 py-2 text-xs font-bold text-neutral-600 hover:bg-neutral-100 rounded-lg"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  assignBankToCustomer(displayId, selectedBankToAssign);
+                  setIsChangeBankModalOpen(false);
+                  setBankUpdateMsg('Payment bank account updated successfully!');
+                  setTimeout(() => setBankUpdateMsg(null), 3500);
+                }}
+                className="px-4 py-2 bg-primary-900 hover:bg-primary-800 text-white text-xs font-bold rounded-lg shadow-sm"
+              >
+                Save Custom Bank
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -3091,16 +3085,16 @@ export const CustomerProfile = () => {
               </div>
               <div className="flex-1">
                 <h3 className="text-base font-bold text-neutral-900">
-                  {customer?.status === 'INACTIVE' || customer?.status === 'DEACTIVATED' 
-                    ? `Reactivate Customer Account?` 
+                  {customer?.status === 'INACTIVE' || customer?.status === 'DEACTIVATED'
+                    ? `Reactivate Customer Account?`
                     : `Deactivate & Restrict Customer?`}
                 </h3>
                 <p className="text-xs text-neutral-600 mt-1">
                   Customer: <span className="font-bold text-neutral-900">{displayName}</span> ({displayId})
                 </p>
               </div>
-              <button 
-                type="button" 
+              <button
+                type="button"
                 onClick={() => setIsStatusConfirmModalOpen(false)}
                 className="text-neutral-400 hover:text-neutral-600 p-1"
               >
@@ -3147,11 +3141,10 @@ export const CustomerProfile = () => {
                 type="button"
                 onClick={handleToggleCustomerStatus}
                 disabled={statusActionLoading}
-                className={`px-4 py-2 text-xs font-bold text-white rounded-lg shadow-sm transition-colors flex items-center gap-1.5 ${
-                  customer?.status === 'INACTIVE' || customer?.status === 'DEACTIVATED'
-                    ? 'bg-emerald-600 hover:bg-emerald-700'
-                    : 'bg-danger hover:bg-danger/90'
-                }`}
+                className={`px-4 py-2 text-xs font-bold text-white rounded-lg shadow-sm transition-colors flex items-center gap-1.5 ${customer?.status === 'INACTIVE' || customer?.status === 'DEACTIVATED'
+                  ? 'bg-emerald-600 hover:bg-emerald-700'
+                  : 'bg-danger hover:bg-danger/90'
+                  }`}
               >
                 {statusActionLoading ? (
                   <span>Processing...</span>

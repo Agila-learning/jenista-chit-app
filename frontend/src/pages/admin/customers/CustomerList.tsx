@@ -312,9 +312,21 @@ export const CustomerList = () => {
     }
 
     const now = new Date();
-    const nextMonthDate = new Date(now.getFullYear(), now.getMonth() + 1, 15);
+    const gStart = targetGroup?.startMonth || targetGroup?.startingMonth || targetGroup?.startDate || targetGroup?.firstDueDate;
+    const effectiveDueDate = gStart ? (gStart.length === 7 ? `${gStart}-15` : gStart) : now.toISOString().split('T')[0];
+    let paymentStartsMonth = customer.paymentStartsMonth;
+    if (!paymentStartsMonth && gStart) {
+      try {
+        const p = new Date(effectiveDueDate);
+        if (!isNaN(p.getTime())) {
+          paymentStartsMonth = p.toLocaleDateString('en-IN', { month: 'short', year: 'numeric' });
+        }
+      } catch {}
+    }
+    if (!paymentStartsMonth) {
+      paymentStartsMonth = now.toLocaleDateString('en-IN', { month: 'short', year: 'numeric' });
+    }
     const monthJoined = customer.monthJoined || now.toLocaleDateString('en-IN', { month: 'short', year: 'numeric' });
-    const paymentStartsMonth = customer.paymentStartsMonth || nextMonthDate.toLocaleDateString('en-IN', { month: 'short', year: 'numeric' });
 
     let assignedTicket = customer.chits?.[0]?.ticketNumber || '1';
     if (targetGroup) {
@@ -338,7 +350,8 @@ export const CustomerList = () => {
           monthJoined,
           paymentStartsMonth,
           joiningDate: customer.joiningDate || now.toISOString(),
-          dueDate: nextMonthDate.toISOString().split('T')[0],
+          dueDate: effectiveDueDate,
+          firstDueDate: effectiveDueDate,
           paymentStatus: 'DUE',
           status: 'Active'
         };
@@ -375,7 +388,8 @@ export const CustomerList = () => {
             monthJoined,
             paymentStartsMonth,
             joiningDate: customer.joiningDate || now.toISOString(),
-            dueDate: nextMonthDate.toISOString().split('T')[0],
+            dueDate: effectiveDueDate,
+            firstDueDate: effectiveDueDate,
             paymentStatus: 'DUE'
           }
         ];
@@ -399,7 +413,8 @@ export const CustomerList = () => {
               joiningDate: c.joiningDate || now.toISOString(),
               monthJoined,
               paymentStartsMonth,
-              dueDate: nextMonthDate.toISOString().split('T')[0],
+              dueDate: effectiveDueDate,
+              firstDueDate: effectiveDueDate,
               paymentStatus: 'DUE',
               installmentsPaid: 0
             }] : [];

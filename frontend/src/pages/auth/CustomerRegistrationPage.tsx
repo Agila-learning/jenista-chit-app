@@ -134,9 +134,21 @@ export const CustomerRegistrationPage = () => {
       // Find selected group metadata
       const targetGroup = availableGroups.find((g: any) => (g.id === selectedGroupId || g.name === selectedGroupId)) || availableGroups[0];
       const now = new Date();
-      const nextMonthDate = new Date(now.getFullYear(), now.getMonth() + 1, 15);
+      const gStart = targetGroup?.startMonth || targetGroup?.startingMonth || targetGroup?.startDate || targetGroup?.firstDueDate;
+      const effectiveDueDate = gStart ? (gStart.length === 7 ? `${gStart}-15` : gStart) : now.toISOString().split('T')[0];
+      let paymentStartsMonthName = '';
+      if (gStart) {
+        try {
+          const p = new Date(effectiveDueDate);
+          if (!isNaN(p.getTime())) {
+            paymentStartsMonthName = p.toLocaleDateString('en-IN', { month: 'short', year: 'numeric' });
+          }
+        } catch {}
+      }
+      if (!paymentStartsMonthName) {
+        paymentStartsMonthName = now.toLocaleDateString('en-IN', { month: 'short', year: 'numeric' });
+      }
       const currentMonthName = now.toLocaleDateString('en-IN', { month: 'short', year: 'numeric' });
-      const paymentStartsMonthName = nextMonthDate.toLocaleDateString('en-IN', { month: 'short', year: 'numeric' });
 
       const assignedChits = targetGroup ? [{
         groupId: targetGroup.id,
@@ -150,7 +162,8 @@ export const CustomerRegistrationPage = () => {
         joiningDate: now.toISOString(),
         monthJoined: currentMonthName,
         paymentStartsMonth: paymentStartsMonthName,
-        dueDate: nextMonthDate.toISOString().split('T')[0],
+        dueDate: effectiveDueDate,
+        firstDueDate: effectiveDueDate,
         paymentStatus: 'DUE',
         installmentsPaid: 0
       }] : [];

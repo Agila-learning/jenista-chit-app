@@ -137,20 +137,42 @@ export const buildCustomerChitSchedule = (params: {
   let firstDueMonth: number | null = null;
   let firstDueDay: number = 15;
 
-  const explicitDueDate = chit?.firstDueDate || chit?.dueDate;
+  // Resolve starting month or explicit due date from chit or parent group
+  let explicitDueDate = chit?.firstDueDate || chit?.dueDate || chit?.startMonth || chit?.startingMonth;
+  if (!explicitDueDate && (chit?.groupId || chit?.groupName)) {
+    try {
+      const allGroups = JSON.parse(localStorage.getItem('mockChitGroups') || '[]');
+      const matchedG = allGroups.find((g: any) => 
+        (chit.groupId && (g.id === chit.groupId || g.code === chit.groupId)) ||
+        (chit.groupName && (g.name === chit.groupName || g.id === chit.groupName))
+      );
+      if (matchedG?.startMonth) explicitDueDate = matchedG.startMonth;
+      else if (matchedG?.firstDueDate) explicitDueDate = matchedG.firstDueDate;
+      else if (matchedG?.startDate) explicitDueDate = matchedG.startDate;
+    } catch {}
+  }
+
   if (explicitDueDate) {
-    const parsedDue = new Date(explicitDueDate);
-    if (!isNaN(parsedDue.getTime())) {
-      firstDueYear = parsedDue.getFullYear();
-      firstDueMonth = parsedDue.getMonth();
-      firstDueDay = parsedDue.getDate();
-      dueDayOfMonth = firstDueDay;
-    }
-  } else if (chit?.dueDate) {
-    const parts = String(chit.dueDate).split('-');
-    if (parts.length >= 3) {
-      const d = parseInt(parts[2], 10);
-      if (!isNaN(d) && d >= 1 && d <= 31) dueDayOfMonth = d;
+    const rawStr = String(explicitDueDate).trim();
+    if (rawStr.length === 7 && rawStr.includes('-')) {
+      // Format YYYY-MM
+      const parts = rawStr.split('-');
+      const y = parseInt(parts[0], 10);
+      const m = parseInt(parts[1], 10);
+      if (!isNaN(y) && !isNaN(m)) {
+        firstDueYear = y;
+        firstDueMonth = m - 1;
+        firstDueDay = 15;
+        dueDayOfMonth = 15;
+      }
+    } else {
+      const parsedDue = new Date(rawStr);
+      if (!isNaN(parsedDue.getTime())) {
+        firstDueYear = parsedDue.getFullYear();
+        firstDueMonth = parsedDue.getMonth();
+        firstDueDay = parsedDue.getDate();
+        dueDayOfMonth = firstDueDay;
+      }
     }
   }
 
@@ -312,10 +334,10 @@ export const buildCustomerChitSchedule = (params: {
   let currentDueMonthIndex = 1;
 
   for (let m = 1; m <= totalDurationMonths; m++) {
-    // Use explicit First Due Date if configured (Month 1 begins on that exact date/month); otherwise default to next month after registration
+    // Month 1 begins on the configured starting month/date (or registration month), NOT forced to next month
     const rowDate = (firstDueYear !== null && firstDueMonth !== null)
       ? new Date(firstDueYear, firstDueMonth + (m - 1), firstDueDay)
-      : new Date(startDate.getFullYear(), startDate.getMonth() + m, dueDayOfMonth);
+      : new Date(startDate.getFullYear(), startDate.getMonth() + (m - 1), dueDayOfMonth);
     const dueDateIso = rowDate.toISOString().split('T')[0];
     const dueDateFormatted = rowDate.toLocaleDateString('en-IN', {
       day: 'numeric',

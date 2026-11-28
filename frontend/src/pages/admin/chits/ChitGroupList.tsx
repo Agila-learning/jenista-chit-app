@@ -18,6 +18,9 @@ interface ChitGroup {
   members: number;
   filled: number;
   status: string;
+  startMonth?: string;
+  startDate?: string;
+  firstDueDate?: string;
 }
 
 export const ChitGroupList = () => {
@@ -30,7 +33,7 @@ export const ChitGroupList = () => {
   const [sortBy, setSortBy] = useState('default');
   const [isFilterOpen, setIsFilterOpen] = useState(false);
   const [groups, setGroups] = useState<ChitGroup[]>([]);
-  
+
   // Create Modal State
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [formData, setFormData] = useState({
@@ -38,13 +41,14 @@ export const ChitGroupList = () => {
     type: 'MULTI',
     value: '',
     duration: '',
-    members: ''
+    members: '',
+    startMonth: new Date().toISOString().slice(0, 7)
   });
 
   // Edit Modal State
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
   const [editingGroup, setEditingGroup] = useState<ChitGroup | null>(null);
-  const [editFormData, setEditFormData] = useState({ name: '', type: 'MULTI', value: '', duration: '', members: '' });
+  const [editFormData, setEditFormData] = useState({ name: '', type: 'MULTI', value: '', duration: '', members: '', startMonth: new Date().toISOString().slice(0, 7) });
 
   // 3-dot dropdown
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
@@ -52,8 +56,8 @@ export const ChitGroupList = () => {
 
   useEffect(() => {
     if (
-      (location.state && (location.state as any).openCreate) || 
-      location.search.includes('action=create') || 
+      (location.state && (location.state as any).openCreate) ||
+      location.search.includes('action=create') ||
       location.search.includes('action=new-group')
     ) {
       setIsModalOpen(true);
@@ -178,6 +182,7 @@ export const ChitGroupList = () => {
       return;
     }
 
+    const chosenStartMonth = formData.startMonth || new Date().toISOString().slice(0, 7);
     const newGroup: ChitGroup = {
       id: `CG-${Math.floor(Math.random() * 900) + 100}-${formData.type.charAt(0)}`,
       name: formData.name.trim(),
@@ -187,20 +192,31 @@ export const ChitGroupList = () => {
       members: parseInt(formData.members) || 0,
       currentMonth: 0,
       filled: 0,
-      status: 'FORMATION'
+      status: 'FORMATION',
+      startMonth: chosenStartMonth,
+      startDate: `${chosenStartMonth}-15`,
+      firstDueDate: `${chosenStartMonth}-15`
     };
 
     const updatedGroups = [newGroup, ...groups];
     setGroups(updatedGroups);
     localStorage.setItem('mockChitGroups', JSON.stringify(updatedGroups));
-    
+
     setIsModalOpen(false);
-    setFormData({ name: '', type: 'AUCTION', value: '', duration: '', members: '' });
+    setFormData({ name: '', type: 'MULTI', value: '', duration: '', members: '', startMonth: new Date().toISOString().slice(0, 7) });
   };
 
   const handleEditOpen = (g: ChitGroup) => {
     setEditingGroup(g);
-    setEditFormData({ name: g.name, type: g.type, value: String(g.value), duration: String(g.duration), members: String(g.members) });
+    const gStartMonth = g.startMonth || (g.startDate ? g.startDate.slice(0, 7) : new Date().toISOString().slice(0, 7));
+    setEditFormData({ 
+      name: g.name, 
+      type: g.type, 
+      value: String(g.value), 
+      duration: String(g.duration), 
+      members: String(g.members),
+      startMonth: gStartMonth
+    });
     setIsEditModalOpen(true);
     setOpenMenuId(null);
   };
@@ -208,9 +224,20 @@ export const ChitGroupList = () => {
   const handleEditSave = (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingGroup) return;
+    const chosenStartMonth = editFormData.startMonth || new Date().toISOString().slice(0, 7);
     const updated = groups.map(g =>
       g.id === editingGroup.id
-        ? { ...g, name: editFormData.name, type: editFormData.type, value: parseInt(String(editFormData.value).replace(/\D/g, '')) || 0, duration: parseInt(editFormData.duration) || 0, members: parseInt(editFormData.members) || 0 }
+        ? { 
+            ...g, 
+            name: editFormData.name, 
+            type: editFormData.type, 
+            value: parseInt(String(editFormData.value).replace(/\D/g, '')) || 0, 
+            duration: parseInt(editFormData.duration) || 0, 
+            members: parseInt(editFormData.members) || 0,
+            startMonth: chosenStartMonth,
+            startDate: `${chosenStartMonth}-15`,
+            firstDueDate: `${chosenStartMonth}-15`
+          }
         : g
     );
     setGroups(updated);
@@ -264,11 +291,11 @@ export const ChitGroupList = () => {
     };
   };
 
-  const activeFiltersCount = 
-    (filterType ? 1 : 0) + 
-    (filterStatus ? 1 : 0) + 
-    (filterValueRange ? 1 : 0) + 
-    (filterDuration ? 1 : 0) + 
+  const activeFiltersCount =
+    (filterType ? 1 : 0) +
+    (filterStatus ? 1 : 0) +
+    (filterValueRange ? 1 : 0) +
+    (filterDuration ? 1 : 0) +
     (sortBy !== 'default' ? 1 : 0);
 
   const handleClearFilters = () => {
@@ -371,7 +398,7 @@ export const ChitGroupList = () => {
           </button>
         </div>
       )}
-      
+
       {/* EDIT GROUP MODAL */}
       {isEditModalOpen && editingGroup && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-sm animate-in fade-in duration-300" onClick={e => e.stopPropagation()}>
@@ -388,11 +415,11 @@ export const ChitGroupList = () => {
             <form onSubmit={handleEditSave} data-smart-enter="true" className="p-6 space-y-5">
               <div>
                 <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-2">Group Name *</label>
-                <Input placeholder="e.g. Diamond Series B" value={editFormData.name} onChange={e => setEditFormData({...editFormData, name: e.target.value})} required />
+                <Input placeholder="e.g. Diamond Series B" value={editFormData.name} onChange={e => setEditFormData({ ...editFormData, name: e.target.value })} required />
               </div>
               <div>
                 <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-2">Scheme / Plan *</label>
-                <select className="w-full border border-slate-200 rounded-xl px-4 py-2.5 text-sm focus:ring-2 focus:ring-primary-500/20 focus:border-primary-500 outline-none bg-white font-medium text-slate-700" value={editFormData.type} onChange={e => setEditFormData({...editFormData, type: e.target.value})} required>
+                <select className="w-full border border-slate-200 rounded-xl px-4 py-2.5 text-sm focus:ring-2 focus:ring-primary-500/20 focus:border-primary-500 outline-none bg-white font-medium text-slate-700" value={editFormData.type} onChange={e => setEditFormData({ ...editFormData, type: e.target.value })} required>
                   <option value="MULTI">Multi-Scheme Group (Regular, Fixed & Auction)</option>
                   <option value="REGULAR">Regular (Standard Plan)</option>
                   <option value="FIXED">Fixed (Standard Draw)</option>
@@ -401,22 +428,33 @@ export const ChitGroupList = () => {
               </div>
               <div>
                 <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-2">Total Chit Value (₹) *</label>
-                <CurrencyInput 
-                  placeholder="5,00,000" 
-                  value={editFormData.value} 
-                  onChange={(raw) => setEditFormData({...editFormData, value: String(raw)})} 
-                  required 
+                <CurrencyInput
+                  placeholder="5,00,000"
+                  value={editFormData.value}
+                  onChange={(raw) => setEditFormData({ ...editFormData, value: String(raw) })}
+                  required
                 />
               </div>
               <div className="grid grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-2">Duration (Months) *</label>
-                  <Input type="number" placeholder="e.g. 50" value={editFormData.duration} onChange={e => setEditFormData({...editFormData, duration: e.target.value})} required />
+                  <Input type="number" placeholder="e.g. 50" value={editFormData.duration} onChange={e => setEditFormData({ ...editFormData, duration: e.target.value })} required />
                 </div>
                 <div>
                   <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-2">Members Capacity *</label>
-                  <Input type="number" placeholder="e.g. 50" value={editFormData.members} onChange={e => setEditFormData({...editFormData, members: e.target.value})} required />
+                  <Input type="number" placeholder="e.g. 50" value={editFormData.members} onChange={e => setEditFormData({ ...editFormData, members: e.target.value })} required />
                 </div>
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-2">Starting Month (Month 1 Due Month) *</label>
+                <input 
+                  type="month" 
+                  className="w-full border border-slate-200 rounded-xl px-4 py-2.5 text-sm focus:ring-2 focus:ring-primary-500/20 focus:border-primary-500 outline-none bg-white font-semibold text-slate-800 font-mono" 
+                  value={editFormData.startMonth} 
+                  onChange={e => setEditFormData({...editFormData, startMonth: e.target.value})} 
+                  required 
+                />
+                <p className="text-[11px] text-slate-400 mt-1">Due cycle and Month 1 installments will begin on this month.</p>
               </div>
               <div className="pt-4 border-t border-slate-100 flex justify-end gap-3">
                 <Button type="button" variant="secondary" onClick={() => setIsEditModalOpen(false)}>Cancel</Button>
@@ -440,19 +478,19 @@ export const ChitGroupList = () => {
                 <X className="w-5 h-5" />
               </button>
             </div>
-            
+
             <form onSubmit={handleCreateGroup} data-smart-enter="true" className="p-6 space-y-5">
               <div>
                 <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-2">Group Name *</label>
-                <Input placeholder="e.g. Diamond Series B" value={formData.name} onChange={e => setFormData({...formData, name: e.target.value})} required />
+                <Input placeholder="e.g. Diamond Series B" value={formData.name} onChange={e => setFormData({ ...formData, name: e.target.value })} required />
               </div>
-              
+
               <div>
                 <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-2">Scheme / Plan *</label>
-                <select 
+                <select
                   className="w-full border border-slate-200 rounded-xl px-4 py-2.5 text-sm focus:ring-2 focus:ring-primary-500/20 focus:border-primary-500 outline-none bg-white font-medium text-slate-700"
                   value={formData.type}
-                  onChange={e => setFormData({...formData, type: e.target.value})}
+                  onChange={e => setFormData({ ...formData, type: e.target.value })}
                   required
                 >
                   <option value="MULTI">Multi-Scheme Group (Regular, Fixed & Auction)</option>
@@ -464,22 +502,34 @@ export const ChitGroupList = () => {
 
               <div>
                 <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-2">Total Chit Value (₹) (Optional)</label>
-                <CurrencyInput 
-                  placeholder="5,00,000" 
-                  value={formData.value} 
-                  onChange={(raw) => setFormData({...formData, value: String(raw)})} 
+                <CurrencyInput
+                  placeholder="5,00,000"
+                  value={formData.value}
+                  onChange={(raw) => setFormData({ ...formData, value: String(raw) })}
                 />
               </div>
 
               <div className="grid grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-2">Duration (Months) (Optional)</label>
-                  <Input type="number" placeholder="e.g. 20" value={formData.duration} onChange={e => setFormData({...formData, duration: e.target.value})} />
+                  <Input type="number" placeholder="e.g. 20" value={formData.duration} onChange={e => setFormData({ ...formData, duration: e.target.value })} />
                 </div>
                 <div>
                   <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-2">Members Capacity (Optional)</label>
-                  <Input type="number" placeholder="e.g. 20" value={formData.members} onChange={e => setFormData({...formData, members: e.target.value})} />
+                  <Input type="number" placeholder="e.g. 20" value={formData.members} onChange={e => setFormData({ ...formData, members: e.target.value })} />
                 </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-2">Starting Month (Month 1 Due Month) *</label>
+                <input 
+                  type="month" 
+                  className="w-full border border-slate-200 rounded-xl px-4 py-2.5 text-sm focus:ring-2 focus:ring-primary-500/20 focus:border-primary-500 outline-none bg-white font-semibold text-slate-800 font-mono" 
+                  value={formData.startMonth} 
+                  onChange={e => setFormData({...formData, startMonth: e.target.value})} 
+                  required 
+                />
+                <p className="text-[11px] text-slate-400 mt-1">Due cycle and Month 1 installments will begin on this month (no longer defaults to Dec).</p>
               </div>
 
               <div className="pt-4 border-t border-slate-100 flex justify-end gap-3">
@@ -497,7 +547,7 @@ export const ChitGroupList = () => {
           <p className="text-sm text-neutral-500">Manage formations, track active cycles, and monitor group health.</p>
         </div>
         <div className="flex gap-2">
-          <Button 
+          <Button
             variant={isFilterOpen || activeFiltersCount > 0 ? 'primary' : 'secondary'}
             onClick={() => setIsFilterOpen(prev => !prev)}
             className="relative"
@@ -544,15 +594,15 @@ export const ChitGroupList = () => {
               <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
                 <Search className="h-4 w-4 text-slate-400" />
               </div>
-              <Input 
-                className="pl-10 bg-white" 
-                placeholder="Search by group ID or name..." 
+              <Input
+                className="pl-10 bg-white"
+                placeholder="Search by group ID or name..."
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
               />
             </div>
             <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
-              <select 
+              <select
                 className="border border-slate-200 rounded-xl px-3 py-2 text-xs font-semibold focus:ring-2 focus:ring-primary-500/20 focus:border-primary-500 outline-none bg-white text-slate-700 shadow-2xs"
                 value={filterType}
                 onChange={(e) => setFilterType(e.target.value)}
@@ -564,7 +614,7 @@ export const ChitGroupList = () => {
                 <option value="AUCTION">Auction</option>
               </select>
 
-              <select 
+              <select
                 className="border border-slate-200 rounded-xl px-3 py-2 text-xs font-semibold focus:ring-2 focus:ring-primary-500/20 focus:border-primary-500 outline-none bg-white text-slate-700 shadow-2xs"
                 value={filterStatus}
                 onChange={(e) => setFilterStatus(e.target.value)}
@@ -575,7 +625,7 @@ export const ChitGroupList = () => {
                 <option value="COMPLETED">Completed</option>
               </select>
 
-              <select 
+              <select
                 className="border border-slate-200 rounded-xl px-3 py-2 text-xs font-semibold focus:ring-2 focus:ring-primary-500/20 focus:border-primary-500 outline-none bg-white text-slate-700 shadow-2xs"
                 value={sortBy}
                 onChange={(e) => setSortBy(e.target.value)}
@@ -693,25 +743,38 @@ export const ChitGroupList = () => {
                     <tr key={g.id} className="hover:bg-slate-50/50 transition-colors group">
                       <td className="px-6 py-4">
                         <div className="flex items-center space-x-4">
-                          <div className={`p-2.5 rounded-xl ${
-                            g.type === 'MULTI' || bd.isMulti ? 'bg-indigo-100 text-indigo-700' :
+                          <div className={`p-2.5 rounded-xl ${g.type === 'MULTI' || bd.isMulti ? 'bg-indigo-100 text-indigo-700' :
                             g.type === 'AUCTION' ? 'bg-purple-100 text-purple-700' :
-                            g.type === 'FIXED' ? 'bg-blue-100 text-blue-700' :
-                            'bg-emerald-100 text-emerald-700'
-                          }`}>
+                              g.type === 'FIXED' ? 'bg-blue-100 text-blue-700' :
+                                'bg-emerald-100 text-emerald-700'
+                            }`}>
                             <Layers className="w-5 h-5" />
                           </div>
                           <div>
                             <Link to={`/admin/chit-groups/${g.id}`} className="font-bold text-slate-800 hover:text-indigo-600 transition-colors">{g.name}</Link>
-                            <div className="text-xs font-medium text-slate-500 mt-0.5">{g.id}</div>
+                            <div className="text-xs font-medium text-slate-500 mt-0.5 flex items-center gap-2">
+                              <span>{g.id}</span>
+                              {g.startMonth && (
+                                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200">
+                                  Starts: {(() => {
+                                    try {
+                                      const parts = g.startMonth.split('-');
+                                      const d = new Date(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1, 1);
+                                      return d.toLocaleDateString('en-IN', { month: 'short', year: 'numeric' });
+                                    } catch {
+                                      return g.startMonth;
+                                    }
+                                  })()}
+                                </span>
+                              )}
+                            </div>
                             {/* Scheme Tags Breakdown */}
                             <div className="flex flex-wrap items-center gap-1.5 mt-1">
-                              <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
-                                g.type === 'MULTI' || bd.isMulti ? 'bg-indigo-50 text-indigo-700 border border-indigo-200' :
+                              <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${g.type === 'MULTI' || bd.isMulti ? 'bg-indigo-50 text-indigo-700 border border-indigo-200' :
                                 g.type === 'FIXED' ? 'bg-blue-50 text-blue-700 border border-blue-200' :
-                                g.type === 'AUCTION' ? 'bg-purple-50 text-purple-700 border border-purple-200' :
-                                'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                              }`}>
+                                  g.type === 'AUCTION' ? 'bg-purple-50 text-purple-700 border border-purple-200' :
+                                    'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                }`}>
                                 {g.type === 'MULTI' || bd.isMulti ? 'Multi-Scheme' : g.type}
                               </span>
                               {bd.reg > 0 && (
@@ -753,11 +816,10 @@ export const ChitGroupList = () => {
                         </div>
                       </td>
                       <td className="px-6 py-4">
-                        <span className={`inline-flex items-center px-2.5 py-1 rounded-full text-[10px] font-black uppercase tracking-wider ${
-                          g.status === 'ACTIVE' ? 'bg-green-100 text-green-700 border border-green-200' : 
-                          g.status === 'FORMATION' ? 'bg-amber-100 text-amber-800 border border-amber-200' : 
-                          'bg-slate-100 text-slate-600 border border-slate-200'
-                        }`}>
+                        <span className={`inline-flex items-center px-2.5 py-1 rounded-full text-[10px] font-black uppercase tracking-wider ${g.status === 'ACTIVE' ? 'bg-green-100 text-green-700 border border-green-200' :
+                          g.status === 'FORMATION' ? 'bg-amber-100 text-amber-800 border border-amber-200' :
+                            'bg-slate-100 text-slate-600 border border-slate-200'
+                          }`}>
                           {g.status}
                         </span>
                       </td>

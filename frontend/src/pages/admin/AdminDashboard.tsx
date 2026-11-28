@@ -123,7 +123,7 @@ export const AdminDashboard = () => {
   const [selectedMonthForTracking, setSelectedMonthForTracking] = useState<number>(1);
   const [monthStatusFilter, setMonthStatusFilter] = useState<'ALL' | 'PAID' | 'UNPAID'>('ALL');
   const [groupMemberQuery, setGroupMemberQuery] = useState('');
-  
+
   // Bank Allocation Metrics & Interactive Filter States
   const [isBankAllocationModalOpen, setIsBankAllocationModalOpen] = useState(false);
   const [selectedBankFilterId, setSelectedBankFilterId] = useState<string>('ALL');
@@ -220,15 +220,27 @@ export const AdminDashboard = () => {
     }
 
     const now = new Date();
-    const nextMonthDate = new Date(now.getFullYear(), now.getMonth() + 1, 15);
+    const gStart = targetGroup?.startMonth || targetGroup?.startingMonth || targetGroup?.startDate || targetGroup?.firstDueDate;
+    const effectiveDueDate = gStart ? (gStart.length === 7 ? `${gStart}-15` : gStart) : now.toISOString().split('T')[0];
+    let paymentStartsMonth = cust.paymentStartsMonth;
+    if (!paymentStartsMonth && gStart) {
+      try {
+        const p = new Date(effectiveDueDate);
+        if (!isNaN(p.getTime())) {
+          paymentStartsMonth = p.toLocaleDateString('en-IN', { month: 'short', year: 'numeric' });
+        }
+      } catch {}
+    }
+    if (!paymentStartsMonth) {
+      paymentStartsMonth = now.toLocaleDateString('en-IN', { month: 'short', year: 'numeric' });
+    }
     const monthJoined = cust.monthJoined || now.toLocaleDateString('en-IN', { month: 'short', year: 'numeric' });
-    const paymentStartsMonth = cust.paymentStartsMonth || nextMonthDate.toLocaleDateString('en-IN', { month: 'short', year: 'numeric' });
 
     let assignedTicket = cust.chits?.[0]?.ticketNumber || '1';
     if (targetGroup) {
       const existingMembers = Array.isArray(targetGroup.enrolledMembers) ? targetGroup.enrolledMembers : [];
       const cleanPhone = (cust.mobile || cust.phone || '').replace(/\D/g, '');
-      const alreadyEnrolled = existingMembers.some((m: any) => 
+      const alreadyEnrolled = existingMembers.some((m: any) =>
         m.customerId === cust.id || (cleanPhone && (m.mobile || m.phone || '').replace(/\D/g, '') === cleanPhone)
       );
 
@@ -246,7 +258,8 @@ export const AdminDashboard = () => {
           monthJoined,
           paymentStartsMonth,
           joiningDate: cust.joiningDate || now.toISOString(),
-          dueDate: nextMonthDate.toISOString().split('T')[0],
+          dueDate: effectiveDueDate,
+          firstDueDate: effectiveDueDate,
           paymentStatus: 'DUE',
           status: 'Active'
         };
@@ -284,7 +297,8 @@ export const AdminDashboard = () => {
             monthJoined,
             paymentStartsMonth,
             joiningDate: cust.joiningDate || now.toISOString(),
-            dueDate: nextMonthDate.toISOString().split('T')[0],
+            dueDate: effectiveDueDate,
+            firstDueDate: effectiveDueDate,
             paymentStatus: 'DUE'
           }
         ];
@@ -297,21 +311,22 @@ export const AdminDashboard = () => {
         const chits = (Array.isArray(c.chits) && c.chits.length > 0 && c.chits[0].groupId !== 'PENDING')
           ? c.chits
           : targetGroup ? [{
-              groupId: targetGroup.id,
-              groupName: targetGroup.name,
-              chitValue: Number(targetGroup.value || 100000),
-              monthlyInstallment: Math.round(Number(targetGroup.value || 100000) / Number(targetGroup.duration || 20)),
-              duration: Number(targetGroup.duration || 20),
-              months: Number(targetGroup.duration || 20),
-              ticketNumber: assignedTicket,
-              scheme: targetGroup.scheme || 'Regular',
-              joiningDate: c.joiningDate || now.toISOString(),
-              monthJoined,
-              paymentStartsMonth,
-              dueDate: nextMonthDate.toISOString().split('T')[0],
-              paymentStatus: 'DUE',
-              installmentsPaid: 0
-            }] : [];
+            groupId: targetGroup.id,
+            groupName: targetGroup.name,
+            chitValue: Number(targetGroup.value || 100000),
+            monthlyInstallment: Math.round(Number(targetGroup.value || 100000) / Number(targetGroup.duration || 20)),
+            duration: Number(targetGroup.duration || 20),
+            months: Number(targetGroup.duration || 20),
+            ticketNumber: assignedTicket,
+            scheme: targetGroup.scheme || 'Regular',
+            joiningDate: c.joiningDate || now.toISOString(),
+            monthJoined,
+            paymentStartsMonth,
+            dueDate: effectiveDueDate,
+            firstDueDate: effectiveDueDate,
+            paymentStatus: 'DUE',
+            installmentsPaid: 0
+          }] : [];
 
         return {
           ...c,
@@ -632,7 +647,7 @@ export const AdminDashboard = () => {
           setWithdrawalRequests(merged);
         }
       })
-      .catch(() => {});
+      .catch(() => { });
 
     // Fetch live groups from MongoDB backend if available
     fetchClient('/chit-groups')
@@ -643,7 +658,7 @@ export const AdminDashboard = () => {
           res.data.forEach((bg: any) => {
             if (isDeletedGroup(bg) || isMockGroup(bg)) {
               // Proactively clean deleted group from backend
-              fetchClient(`/chit-groups/${encodeURIComponent(bg._id || bg.groupCode || bg.groupName)}`, { method: 'DELETE' }).catch(() => {});
+              fetchClient(`/chit-groups/${encodeURIComponent(bg._id || bg.groupCode || bg.groupName)}`, { method: 'DELETE' }).catch(() => { });
               return;
             }
             const exists = merged.some((cg: any) =>
@@ -671,7 +686,7 @@ export const AdminDashboard = () => {
           syncAndLoadAllGroups();
         }
       })
-      .catch(() => {});
+      .catch(() => { });
 
     // Fetch live customers from MongoDB safely without overwriting local customers
     fetchClient('/customers')
@@ -738,7 +753,7 @@ export const AdminDashboard = () => {
                 }
               }
             });
-          } catch {}
+          } catch { }
 
           // Merge local-only customers that are not yet in backend MongoDB
           const deletedIds = new Set<string>(JSON.parse(localStorage.getItem('deletedCustomerIds') || '[]'));
@@ -763,10 +778,10 @@ export const AdminDashboard = () => {
           // Auto-resurrect converted leads (skipping explicitly deleted leads)
           try {
             const storedLeads = JSON.parse(localStorage.getItem('websiteLeads') || '[]');
-            storedLeads.filter((l: any) => 
-              l.status !== 'REJECTED' && 
+            storedLeads.filter((l: any) =>
+              l.status !== 'REJECTED' &&
               !deletedIds.has(l.id) &&
-              !deletedIds.has(l.convertedCustomerId) && 
+              !deletedIds.has(l.convertedCustomerId) &&
               !isCustomerOrLeadDeleted(l.id, l.phone, l.fullName) &&
               !isCustomerOrLeadDeleted(l.convertedCustomerId, l.phone, l.fullName) &&
               (l.status === 'CONVERTED' || (l.fullName && l.fullName.toLowerCase().includes('agila')))
@@ -788,7 +803,7 @@ export const AdminDashboard = () => {
                   lead.convertedCustomerId = `TC-${Math.floor(10000 + Math.random() * 90000)}`;
                   try {
                     localStorage.setItem('websiteLeads', JSON.stringify(storedLeads));
-                  } catch (e) {}
+                  } catch (e) { }
                 }
                 const newCode = lead.convertedCustomerId;
 
@@ -824,7 +839,7 @@ export const AdminDashboard = () => {
                 });
               }
             });
-          } catch {}
+          } catch { }
 
           const nonMock = combined.filter((mc: any) => !isMockCustomer(mc));
           setCustomers(nonMock);
@@ -977,7 +992,9 @@ export const AdminDashboard = () => {
     }
     const val = Number(customChitValue) || Number(selectedGroup.customerChitAmount ? Number(selectedGroup.customerChitAmount) * Number(selectedGroup.members || 20) : selectedGroup.value) || 0;
     const months = Number(customerEnrollMonths) || Number(selectedGroup.months) || 20;
-    const effectiveDueDate = dueDate || new Date(Date.now() + 15 * 86400000).toISOString().split('T')[0];
+    const gStartMonth = selectedGroup.startMonth || selectedGroup.startingMonth;
+    const defaultFirstDue = gStartMonth ? `${gStartMonth}-15` : new Date().toISOString().split('T')[0];
+    const effectiveDueDate = dueDate || defaultFirstDue;
     const installment = Number(customerEnrollInstallment) || (months > 0 && val > 0 ? Math.round(val / months) : 0);
     const memberScheme = customerEnrollScheme || 'Regular';
 
@@ -1010,6 +1027,7 @@ export const AdminDashboard = () => {
       joinedDate: new Date().toISOString(),
       dueDate: effectiveDueDate,
       firstDueDate: effectiveDueDate,
+      startMonth: gStartMonth || effectiveDueDate.slice(0, 7),
       paymentStatus: 'DUE'
     };
 
@@ -1027,6 +1045,7 @@ export const AdminDashboard = () => {
       ticketNumber: newTicketNum.toString(),
       dueDate: effectiveDueDate,
       firstDueDate: effectiveDueDate,
+      startMonth: gStartMonth || effectiveDueDate.slice(0, 7),
       paymentStatus: 'DUE',
       joinedAt: new Date().toISOString()
     };
@@ -1046,11 +1065,11 @@ export const AdminDashboard = () => {
       if (isMatch) {
         foundInLocal = true;
         // Preserve all other plans/chits for this customer in this group:
-        const existingChits = Array.isArray(c.chits) 
+        const existingChits = Array.isArray(c.chits)
           ? c.chits.filter((ch: any) => !(
-              (ch.groupId === selectedGroup.id || ch.groupName === selectedGroup.name) &&
-              String(ch.ticketNumber) === String(newTicketNum)
-            )) 
+            (ch.groupId === selectedGroup.id || ch.groupName === selectedGroup.name) &&
+            String(ch.ticketNumber) === String(newTicketNum)
+          ))
           : [];
         return {
           ...c,
@@ -1316,8 +1335,8 @@ export const AdminDashboard = () => {
     const groupCredits = ledger.filter((t: any) =>
       (t.type === 'CREDIT' || t.category === 'INSTALLMENT') &&
       ((t.reference || '').toLowerCase().includes(groupIdentifier.toLowerCase()) ||
-       (t.description || '').toLowerCase().includes(groupIdentifier.toLowerCase()) ||
-       (t.groupId && t.groupId.toLowerCase().includes(groupIdentifier.toLowerCase())))
+        (t.description || '').toLowerCase().includes(groupIdentifier.toLowerCase()) ||
+        (t.groupId && t.groupId.toLowerCase().includes(groupIdentifier.toLowerCase())))
     );
 
     const totalCollectedForGroup = groupCredits.reduce((sum: number, t: any) => sum + (Number(t.amount) || 0), 0);
@@ -1415,8 +1434,19 @@ export const AdminDashboard = () => {
 
         const joinDateObj = new Date(chit?.joiningDate || c.joiningDate || c.createdAt || Date.now());
         const monthJoined = c.monthJoined || chit?.monthJoined || (!isNaN(joinDateObj.getTime()) ? joinDateObj.toLocaleDateString('en-IN', { month: 'short', year: 'numeric' }) : '—');
-        const nextMonthDate = !isNaN(joinDateObj.getTime()) ? new Date(joinDateObj.getFullYear(), joinDateObj.getMonth() + 1, 15) : new Date();
-        const paymentStartsFrom = c.paymentStartsMonth || chit?.paymentStartsMonth || (!isNaN(nextMonthDate.getTime()) ? `${nextMonthDate.toLocaleDateString('en-IN', { month: 'short', year: 'numeric' })} (Month 1)` : '—');
+        const gStartStr = activeGroup?.startMonth || activeGroup?.startingMonth || chit?.startMonth || chit?.firstDueDate;
+        let paymentStartsFrom = c.paymentStartsMonth || chit?.paymentStartsMonth;
+        if (!paymentStartsFrom && gStartStr) {
+          try {
+            const p = new Date(gStartStr.length === 7 ? `${gStartStr}-15` : gStartStr);
+            if (!isNaN(p.getTime())) {
+              paymentStartsFrom = `${p.toLocaleDateString('en-IN', { month: 'short', year: 'numeric' })} (Month 1)`;
+            }
+          } catch {}
+        }
+        if (!paymentStartsFrom) {
+          paymentStartsFrom = !isNaN(joinDateObj.getTime()) ? `${joinDateObj.toLocaleDateString('en-IN', { month: 'short', year: 'numeric' })} (Month 1)` : '—';
+        }
 
         return [
           chit?.ticketNumber || '—',
@@ -1460,7 +1490,7 @@ export const AdminDashboard = () => {
     const handleExportMonthWiseMatrixExcel = () => {
       const monthHeaders = Array.from({ length: groupDuration }, (_, i) => `Month ${i + 1}`);
       const headers = ['Ticket No', 'Customer Name', 'Member ID', 'Mobile', 'Scheme', ...monthHeaders, 'Total Paid (Rs)', 'Total Pending (Rs)'];
-      
+
       const rows = groupCustomers.map((cust) => {
         const chit = cust.chits?.find((ch: any) => (
           ch.groupId === activeGroup.id || ch.groupId === activeGroup.code || ch.groupName === activeGroup.name || ch.groupId === activeGroup.name
@@ -1540,9 +1570,8 @@ export const AdminDashboard = () => {
             ${m.isPaid ? `₹${(m.amountPaid || m.dueAmount).toLocaleString('en-IN')}` : '₹0'}
           </td>
           <td style="padding: 8px 10px; text-align: center;">
-            <span style="display: inline-block; padding: 2px 8px; border-radius: 4px; font-size: 10px; font-weight: 800; ${
-              m.isPaid ? 'background: #ecfdf5; color: #047857; border: 1px solid #a7f3d0;' : 'background: #fef2f2; color: #b91c1c; border: 1px solid #fecaca;'
-            }">
+            <span style="display: inline-block; padding: 2px 8px; border-radius: 4px; font-size: 10px; font-weight: 800; ${m.isPaid ? 'background: #ecfdf5; color: #047857; border: 1px solid #a7f3d0;' : 'background: #fef2f2; color: #b91c1c; border: 1px solid #fecaca;'
+        }">
               ${m.isPaid ? 'PAID ✓' : 'UNPAID / DUE'}
             </span>
           </td>
@@ -1718,18 +1747,18 @@ export const AdminDashboard = () => {
         if (cId === targetId || (c.mobile && cust.mobile && c.mobile.replace(/\D/g, '') === cust.mobile.replace(/\D/g, ''))) {
           const remainingChits = Array.isArray(c.chits)
             ? c.chits.filter((ch: any) => {
-                const matchesGroup = (targetGroupId && ch.groupId === targetGroupId) ||
-                  (targetGroupCode && ch.groupId === targetGroupCode) ||
-                  (targetGroupName && (ch.groupName === targetGroupName || ch.groupId === targetGroupName));
-                if (!matchesGroup) return true;
-                if (targetTicket && ch.ticketNumber) {
-                  return String(ch.ticketNumber) !== String(targetTicket);
-                }
-                if (targetChitId && ch.id) {
-                  return ch.id !== targetChitId;
-                }
-                return false;
-              })
+              const matchesGroup = (targetGroupId && ch.groupId === targetGroupId) ||
+                (targetGroupCode && ch.groupId === targetGroupCode) ||
+                (targetGroupName && (ch.groupName === targetGroupName || ch.groupId === targetGroupName));
+              if (!matchesGroup) return true;
+              if (targetTicket && ch.ticketNumber) {
+                return String(ch.ticketNumber) !== String(targetTicket);
+              }
+              if (targetChitId && ch.id) {
+                return ch.id !== targetChitId;
+              }
+              return false;
+            })
             : [];
           return {
             ...c,
@@ -1750,15 +1779,15 @@ export const AdminDashboard = () => {
         if (matchesGroup) {
           const remainingMembers = Array.isArray(g.enrolledMembers)
             ? g.enrolledMembers.filter((m: any) => {
-                const mTicket = m.ticketNumber;
-                if (targetTicket && mTicket) {
-                  return String(mTicket) !== String(targetTicket);
-                }
-                const mId = m.customerId || m.id;
-                const mPhone = (m.mobile || m.phone || '').replace(/\D/g, '');
-                const targetPhone = (cust.mobile || cust.phone || '').replace(/\D/g, '');
-                return mId !== targetId && !(mPhone && targetPhone && mPhone === targetPhone);
-              })
+              const mTicket = m.ticketNumber;
+              if (targetTicket && mTicket) {
+                return String(mTicket) !== String(targetTicket);
+              }
+              const mId = m.customerId || m.id;
+              const mPhone = (m.mobile || m.phone || '').replace(/\D/g, '');
+              const targetPhone = (cust.mobile || cust.phone || '').replace(/\D/g, '');
+              return mId !== targetId && !(mPhone && targetPhone && mPhone === targetPhone);
+            })
             : [];
           const newFilled = Array.isArray(g.enrolledMembers)
             ? remainingMembers.length
@@ -1789,7 +1818,7 @@ export const AdminDashboard = () => {
       localStorage.setItem('chitGroupMemberships', JSON.stringify(updatedMemberships));
 
       // Keep activeGroup / selectedGroup updated in state
-      const refreshedActive = updatedGroups.find((g: any) => 
+      const refreshedActive = updatedGroups.find((g: any) =>
         (targetGroupId && g.id === targetGroupId) || (targetGroupCode && g.code === targetGroupCode) || (targetGroupName && g.name === targetGroupName)
       );
       if (refreshedActive) {
@@ -1802,7 +1831,7 @@ export const AdminDashboard = () => {
         body: JSON.stringify({
           chits: updatedCusts.find((c: any) => (c.id || c.customerCode) === targetId)?.chits || []
         })
-      }).catch(() => {});
+      }).catch(() => { });
 
       window.dispatchEvent(new Event('storage'));
     };
@@ -1825,7 +1854,7 @@ export const AdminDashboard = () => {
 
     return (
       <div className="space-y-6 animate-in fade-in duration-300">
-        
+
         {/* Top Header with Back, Title, and Action Controls */}
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 bg-white p-6 rounded-3xl border border-slate-200/80 shadow-sm">
           <div className="flex items-start sm:items-center gap-3 sm:gap-4">
@@ -1974,11 +2003,10 @@ export const AdminDashboard = () => {
         <div className="flex border-b border-slate-200 gap-2 overflow-x-auto bg-white p-2 rounded-2xl border border-slate-200/80 shadow-2xs">
           <button
             onClick={() => setDrilldownTab('MEMBERS')}
-            className={`px-4 py-2.5 rounded-xl text-xs font-bold transition-all flex items-center gap-2 whitespace-nowrap ${
-              drilldownTab === 'MEMBERS'
-                ? 'bg-blue-600 text-white shadow-xs'
-                : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
-            }`}
+            className={`px-4 py-2.5 rounded-xl text-xs font-bold transition-all flex items-center gap-2 whitespace-nowrap ${drilldownTab === 'MEMBERS'
+              ? 'bg-blue-600 text-white shadow-xs'
+              : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+              }`}
           >
             <Users className="w-4 h-4" />
             <span>Member Directory ({groupCustomers.length})</span>
@@ -1986,11 +2014,10 @@ export const AdminDashboard = () => {
 
           <button
             onClick={() => setDrilldownTab('MONTH_WISE')}
-            className={`px-4 py-2.5 rounded-xl text-xs font-bold transition-all flex items-center gap-2 whitespace-nowrap ${
-              drilldownTab === 'MONTH_WISE'
-                ? 'bg-blue-600 text-white shadow-xs'
-                : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
-            }`}
+            className={`px-4 py-2.5 rounded-xl text-xs font-bold transition-all flex items-center gap-2 whitespace-nowrap ${drilldownTab === 'MONTH_WISE'
+              ? 'bg-blue-600 text-white shadow-xs'
+              : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+              }`}
           >
             <Calendar className="w-4 h-4" />
             <span>Month-Wise Payment Tracker (Month 1 - {groupDuration})</span>
@@ -1998,11 +2025,10 @@ export const AdminDashboard = () => {
 
           <button
             onClick={() => setDrilldownTab('ALL_MATRIX')}
-            className={`px-4 py-2.5 rounded-xl text-xs font-bold transition-all flex items-center gap-2 whitespace-nowrap ${
-              drilldownTab === 'ALL_MATRIX'
-                ? 'bg-blue-600 text-white shadow-xs'
-                : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
-            }`}
+            className={`px-4 py-2.5 rounded-xl text-xs font-bold transition-all flex items-center gap-2 whitespace-nowrap ${drilldownTab === 'ALL_MATRIX'
+              ? 'bg-blue-600 text-white shadow-xs'
+              : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+              }`}
           >
             <FileSpreadsheet className="w-4 h-4" />
             <span>Full Schedule Payment Matrix</span>
@@ -2071,7 +2097,7 @@ export const AdminDashboard = () => {
                         const monthlyDue = chit?.monthlyInstallment || standardMonthlyDue;
 
                         const paidForThisGroup = groupCredits
-                          .filter((t: any) => 
+                          .filter((t: any) =>
                             (t.customerId === custTargetId || t.customerId === c.id || t.reference?.includes(custTargetId) || t.description?.includes(custTargetId))
                           )
                           .reduce((sum: number, t: any) => sum + (Number(t.amount) || 0), 0);
@@ -2081,8 +2107,19 @@ export const AdminDashboard = () => {
 
                         const joinDateObj = new Date(chit?.joiningDate || c.joiningDate || c.createdAt || Date.now());
                         const monthJoined = c.monthJoined || chit?.monthJoined || (!isNaN(joinDateObj.getTime()) ? joinDateObj.toLocaleDateString('en-IN', { month: 'short', year: 'numeric' }) : '—');
-                        const nextMonthDate = !isNaN(joinDateObj.getTime()) ? new Date(joinDateObj.getFullYear(), joinDateObj.getMonth() + 1, 15) : new Date();
-                        const paymentStartsFrom = c.paymentStartsMonth || chit?.paymentStartsMonth || (!isNaN(nextMonthDate.getTime()) ? `${nextMonthDate.toLocaleDateString('en-IN', { month: 'short', year: 'numeric' })}` : '—');
+                        const gStartStr = activeGroup?.startMonth || activeGroup?.startingMonth || chit?.startMonth || chit?.firstDueDate;
+                        let paymentStartsFrom = c.paymentStartsMonth || chit?.paymentStartsMonth;
+                        if (!paymentStartsFrom && gStartStr) {
+                          try {
+                            const p = new Date(gStartStr.length === 7 ? `${gStartStr}-15` : gStartStr);
+                            if (!isNaN(p.getTime())) {
+                              paymentStartsFrom = p.toLocaleDateString('en-IN', { month: 'short', year: 'numeric' });
+                            }
+                          } catch {}
+                        }
+                        if (!paymentStartsFrom) {
+                          paymentStartsFrom = !isNaN(joinDateObj.getTime()) ? joinDateObj.toLocaleDateString('en-IN', { month: 'short', year: 'numeric' }) : '—';
+                        }
 
                         return (
                           <tr key={`${c.id}_t${chit?.ticketNumber || c.ticketNumber}`} className="hover:bg-slate-50/70 transition-colors">
@@ -2111,10 +2148,10 @@ export const AdminDashboard = () => {
                             </td>
                             <td className="px-5 py-3">
                               <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${(chit?.scheme || c.scheme || '').toUpperCase().includes('FIX')
-                                  ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-                                  : (chit?.scheme || c.scheme || '').toUpperCase().includes('AUC')
-                                    ? 'bg-purple-50 text-purple-800 border border-purple-200'
-                                    : 'bg-amber-50 text-amber-800 border border-amber-200'
+                                ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                                : (chit?.scheme || c.scheme || '').toUpperCase().includes('AUC')
+                                  ? 'bg-purple-50 text-purple-800 border border-purple-200'
+                                  : 'bg-amber-50 text-amber-800 border border-amber-200'
                                 }`}>
                                 {chit?.scheme || c.scheme || 'Regular'}
                               </span>
@@ -2133,8 +2170,8 @@ export const AdminDashboard = () => {
                             </td>
                             <td className="px-5 py-3 text-center">
                               <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold ${isChitPaid
-                                  ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
-                                  : 'bg-rose-100 text-rose-800 border border-rose-200'
+                                ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
+                                : 'bg-rose-100 text-rose-800 border border-rose-200'
                                 }`}>
                                 {isChitPaid ? 'PAID' : 'DUE'}
                               </span>
@@ -2178,7 +2215,7 @@ export const AdminDashboard = () => {
         {/* TAB 2: DETAILED MONTH-WISE VIEW (WHO PAID VS WHO HAVEN'T PAID) */}
         {drilldownTab === 'MONTH_WISE' && (
           <div className="space-y-4">
-            
+
             {/* Month Selection Bar (Month 1 to Duration) */}
             <div className="bg-white p-4 rounded-2xl border border-slate-200/80 shadow-2xs">
               <div className="flex items-center justify-between gap-3 mb-3">
@@ -2209,18 +2246,16 @@ export const AdminDashboard = () => {
                     <button
                       key={m}
                       onClick={() => setSelectedMonthForTracking(m)}
-                      className={`px-3 py-2 rounded-xl text-xs font-bold transition-all shrink-0 flex flex-col items-center min-w-[76px] ${
-                        isCurrentSelected
-                          ? 'bg-blue-600 text-white shadow-md scale-105'
-                          : isFullyPaid
+                      className={`px-3 py-2 rounded-xl text-xs font-bold transition-all shrink-0 flex flex-col items-center min-w-[76px] ${isCurrentSelected
+                        ? 'bg-blue-600 text-white shadow-md scale-105'
+                        : isFullyPaid
                           ? 'bg-emerald-50 text-emerald-800 hover:bg-emerald-100 border border-emerald-200'
                           : 'bg-slate-50 text-slate-700 hover:bg-slate-100 border border-slate-200'
-                      }`}
+                        }`}
                     >
                       <span className="text-[11px]">Month {m}</span>
-                      <span className={`text-[9px] font-black mt-0.5 ${
-                        isCurrentSelected ? 'text-blue-100' : isFullyPaid ? 'text-emerald-700' : 'text-slate-400'
-                      }`}>
+                      <span className={`text-[9px] font-black mt-0.5 ${isCurrentSelected ? 'text-blue-100' : isFullyPaid ? 'text-emerald-700' : 'text-slate-400'
+                        }`}>
                         {mStats.paidCount}/{mStats.members.length} Paid
                       </span>
                     </button>
@@ -2270,25 +2305,22 @@ export const AdminDashboard = () => {
                   <div className="inline-flex rounded-lg border border-slate-200 p-0.5 bg-white">
                     <button
                       onClick={() => setMonthStatusFilter('ALL')}
-                      className={`px-2.5 py-1 rounded-md text-xs font-bold transition-colors ${
-                        monthStatusFilter === 'ALL' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:text-slate-900'
-                      }`}
+                      className={`px-2.5 py-1 rounded-md text-xs font-bold transition-colors ${monthStatusFilter === 'ALL' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:text-slate-900'
+                        }`}
                     >
                       All ({currentMonthStats.members.length})
                     </button>
                     <button
                       onClick={() => setMonthStatusFilter('PAID')}
-                      className={`px-2.5 py-1 rounded-md text-xs font-bold transition-colors ${
-                        monthStatusFilter === 'PAID' ? 'bg-emerald-600 text-white' : 'text-emerald-700 hover:bg-emerald-50'
-                      }`}
+                      className={`px-2.5 py-1 rounded-md text-xs font-bold transition-colors ${monthStatusFilter === 'PAID' ? 'bg-emerald-600 text-white' : 'text-emerald-700 hover:bg-emerald-50'
+                        }`}
                     >
                       Paid ({currentMonthStats.paidCount})
                     </button>
                     <button
                       onClick={() => setMonthStatusFilter('UNPAID')}
-                      className={`px-2.5 py-1 rounded-md text-xs font-bold transition-colors ${
-                        monthStatusFilter === 'UNPAID' ? 'bg-rose-600 text-white' : 'text-rose-700 hover:bg-rose-50'
-                      }`}
+                      className={`px-2.5 py-1 rounded-md text-xs font-bold transition-colors ${monthStatusFilter === 'UNPAID' ? 'bg-rose-600 text-white' : 'text-rose-700 hover:bg-rose-50'
+                        }`}
                     >
                       Unpaid ({currentMonthStats.unpaidCount})
                     </button>
@@ -2485,9 +2517,8 @@ export const AdminDashboard = () => {
                           const isPaid = !!monthTxn || custTotalPaid >= (dueAmt * m) || (chit?.paymentStatus === 'PAID' && m === 1);
 
                           return (
-                            <td key={m} className={`px-2 py-2 text-center border-r border-slate-100 ${
-                              isPaid ? 'bg-emerald-50/40 text-emerald-800' : 'bg-rose-50/30 text-rose-700'
-                            }`}>
+                            <td key={m} className={`px-2 py-2 text-center border-r border-slate-100 ${isPaid ? 'bg-emerald-50/40 text-emerald-800' : 'bg-rose-50/30 text-rose-700'
+                              }`}>
                               {isPaid ? (
                                 <span className="font-black text-[10px] text-emerald-700">✓ Paid</span>
                               ) : (
@@ -2645,8 +2676,8 @@ export const AdminDashboard = () => {
                         type="button"
                         onClick={() => setCustomerEnrollScheme(s.type)}
                         className={`p-3 rounded-xl border text-left transition-all ${customerEnrollScheme === s.type
-                            ? 'bg-amber-50 border-amber-500 shadow-2xs'
-                            : 'bg-white border-slate-200 hover:bg-slate-50'
+                          ? 'bg-amber-50 border-amber-500 shadow-2xs'
+                          : 'bg-white border-slate-200 hover:bg-slate-50'
                           }`}
                       >
                         <div className="font-bold text-xs text-slate-900">{s.label}</div>
@@ -2671,9 +2702,8 @@ export const AdminDashboard = () => {
                             const chitVal = Number(customChitValue) || 0;
                             setCustomerEnrollInstallment(chitVal > 0 ? Math.round(chitVal / 20).toString() : '');
                           }}
-                          className={`text-[10px] font-bold px-1.5 py-0.5 rounded border transition-colors ${
-                            customerEnrollMonths === '20' ? 'bg-amber-100 text-amber-900 border-amber-300' : 'bg-slate-50 text-slate-600 border-slate-200'
-                          }`}
+                          className={`text-[10px] font-bold px-1.5 py-0.5 rounded border transition-colors ${customerEnrollMonths === '20' ? 'bg-amber-100 text-amber-900 border-amber-300' : 'bg-slate-50 text-slate-600 border-slate-200'
+                            }`}
                         >
                           20M
                         </button>
@@ -2684,9 +2714,8 @@ export const AdminDashboard = () => {
                             const chitVal = Number(customChitValue) || 0;
                             setCustomerEnrollInstallment(chitVal > 0 ? Math.round(chitVal / 25).toString() : '');
                           }}
-                          className={`text-[10px] font-bold px-1.5 py-0.5 rounded border transition-colors ${
-                            customerEnrollMonths === '25' ? 'bg-amber-100 text-amber-900 border-amber-300' : 'bg-slate-50 text-slate-600 border-slate-200'
-                          }`}
+                          className={`text-[10px] font-bold px-1.5 py-0.5 rounded border transition-colors ${customerEnrollMonths === '25' ? 'bg-amber-100 text-amber-900 border-amber-300' : 'bg-slate-50 text-slate-600 border-slate-200'
+                            }`}
                         >
                           25M
                         </button>
@@ -3080,7 +3109,7 @@ export const AdminDashboard = () => {
           }
         }
       });
-    } catch {}
+    } catch { }
 
     return Array.from(customerMap.values());
   };
@@ -3176,7 +3205,7 @@ export const AdminDashboard = () => {
           }
         });
       }
-    } catch {}
+    } catch { }
 
     try {
       const storedCusts = JSON.parse(localStorage.getItem('mockCustomers') || '[]');
@@ -3211,7 +3240,7 @@ export const AdminDashboard = () => {
           }
         });
       }
-    } catch {}
+    } catch { }
 
     return Array.from(map.values());
   })();
@@ -3478,11 +3507,10 @@ export const AdminDashboard = () => {
                           <strong className="text-xs font-black text-slate-900">{formatCurrency(groupVal)}</strong>
                         </td>
                         <td className="px-5 py-4 text-center">
-                          <span className={`inline-flex items-center px-3 py-1 rounded-lg font-bold text-xs border ${
-                            enrolledCount >= totalCap
-                              ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                              : 'bg-[#fef5e6] text-[#8c601c] border-[#edd7b6]'
-                          }`}>
+                          <span className={`inline-flex items-center px-3 py-1 rounded-lg font-bold text-xs border ${enrolledCount >= totalCap
+                            ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                            : 'bg-[#fef5e6] text-[#8c601c] border-[#edd7b6]'
+                            }`}>
                             {enrolledCount} / {totalCap} Enrolled {enrolledCount >= totalCap ? '✓ Full' : ''}
                           </span>
                         </td>
@@ -3627,11 +3655,11 @@ export const AdminDashboard = () => {
           const schemePrefix = (cust.scheme || selectedSchemeFilter || '').toUpperCase().slice(0, 3);
           const remainingChits = Array.isArray(c.chits)
             ? c.chits.filter((ch: any) => {
-                const s = (ch.scheme || c.scheme || '').toUpperCase();
-                const matchesScheme = schemePrefix ? s.includes(schemePrefix) : false;
-                const matchesGrp = (targetGroupId && ch.groupId === targetGroupId) || (targetGroupName && (ch.groupName === targetGroupName || ch.groupId === targetGroupName));
-                return !(matchesScheme || matchesGrp);
-              })
+              const s = (ch.scheme || c.scheme || '').toUpperCase();
+              const matchesScheme = schemePrefix ? s.includes(schemePrefix) : false;
+              const matchesGrp = (targetGroupId && ch.groupId === targetGroupId) || (targetGroupName && (ch.groupName === targetGroupName || ch.groupId === targetGroupName));
+              return !(matchesScheme || matchesGrp);
+            })
             : [];
 
           const removeCompletely = remainingChits.length === 0;
@@ -3688,10 +3716,10 @@ export const AdminDashboard = () => {
                   {selectedSchemeFilter === 'FIXED' ? 'Fixed Plan' : selectedSchemeFilter === 'AUCTION' ? 'Auction Plan' : 'Regular Plan'} Customers
                 </h1>
                 <span className={`px-2.5 py-0.5 rounded-full text-xs font-bold ${selectedSchemeFilter === 'FIXED'
-                    ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
-                    : selectedSchemeFilter === 'AUCTION'
-                      ? 'bg-purple-100 text-purple-800 border border-purple-200'
-                      : 'bg-blue-100 text-blue-800 border border-blue-200'
+                  ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
+                  : selectedSchemeFilter === 'AUCTION'
+                    ? 'bg-purple-100 text-purple-800 border border-purple-200'
+                    : 'bg-blue-100 text-blue-800 border border-blue-200'
                   }`}>
                   {filteredSchemeCustomers.length} {filteredSchemeCustomers.length === 1 ? 'Customer' : 'Customers'}
                 </span>
@@ -3759,10 +3787,10 @@ export const AdminDashboard = () => {
                       </td>
                       <td className="px-4 py-3.5">
                         <span className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${selectedSchemeFilter === 'FIXED'
-                            ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                            : selectedSchemeFilter === 'AUCTION'
-                              ? 'bg-purple-50 text-purple-700 border border-purple-200'
-                              : 'bg-blue-50 text-blue-700 border border-blue-200'
+                          ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                          : selectedSchemeFilter === 'AUCTION'
+                            ? 'bg-purple-50 text-purple-700 border border-purple-200'
+                            : 'bg-blue-50 text-blue-700 border border-blue-200'
                           }`}>
                           {c.scheme}
                         </span>
@@ -3775,8 +3803,8 @@ export const AdminDashboard = () => {
                       </td>
                       <td className="px-4 py-3.5 text-center">
                         <span className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${c.status === 'ACTIVE'
-                            ? 'bg-[#edf9f0] text-[#1e824c] border border-[#cbeed4]'
-                            : 'bg-[#fff8e7] text-[#c27803] border border-[#fde8b3]'
+                          ? 'bg-[#edf9f0] text-[#1e824c] border border-[#cbeed4]'
+                          : 'bg-[#fff8e7] text-[#c27803] border border-[#fde8b3]'
                           }`}>
                           {c.status || 'ACTIVE'}
                         </span>
@@ -4128,8 +4156,8 @@ export const AdminDashboard = () => {
                 </div>
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
                   {pendingClaims.map((claim: any, idx: number) => (
-                    <div 
-                      key={claim.id || idx} 
+                    <div
+                      key={claim.id || idx}
                       className="p-4 rounded-xl border border-amber-200 bg-amber-50/30 hover:bg-amber-50/60 transition-all flex flex-col justify-between space-y-3"
                     >
                       <div>
@@ -4268,22 +4296,20 @@ export const AdminDashboard = () => {
                   setBankMemberSearchQuery('');
                   setIsBankAllocationModalOpen(true);
                 }}
-                className={`rounded-xl p-4 border transition-all cursor-pointer hover:shadow-md hover:-translate-y-0.5 ${
-                  isPrimary
-                    ? 'bg-gradient-to-br from-blue-50/50 via-white to-slate-50 border-blue-200 hover:border-blue-300'
-                    : 'bg-white border-slate-200 hover:border-indigo-300'
-                }`}
+                className={`rounded-xl p-4 border transition-all cursor-pointer hover:shadow-md hover:-translate-y-0.5 ${isPrimary
+                  ? 'bg-gradient-to-br from-blue-50/50 via-white to-slate-50 border-blue-200 hover:border-blue-300'
+                  : 'bg-white border-slate-200 hover:border-indigo-300'
+                  }`}
                 title={`Click to filter and view ${memberCount} members routed to ${bank.bankName}`}
               >
                 <div className="flex items-start justify-between">
                   <div className="flex items-center gap-2.5">
-                    <div className={`w-9 h-9 rounded-lg flex items-center justify-center font-black text-sm shrink-0 ${
-                      bank.bankName.includes('HDFC')
-                        ? 'bg-blue-600 text-white'
-                        : bank.bankName.includes('ICICI')
-                          ? 'bg-orange-600 text-white'
-                          : 'bg-emerald-600 text-white'
-                    }`}>
+                    <div className={`w-9 h-9 rounded-lg flex items-center justify-center font-black text-sm shrink-0 ${bank.bankName.includes('HDFC')
+                      ? 'bg-blue-600 text-white'
+                      : bank.bankName.includes('ICICI')
+                        ? 'bg-orange-600 text-white'
+                        : 'bg-emerald-600 text-white'
+                      }`}>
                       {bank.bankName.includes('HDFC') ? 'H' : bank.bankName.includes('ICICI') ? 'I' : 'S'}
                     </div>
                     <div>
@@ -4489,12 +4515,12 @@ export const AdminDashboard = () => {
                             </td>
                             <td className="px-3.5 py-3">
                               <span className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[11px] font-medium ${modeStr.includes('GPAY') || modeStr.includes('GOOGLE')
-                                  ? 'bg-blue-50 text-blue-700 border border-blue-200/80'
-                                  : modeStr.includes('PHONE')
-                                    ? 'bg-purple-50 text-purple-700 border border-purple-200/80'
-                                    : modeStr.includes('NET') || modeStr.includes('BANK')
-                                      ? 'bg-slate-100 text-slate-700 border border-slate-200'
-                                      : 'bg-emerald-50 text-emerald-700 border border-emerald-200/80'
+                                ? 'bg-blue-50 text-blue-700 border border-blue-200/80'
+                                : modeStr.includes('PHONE')
+                                  ? 'bg-purple-50 text-purple-700 border border-purple-200/80'
+                                  : modeStr.includes('NET') || modeStr.includes('BANK')
+                                    ? 'bg-slate-100 text-slate-700 border border-slate-200'
+                                    : 'bg-emerald-50 text-emerald-700 border border-emerald-200/80'
                                 }`}>
                                 {modeStr.includes('NET') || modeStr.includes('BANK') ? (
                                   <Landmark className="w-3 h-3" />
@@ -4504,10 +4530,10 @@ export const AdminDashboard = () => {
                             </td>
                             <td className="px-3.5 py-3 text-center">
                               <span className={`px-2.5 py-0.5 rounded-full text-xs font-medium inline-block ${req.status === 'APPROVED'
-                                  ? 'bg-[#edf9f0] text-[#1e824c] border border-[#cbeed4]'
-                                  : req.status === 'REJECTED'
-                                    ? 'bg-[#fef0f0] text-[#d63031] border border-[#fcd4d4]'
-                                    : 'bg-[#fff8e7] text-[#c27803] border border-[#fde8b3]'
+                                ? 'bg-[#edf9f0] text-[#1e824c] border border-[#cbeed4]'
+                                : req.status === 'REJECTED'
+                                  ? 'bg-[#fef0f0] text-[#d63031] border border-[#fcd4d4]'
+                                  : 'bg-[#fff8e7] text-[#c27803] border border-[#fde8b3]'
                                 }`}>
                                 {req.status === 'APPROVED' ? 'Approved' : req.status === 'REJECTED' ? 'Failed' : 'Pending'}
                               </span>
@@ -5039,11 +5065,10 @@ export const AdminDashboard = () => {
               <div className="flex flex-wrap items-center gap-1.5">
                 <button
                   onClick={() => setSelectedBankFilterId('ALL')}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${
-                    selectedBankFilterId === 'ALL'
-                      ? 'bg-slate-900 text-white shadow-2xs'
-                      : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
-                  }`}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${selectedBankFilterId === 'ALL'
+                    ? 'bg-slate-900 text-white shadow-2xs'
+                    : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
+                    }`}
                 >
                   All Banks ({allBankAllocatedMembers.length})
                 </button>
@@ -5053,16 +5078,14 @@ export const AdminDashboard = () => {
                     <button
                       key={b.id}
                       onClick={() => setSelectedBankFilterId(b.id)}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors flex items-center gap-1.5 ${
-                        selectedBankFilterId === b.id
-                          ? 'bg-blue-600 text-white shadow-2xs'
-                          : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
-                      }`}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors flex items-center gap-1.5 ${selectedBankFilterId === b.id
+                        ? 'bg-blue-600 text-white shadow-2xs'
+                        : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
+                        }`}
                     >
                       <span>{b.bankName}</span>
-                      <span className={`px-1.5 py-0.2 rounded-full text-[10px] ${
-                        selectedBankFilterId === b.id ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-700'
-                      }`}>
+                      <span className={`px-1.5 py-0.2 rounded-full text-[10px] ${selectedBankFilterId === b.id ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-700'
+                        }`}>
                         {bCount}
                       </span>
                     </button>
@@ -5159,13 +5182,12 @@ export const AdminDashboard = () => {
                             <div className="text-[10px] text-slate-400 font-mono">A/C: {bank?.accountNumber}</div>
                           </td>
                           <td className="px-3.5 py-3 text-center">
-                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                              m.bankScope === 'CUSTOMER'
-                                ? 'bg-purple-50 text-purple-700 border border-purple-200'
-                                : m.bankScope === 'GROUP'
-                                  ? 'bg-blue-50 text-blue-700 border border-blue-200'
-                                  : 'bg-slate-100 text-slate-600'
-                            }`}>
+                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${m.bankScope === 'CUSTOMER'
+                              ? 'bg-purple-50 text-purple-700 border border-purple-200'
+                              : m.bankScope === 'GROUP'
+                                ? 'bg-blue-50 text-blue-700 border border-blue-200'
+                                : 'bg-slate-100 text-slate-600'
+                              }`}>
                               {m.bankScope === 'CUSTOMER' ? 'Member Custom' : m.bankScope === 'GROUP' ? 'Group Assigned' : 'Company Primary'}
                             </span>
                           </td>
