@@ -372,14 +372,15 @@ export const ChitGroupDetail = () => {
     });
   }, [groupMembers, memberPlanFilter, memberSearchTerm]);
 
-  // Auto calculate next suggested ticket number
+  // Auto calculate next suggested ticket number (unlimited capacity)
   const nextTicketNumber = useMemo(() => {
     const taken = new Set(groupMembers.map(m => Number(m.ticketNumber)).filter(Boolean));
-    for (let i = 1; i <= Math.max(members, 50); i++) {
-      if (!taken.has(i)) return String(i);
+    let candidate = 1;
+    while (taken.has(candidate)) {
+      candidate++;
     }
-    return String(groupMembers.length + 1);
-  }, [groupMembers, members]);
+    return String(candidate);
+  }, [groupMembers]);
 
   // Open Manage Members flow (can specify 'enrolled' list or 'enroll' form)
   const handleOpenManageMembers = (tab?: 'enrolled' | 'enroll' | React.MouseEvent) => {
@@ -797,10 +798,10 @@ export const ChitGroupDetail = () => {
           </div>
           <div>
             <p className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">Total Members</p>
-            <h3 className="text-xl sm:text-2xl font-black text-slate-900">
-              {filled} / {members}{' '}
-              <span className={`text-xs font-bold px-1.5 py-0.5 rounded ${filled >= members ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-800'}`}>
-                {filled >= members ? 'Full' : `${members - filled} Seats Open`}
+            <h3 className="text-xl sm:text-2xl font-black text-slate-900 flex items-center gap-2">
+              <span>{filled} Enrolled</span>
+              <span className="text-xs font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200">
+                Unlimited
               </span>
             </h3>
           </div>

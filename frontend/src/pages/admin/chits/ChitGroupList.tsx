@@ -744,8 +744,8 @@ export const ChitGroupList = () => {
                       </td>
                       <td className="px-6 py-4">
                         <div className="flex items-center space-x-2">
-                          <span className={`text-sm font-bold ${g.filled < g.members ? 'text-amber-600' : 'text-slate-600'}`}>
-                            {g.filled} / {g.members}
+                          <span className="text-xs font-bold text-slate-800 bg-slate-100 px-2 py-0.5 rounded-full border border-slate-200">
+                            {g.filled} Enrolled
                           </span>
                         </div>
                       </td>

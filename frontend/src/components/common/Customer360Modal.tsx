@@ -152,10 +152,10 @@ export const Customer360Modal: React.FC<Customer360ModalProps> = ({
     // Deduplicate and combine into distinct plans
     const planMap = new Map<string, any>();
 
-    matchingMemberships.forEach((m: any) => {
+    matchingMemberships.forEach((m: any, mIdx: number) => {
       const gId = m.groupId || m.groupName;
-      const tNum = String(m.ticketNumber || '1').trim();
-      const planKey = `${gId}_#${tNum}`;
+      const tNum = String(m.ticketNumber || (mIdx + 1)).trim();
+      const planKey = m.id ? String(m.id) : `${gId}_#${tNum}_${m.scheme || ''}_${mIdx}`;
       planMap.set(planKey, {
         id: m.id || planKey,
         groupId: m.groupId,
@@ -172,10 +172,10 @@ export const Customer360Modal: React.FC<Customer360ModalProps> = ({
       });
     });
 
-    custChits.forEach((ch: any) => {
+    custChits.forEach((ch: any, chIdx: number) => {
       const gId = ch.groupId || ch.groupName;
-      const tNum = String(ch.ticketNumber || '1').trim();
-      const planKey = `${gId}_#${tNum}`;
+      const tNum = String(ch.ticketNumber || (chIdx + 1)).trim();
+      const planKey = ch.id ? String(ch.id) : `${gId}_#${tNum}_${ch.scheme || ''}_${chIdx}`;
       if (!planMap.has(planKey)) {
         planMap.set(planKey, {
           id: ch.id || planKey,

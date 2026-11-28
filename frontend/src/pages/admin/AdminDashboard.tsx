@@ -480,23 +480,23 @@ export const AdminDashboard = () => {
         }
       });
 
-      // 4. Accurately resolve and sync enrolled members for each unique group
+      // 4. Accurately resolve and sync enrolled members for each unique group (unlimited capacity & multi-plan support)
       const finalGroups = uniqueGroups.map((g: any) => {
         const enrolledMap = new Map<string, any>();
 
         // From existing enrolledMembers on group
         if (Array.isArray(g.enrolledMembers)) {
-          g.enrolledMembers.forEach((m: any) => {
+          g.enrolledMembers.forEach((m: any, mIdx: number) => {
             if (!isMockCustomer(m)) {
               const cleanMPhone = (m.mobile || m.phone || '').replace(/\D/g, '');
-              const memberKey = m.customerId || cleanMPhone || m.mobile;
-              if (memberKey) enrolledMap.set(memberKey, m);
+              const seatKey = m.id || `${m.customerId || cleanMPhone || 'MEM'}_t${m.ticketNumber || mIdx + 1}_${m.scheme || ''}_${mIdx}`;
+              enrolledMap.set(seatKey, m);
             }
           });
         }
 
         // From memberships table
-        memberships.forEach((m: any) => {
+        memberships.forEach((m: any, memIdx: number) => {
           if (!isMockCustomer({ id: m.customerId, name: m.customerName })) {
             const matches =
               m.groupId === g.id ||
@@ -505,13 +505,14 @@ export const AdminDashboard = () => {
               m.groupName === g.id;
             if (matches) {
               const cleanMPhone = (m.mobile || m.phone || '').replace(/\D/g, '');
-              const memberKey = m.customerId || cleanMPhone || m.mobile;
-              if (memberKey && !enrolledMap.has(memberKey)) {
-                enrolledMap.set(memberKey, {
+              const seatKey = m.id || `${m.customerId || cleanMPhone}_t${m.ticketNumber || memIdx + 1}_${m.scheme || ''}_${memIdx}`;
+              if (!enrolledMap.has(seatKey)) {
+                enrolledMap.set(seatKey, {
+                  id: m.id || seatKey,
                   customerId: m.customerId,
                   customerName: m.customerName,
                   mobile: m.mobile || m.phone,
-                  ticketNumber: m.ticketNumber || '1',
+                  ticketNumber: m.ticketNumber || String(enrolledMap.size + 1),
                   scheme: m.scheme || g.scheme || 'Regular',
                   chitValue: m.chitValue || g.value,
                   monthlyInstallment: m.monthlyInstallment || g.customerChitAmount,
@@ -523,24 +524,25 @@ export const AdminDashboard = () => {
           }
         });
 
-        // From customers' chits
+        // From customers' chits (filter ALL chits enrolled in this group, not just the first one)
         allCustomerSources.forEach((c: any) => {
           if (Array.isArray(c.chits)) {
-            const matchedChit = c.chits.find((ch: any) =>
+            const matchingChits = c.chits.filter((ch: any) =>
               ch.groupId === g.id ||
               ch.groupName === g.name ||
               ch.groupId === g.name ||
               ch.groupName === g.id
             );
-            if (matchedChit) {
+            matchingChits.forEach((matchedChit: any, chIdx: number) => {
               const cleanCPhone = (c.mobile || c.phone || '').replace(/\D/g, '');
-              const memberKey = c.id || cleanCPhone || c.mobile;
-              if (memberKey && !enrolledMap.has(memberKey)) {
-                enrolledMap.set(memberKey, {
+              const seatKey = matchedChit.id || `${c.id || cleanCPhone}_t${matchedChit.ticketNumber || chIdx + 1}_${matchedChit.scheme || ''}_${chIdx}`;
+              if (!enrolledMap.has(seatKey)) {
+                enrolledMap.set(seatKey, {
+                  id: matchedChit.id || seatKey,
                   customerId: c.id,
                   customerName: c.name || c.fullName,
                   mobile: c.mobile || c.phone,
-                  ticketNumber: matchedChit.ticketNumber || '1',
+                  ticketNumber: matchedChit.ticketNumber || String(enrolledMap.size + 1),
                   scheme: matchedChit.scheme || g.scheme || 'Regular',
                   chitValue: matchedChit.chitValue || g.value,
                   monthlyInstallment: matchedChit.monthlyInstallment || g.customerChitAmount,
@@ -548,7 +550,7 @@ export const AdminDashboard = () => {
                   paymentStatus: matchedChit.paymentStatus || c.paymentStatus || 'DUE'
                 });
               }
-            }
+            });
           }
         });
 
@@ -979,14 +981,24 @@ export const AdminDashboard = () => {
     const installment = Number(customerEnrollInstallment) || (months > 0 && val > 0 ? Math.round(val / months) : 0);
     const memberScheme = customerEnrollScheme || 'Regular';
 
-    // Load freshest group
+    // Load freshest group and calculate next ticket without capping
     const allGroups = JSON.parse(localStorage.getItem('mockChitGroups') || '[]');
     const currentGroup = allGroups.find((g: any) => g.id === selectedGroup.id || g.name === selectedGroup.name) || selectedGroup;
     const currentEnrolled = Array.isArray(currentGroup.enrolledMembers) ? currentGroup.enrolledMembers : [];
+    const allMemberships = JSON.parse(localStorage.getItem('chitGroupMemberships') || '[]');
 
-    const newTicketNum = currentEnrolled.length + 1;
+    const existingGroupTickets = [
+      ...currentEnrolled.map((m: any) => Number(m.ticketNumber) || 0),
+      ...allMemberships
+        .filter((m: any) => m.groupId === selectedGroup.id || m.groupName === selectedGroup.name || m.groupId === selectedGroup.name)
+        .map((m: any) => Number(m.ticketNumber) || 0)
+    ];
+    const newTicketNum = (existingGroupTickets.length > 0 ? Math.max(...existingGroupTickets) : 0) + 1;
+    const memberUniqueId = `MEM-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+    const chitUniqueId = `CHIT-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
 
     const newChit = {
+      id: chitUniqueId,
       groupId: selectedGroup.id,
       groupName: selectedGroup.name,
       chitValue: val,
@@ -1001,6 +1013,7 @@ export const AdminDashboard = () => {
     };
 
     const memberRecord = {
+      id: memberUniqueId,
       customerId: foundCustomer.id,
       customerName: foundCustomer.name,
       mobile: foundCustomer.mobile || foundCustomer.phone,
@@ -1085,7 +1098,6 @@ export const AdminDashboard = () => {
     localStorage.setItem('mockChitGroups', JSON.stringify(updatedGroups));
 
     // 3. Save to persistent chitGroupMemberships table in localStorage
-    const allMemberships = JSON.parse(localStorage.getItem('chitGroupMemberships') || '[]');
     // Keep all existing memberships for this customer in this group, only replace if identical ticketNumber:
     const newMemberships = [
       ...allMemberships.filter((m: any) => !(
@@ -1094,6 +1106,7 @@ export const AdminDashboard = () => {
         String(m.ticketNumber) === String(memberRecord.ticketNumber)
       )),
       {
+        id: memberUniqueId,
         groupId: selectedGroup.id,
         groupName: selectedGroup.name,
         customerId: memberRecord.customerId,
@@ -1193,14 +1206,14 @@ export const AdminDashboard = () => {
       )
     );
 
-    // Merge every enrolled ticket into distinct roster entries (supports customers holding multiple plans in same group)
+    // Merge every enrolled ticket into distinct roster entries (supports unlimited capacity and customers holding multiple seats/plans in same group)
     const ticketRosterMap = new Map<string, any>();
 
-    const addTicketEntry = (m: any) => {
+    const addTicketEntry = (m: any, entryIdx: number = 0) => {
       const cleanMPhone = (m.mobile || m.phone || '').replace(/\D/g, '');
-      const tNum = String(m.ticketNumber || '1').trim();
+      const tNum = String(m.ticketNumber || (entryIdx + 1)).trim();
       const cId = String(m.customerId || cleanMPhone || m.mobile || 'CUST').trim();
-      const seatKey = `${cId}_#${tNum}`;
+      const seatKey = m.id ? String(m.id) : `${cId}_#${tNum}_${m.scheme || ''}_${entryIdx}`;
 
       if (ticketRosterMap.has(seatKey)) return;
 
@@ -1249,10 +1262,10 @@ export const AdminDashboard = () => {
       });
     };
 
-    directMembers.forEach(addTicketEntry);
-    groupMembersFromStore.forEach(addTicketEntry);
+    directMembers.forEach((m: any, idx: number) => addTicketEntry(m, idx));
+    groupMembersFromStore.forEach((m: any, idx: number) => addTicketEntry(m, directMembers.length + idx));
 
-    enrolledFromCustomers.forEach((c: any) => {
+    enrolledFromCustomers.forEach((c: any, cIdx: number) => {
       const matchedChits = c.chits?.filter((ch: any) =>
         ch.groupId === activeGroup.id ||
         ch.groupId === activeGroup.code ||
@@ -1260,8 +1273,9 @@ export const AdminDashboard = () => {
         ch.groupId === activeGroup.name
       ) || [];
 
-      matchedChits.forEach((ch: any) => {
+      matchedChits.forEach((ch: any, chIdx: number) => {
         addTicketEntry({
+          id: ch.id,
           customerId: c.id,
           customerName: c.name || c.fullName,
           mobile: c.mobile || c.phone,
@@ -1275,7 +1289,7 @@ export const AdminDashboard = () => {
           paymentStatus: ch.paymentStatus,
           dueDate: ch.dueDate,
           joiningDate: ch.joiningDate
-        });
+        }, 1000 + cIdx * 10 + chIdx);
       });
     });
 
@@ -1814,7 +1828,7 @@ export const AdminDashboard = () => {
                 </span>
               </div>
               <p className="text-xs text-slate-500 font-medium mt-1 flex flex-wrap items-center gap-x-2 gap-y-1">
-                <span>{totalGroupMembers > 0 ? `${totalGroupMembers} Members Capacity (${groupCustomers.length} Enrolled)` : `${groupCustomers.length} Enrolled Subscribers`}</span>
+                <span>{groupCustomers.length} Enrolled Subscribers (Unlimited Capacity)</span>
                 <span>•</span>
                 <span>{groupDuration} Months Duration</span>
                 <span>•</span>
@@ -1925,11 +1939,12 @@ export const AdminDashboard = () => {
 
           <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-2xs">
             <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">Subscribers Enrolled</span>
-            <div className="text-xl sm:text-2xl font-black text-slate-900 mt-1">
-              {groupCustomers.length} <span className="text-sm font-semibold text-slate-400">/ {totalGroupMembers || 20}</span>
+            <div className="text-xl sm:text-2xl font-black text-slate-900 mt-1 flex items-baseline gap-2">
+              <span>{groupCustomers.length}</span>
+              <span className="text-xs font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200">Unlimited Capacity</span>
             </div>
             <div className="text-[11px] text-slate-500 mt-1">
-              {totalGroupMembers - groupCustomers.length > 0 ? `${totalGroupMembers - groupCustomers.length} seats available` : 'Full capacity enrolled ✓'}
+              {groupCustomers.length} active subscriber seats enrolled
             </div>
           </div>
         </div>
@@ -2816,7 +2831,7 @@ export const AdminDashboard = () => {
       if (isDeletedGroup(g) || isMockGroup(g)) return;
 
       if (Array.isArray(g.enrolledMembers)) {
-        g.enrolledMembers.forEach((m: any) => {
+        g.enrolledMembers.forEach((m: any, mIdx: number) => {
           if (!isMockCustomer(m) && !isCustomerOrLeadDeleted(m.customerId || m.id, m.mobile || m.phone, m.customerName || m.name)) {
             const custId = m.customerId || m.id || m.mobile;
 
@@ -2826,7 +2841,7 @@ export const AdminDashboard = () => {
               : s.includes(schemePrefix);
 
             if (matches) {
-              const uniqueKey = `${custId}_${g.id || g.name}`;
+              const uniqueKey = m.id ? String(m.id) : `${custId}_${g.id || g.name}_t${m.ticketNumber || mIdx}`;
               customerMap.set(uniqueKey, {
                 id: custId,
                 mongoId: m.mongoId,
@@ -2850,7 +2865,7 @@ export const AdminDashboard = () => {
 
     // 2. LocalStorage chitGroupMemberships
     const diskMemberships = JSON.parse(localStorage.getItem('chitGroupMemberships') || '[]');
-    diskMemberships.forEach((m: any) => {
+    diskMemberships.forEach((m: any, memIdx: number) => {
       if (isGroupDeleted(m.groupId, m.groupName) || isMockGroup({ id: m.groupId, name: m.groupName })) return;
       if (!isMockCustomer({ id: m.customerId, name: m.customerName }) && !isCustomerOrLeadDeleted(m.customerId || m.id, m.mobile || m.phone, m.customerName || m.name)) {
         const custId = m.customerId || m.id;
@@ -2861,7 +2876,7 @@ export const AdminDashboard = () => {
           : s.includes(schemePrefix);
 
         if (matches) {
-          const uniqueKey = `${custId}_${m.groupId || m.groupName}`;
+          const uniqueKey = m.id ? String(m.id) : `${custId}_${m.groupId || m.groupName}_t${m.ticketNumber || memIdx}`;
           if (!customerMap.has(uniqueKey)) {
             customerMap.set(uniqueKey, {
               id: custId,
@@ -2887,7 +2902,7 @@ export const AdminDashboard = () => {
     const diskCusts = JSON.parse(localStorage.getItem('mockCustomers') || '[]').filter((c: any) => !isMockCustomer(c) && !isCustomerOrLeadDeleted(c.id, c.mobile || c.phone, c.name || c.fullName));
     diskCusts.forEach((c: any) => {
       if (Array.isArray(c.chits) && c.chits.length > 0) {
-        c.chits.forEach((ch: any) => {
+        c.chits.forEach((ch: any, chIdx: number) => {
           if (isGroupDeleted(ch.groupId, ch.groupName) || isMockGroup({ id: ch.groupId, name: ch.groupName })) return;
 
           const s = (ch.scheme || c.scheme || '').toUpperCase();
@@ -2896,7 +2911,7 @@ export const AdminDashboard = () => {
             : s.includes(schemePrefix);
 
           if (matches) {
-            const uniqueKey = `${c.id}_${ch.groupId || ch.groupName || 'chit'}`;
+            const uniqueKey = ch.id ? String(ch.id) : `${c.id}_${ch.groupId || ch.groupName || 'chit'}_t${ch.ticketNumber || chIdx}`;
             if (!customerMap.has(uniqueKey)) {
               customerMap.set(uniqueKey, {
                 id: c.id,

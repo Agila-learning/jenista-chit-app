@@ -202,7 +202,6 @@ export const CustomerProfile = () => {
       const g2 = String(incoming.groupId || incoming.groupName || '').trim().toLowerCase();
       if (g1 && g2 && g1 === g2) {
         if (existing.ticketNumber && incoming.ticketNumber && String(existing.ticketNumber) === String(incoming.ticketNumber)) return true;
-        if (existing.scheme === incoming.scheme && Number(existing.chitValue) === Number(incoming.chitValue)) return true;
       }
       return false;
     };
