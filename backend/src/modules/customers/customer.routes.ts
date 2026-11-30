@@ -27,6 +27,7 @@ router.patch('/:id', CustomerController.updateCustomerStatus);
 // Chit Enrollment & Allocation for customer
 router.post('/:id/chits', CustomerController.addChitToCustomer);
 router.patch('/:id/chits', CustomerController.addChitToCustomer);
+router.delete('/:id/chits', CustomerController.removeChitFromCustomer);
 
 // Delete customer
 router.delete('/:id', CustomerController.deleteCustomer);

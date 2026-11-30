@@ -618,12 +618,15 @@ export const AdminDashboard = () => {
       }
       try {
         const freshWithdrawals = JSON.parse(localStorage.getItem('withdrawalRequests') || '[]');
-        setWithdrawalRequests(Array.isArray(freshWithdrawals) ? freshWithdrawals : []);
+        setWithdrawalRequests(Array.isArray(freshWithdrawals) ? freshWithdrawals.filter((w: any) => !isCustomerOrLeadDeleted(w.customerId, w.mobile, w.customerName) && !isDeletedGroup({ id: w.groupId, name: w.groupName })) : []);
       } catch {
         setWithdrawalRequests([]);
       }
     };
+
     window.addEventListener('storage', handleStorageChange);
+    window.addEventListener('groupSync', handleStorageChange);
+    window.addEventListener('paymentSync', handleStorageChange);
 
     // Fetch live prize withdrawals from MongoDB backend
     fetchClient('/payments/withdrawals')
@@ -865,6 +868,8 @@ export const AdminDashboard = () => {
 
     return () => {
       window.removeEventListener('storage', handleStorageChange);
+      window.removeEventListener('groupSync', handleStorageChange);
+      window.removeEventListener('paymentSync', handleStorageChange);
       unsubPaymentSync();
       clearInterval(paymentPollInterval);
     };
@@ -3708,6 +3713,29 @@ export const AdminDashboard = () => {
       });
       localStorage.setItem('chitGroupMemberships', JSON.stringify(filteredMemberships));
     } catch { }
+
+    // 4. Record in deletedMemberSeats blacklist
+    try {
+      const seats = JSON.parse(localStorage.getItem('deletedMemberSeats') || '[]');
+      const newSeatEntry = {
+        groupId: targetGroupId,
+        groupName: targetGroupName,
+        customerId: targetId,
+        mobile: targetPhone,
+        ticketNumber: targetTicketNo,
+        scheme: targetScheme,
+        deletedAt: new Date().toISOString()
+      };
+      localStorage.setItem('deletedMemberSeats', JSON.stringify([...seats, newSeatEntry]));
+    } catch {}
+
+    // 5. Delete on backend MongoDB
+    const custIdParam = cust.mongoId || cust.id || cust.customerCode || targetPhone;
+    if (custIdParam) {
+      fetchClient(`/customers/${encodeURIComponent(custIdParam)}/chits?groupId=${encodeURIComponent(targetGroupId || targetGroupName || '')}&ticketNumber=${encodeURIComponent(targetTicketNo || '')}&scheme=${encodeURIComponent(targetScheme || '')}`, {
+        method: 'DELETE'
+      }).catch((err) => console.warn('Could not delete chit on backend:', err));
+    }
 
     window.dispatchEvent(new Event('storage'));
   };

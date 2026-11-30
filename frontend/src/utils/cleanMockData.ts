@@ -6,7 +6,14 @@ import { cleanupDeletedRecords, isGroupDeleted, isCustomerOrLeadDeleted } from '
 
 export const isDeletedGroup = (g: any): boolean => {
   if (!g) return false;
-  return isGroupDeleted(g.id || g.code || g.groupId || g.mongoId, g.name || g.groupName);
+  return isGroupDeleted(g.id, g.name) ||
+         isGroupDeleted(g.code, g.groupName) ||
+         isGroupDeleted(g.groupCode, g.groupName) ||
+         isGroupDeleted(g.groupId, g.name) ||
+         isGroupDeleted(g._id, g.name) ||
+         isGroupDeleted(g.mongoId, g.name) ||
+         isGroupDeleted(g.name, g.name) ||
+         isGroupDeleted(g.groupName, g.groupName);
 };
 
 export const MOCK_GROUP_IDS = new Set([

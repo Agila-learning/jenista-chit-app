@@ -510,6 +510,29 @@ export const CustomerList = () => {
       localStorage.setItem('chitGroupMemberships', JSON.stringify(filtered));
     } catch { }
 
+    // 4. Record seat in deletedMemberSeats blacklist
+    try {
+      const seats = JSON.parse(localStorage.getItem('deletedMemberSeats') || '[]');
+      const newSeatEntry = {
+        groupId: targetGId,
+        groupName: targetGName,
+        customerId: editingCustomer.id,
+        mobile: editingCustomer.mobile || editingCustomer.phone,
+        ticketNumber: ticketNo,
+        scheme: targetScheme,
+        deletedAt: new Date().toISOString()
+      };
+      localStorage.setItem('deletedMemberSeats', JSON.stringify([...seats, newSeatEntry]));
+    } catch {}
+
+    // 5. Delete on backend MongoDB
+    const custIdParam = editingCustomer.mongoId || editingCustomer.id || editingCustomer.customerCode || editingCustomer.phone;
+    if (custIdParam) {
+      fetchClient(`/customers/${encodeURIComponent(custIdParam)}/chits?groupId=${encodeURIComponent(targetGId)}&ticketNumber=${encodeURIComponent(ticketNo)}&scheme=${encodeURIComponent(targetScheme || '')}`, {
+        method: 'DELETE'
+      }).catch((err) => console.warn('Could not delete chit on backend:', err));
+    }
+
     window.dispatchEvent(new Event('storage'));
     setSaveSuccessMsg(`Removed from ${gName} (Ticket ${ticketNo}) successfully.`);
     setTimeout(() => setSaveSuccessMsg(null), 3000);

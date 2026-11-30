@@ -280,15 +280,38 @@ export const ChitGroupDetail = () => {
     const targetGroupId = String(group.id || group.code || '').trim().toLowerCase();
     const targetGroupName = String(group.name || '').trim().toLowerCase();
 
+    const deletedSeats: any[] = (() => {
+      try {
+        return JSON.parse(localStorage.getItem('deletedMemberSeats') || '[]');
+      } catch {
+        return [];
+      }
+    })();
+
+    const isSeatDeleted = (memTicket: any, memCustId: any, memPhone: any, memSch: any) => {
+      const cleanMPhone = cleanDigits(memPhone);
+      const cleanCust = String(memCustId || '').trim();
+      return deletedSeats.some((ds: any) => {
+        const matchGrp = ds.groupId === targetGroupId || ds.groupName === targetGroupName || (targetGroupId && ds.groupId && ds.groupId.includes(targetGroupId));
+        const matchTicket = isSameTicket(ds.ticketNumber, memTicket);
+        const dsPhone = cleanDigits(ds.mobile || ds.phone);
+        const matchCust = (cleanCust && (ds.customerId === cleanCust)) || (cleanMPhone && dsPhone && dsPhone === cleanMPhone);
+        const matchSch = !ds.scheme || !memSch || String(ds.scheme).toLowerCase().trim() === String(memSch).toLowerCase().trim();
+        return matchGrp && matchTicket && matchCust && matchSch;
+      });
+    };
+
     // 1. Direct enrolledMembers on group
     if (Array.isArray(group.enrolledMembers)) {
       group.enrolledMembers.forEach((m: any) => {
         if (isMockCustomer(m)) return;
+        const ticketNum = String(m.ticketNumber || membersList.length + 1);
+        if (isSeatDeleted(ticketNum, m.customerId || m.id, m.mobile || m.phone, m.scheme)) return;
         const custName = m.customerName || m.name || 'Customer';
         membersList.push({
           ...m,
           customerName: custName,
-          ticketNumber: String(m.ticketNumber || membersList.length + 1),
+          ticketNumber: ticketNum,
           customerImage: `https://ui-avatars.com/api/?name=${encodeURIComponent(custName)}&background=102B63&color=fff&size=150`
         });
       });
@@ -302,11 +325,13 @@ export const ChitGroupDetail = () => {
         const mGId = String(m.groupId || '').trim().toLowerCase();
         const mGName = String(m.groupName || '').trim().toLowerCase();
         if (mGId === targetGroupId || mGName === targetGroupName || (targetGroupId && mGId.includes(targetGroupId))) {
-          if (!membersList.some(existing => (m.id && existing.id && existing.id === m.id) || (existing.ticketNumber && m.ticketNumber && String(existing.ticketNumber) === String(m.ticketNumber)))) {
+          const ticketNum = String(m.ticketNumber || membersList.length + 1);
+          if (isSeatDeleted(ticketNum, m.customerId || m.id, m.mobile || m.phone, m.scheme)) return;
+          if (!membersList.some(existing => (m.id && existing.id && existing.id === m.id) || (existing.ticketNumber && m.ticketNumber && isSameTicket(existing.ticketNumber, m.ticketNumber) && (!m.scheme || !existing.scheme || String(m.scheme).toLowerCase().trim() === String(existing.scheme).toLowerCase().trim())))) {
             const custName = m.customerName || 'Customer';
             membersList.push({
               ...m,
-              ticketNumber: String(m.ticketNumber || membersList.length + 1),
+              ticketNumber: ticketNum,
               customerName: custName,
               customerImage: `https://ui-avatars.com/api/?name=${encodeURIComponent(custName)}&background=102B63&color=fff&size=150`
             });
@@ -323,14 +348,16 @@ export const ChitGroupDetail = () => {
           const cGId = String(chit.groupId || '').trim().toLowerCase();
           const cGName = String(chit.groupName || '').trim().toLowerCase();
           if (cGId === targetGroupId || cGName === targetGroupName || (targetGroupId && cGId.includes(targetGroupId))) {
+            const ticketNum = String(chit.ticketNumber || membersList.length + 1);
+            if (isSeatDeleted(ticketNum, cust.id || cust.customerCode || cust._id, cust.mobile || cust.phone, chit.scheme)) return;
             const custName = chit.customerName || cust.name || cust.fullName || 'Customer';
-            const existingIdx = membersList.findIndex(m => (chit.id && m.id && m.id === chit.id) || (m.ticketNumber && chit.ticketNumber && String(m.ticketNumber) === String(chit.ticketNumber)));
+            const existingIdx = membersList.findIndex(m => (chit.id && m.id && m.id === chit.id) || (m.ticketNumber && isSameTicket(m.ticketNumber, ticketNum) && (!chit.scheme || !m.scheme || String(chit.scheme).toLowerCase().trim() === String(m.scheme).toLowerCase().trim())));
             const memberData = {
               ...chit,
               customerName: custName,
               customerId: cust.id || cust.customerCode || cust._id,
               mobile: cust.mobile || cust.phone || chit.mobile || '',
-              ticketNumber: String(chit.ticketNumber || (existingIdx !== -1 ? membersList[existingIdx].ticketNumber : membersList.length + 1)),
+              ticketNumber: ticketNum,
               customerImage: cust.photoPreview || `https://ui-avatars.com/api/?name=${encodeURIComponent(custName)}&background=102B63&color=fff&size=150`
             };
             if (existingIdx === -1) {
@@ -357,8 +384,9 @@ export const ChitGroupDetail = () => {
       const tCustPhone = cleanDigits(t.mobileNumber || t.mobile || t.phone);
       const matchesCust = (t.customerId === mCustId || (mCustPhone && tCustPhone === mCustPhone) || t.customerName === m.customerName);
       if (!matchesCust) return false;
-      if (t.ticketNumber && m.ticketNumber && !isSameTicket(t.ticketNumber, m.ticketNumber)) return false;
-      if (t.scheme && m.scheme && String(t.scheme).toLowerCase() !== String(m.scheme).toLowerCase()) return false;
+      // Exact ticket isolation: if member has a ticket number, ledger transaction MUST match that specific ticket
+      if (m.ticketNumber && (!t.ticketNumber || !isSameTicket(t.ticketNumber, m.ticketNumber))) return false;
+      if (t.scheme && m.scheme && String(t.scheme).toLowerCase().trim() !== String(m.scheme).toLowerCase().trim()) return false;
       if (t.month && currentMonth && Number(t.month) !== Number(currentMonth)) return false;
       return true;
     });
@@ -564,6 +592,31 @@ export const ChitGroupDetail = () => {
     });
     localStorage.setItem('mockChitGroups', JSON.stringify(updatedGroups));
 
+    // Clear seat from deleted blacklist if previously unenrolled
+    try {
+      const seats = JSON.parse(localStorage.getItem('deletedMemberSeats') || '[]');
+      const targetGId = String(group.id || group.code || '').trim().toLowerCase();
+      const targetGName = String(group.name || '').trim().toLowerCase();
+      const filteredSeats = seats.filter((s: any) => {
+        const isGrp = s.groupId === targetGId || s.groupName === targetGName;
+        const isTick = isSameTicket(s.ticketNumber, ticketNo);
+        const isCust = s.customerId === custId || (custMobile && cleanDigits(s.mobile) === cleanDigits(custMobile));
+        return !(isGrp && isTick && isCust);
+      });
+      localStorage.setItem('deletedMemberSeats', JSON.stringify(filteredSeats));
+    } catch {}
+
+    setGroup((prev: any) => {
+      if (!prev) return prev;
+      const currentEnrolled = Array.isArray(prev.enrolledMembers) ? prev.enrolledMembers : [];
+      const nextEnrolled = [...currentEnrolled, newMembership];
+      return {
+        ...prev,
+        filled: nextEnrolled.length,
+        enrolledMembers: nextEnrolled
+      };
+    });
+
     // 4. Also call MongoDB backend API if available
     try {
       fetchClient(`/customers/${encodeURIComponent(custId)}/chits`, {
@@ -723,6 +776,22 @@ export const ChitGroupDetail = () => {
         console.warn('Could not update mockChitGroups on collection:', err);
       }
 
+      // Sync payment to backend MongoDB customer chits so other laptops & devices see the update
+      const targetMongoId = custId || collectMember.mongoId || collectMember.id;
+      if (targetMongoId) {
+        const targetCustObj = updatedCusts.find((c: any) => c.id === custId || c.customerCode === custId || c.mongoId === custId);
+        if (targetCustObj) {
+          fetchClient(`/customers/${encodeURIComponent(targetMongoId)}`, {
+            method: 'PATCH',
+            body: JSON.stringify({
+              totalPaid: targetCustObj.totalPaid,
+              pending: targetCustObj.pending,
+              chits: targetCustObj.chits
+            })
+          }).catch(() => {});
+        }
+      }
+
       notifyPaymentSync();
       window.dispatchEvent(new Event('storage'));
       setGroupRefreshTrigger(prev => prev + 1);
@@ -738,18 +807,73 @@ export const ChitGroupDetail = () => {
   // Remove / Unenroll Member
   const handleRemoveMember = (m: any) => {
     const custName = m.customerName || 'Customer';
-    const ticketNo = m.ticketNumber;
+    const ticketNo = String(m.ticketNumber || '');
     const memberScheme = m.scheme ? String(m.scheme).toLowerCase().trim() : '';
     if (!window.confirm(`Are you sure you want to unenroll ${custName} (Ticket #${ticketNo}${m.scheme ? ` · ${m.scheme}` : ''}) from ${group.name}?`)) {
       return;
     }
 
-    // 1. Remove from chitGroupMemberships
-    const memberships = JSON.parse(localStorage.getItem('chitGroupMemberships') || '[]');
     const targetGId = String(group.id || group.code || '').trim().toLowerCase();
     const targetGName = String(group.name || '').trim().toLowerCase();
     const mPhone = cleanDigits(m.mobile || m.phone);
+    const mCustId = String(m.customerId || m.id || '');
 
+    // 1. Immediately update React state for instant UI disappearance
+    setGroup((prev: any) => {
+      if (!prev) return prev;
+      const currentEnrolled = Array.isArray(prev.enrolledMembers) ? prev.enrolledMembers : [];
+      const nextEnrolled = currentEnrolled.filter((mem: any) => {
+        const isSameTicketNo = isSameTicket(mem.ticketNumber, ticketNo);
+        const memPhone = cleanDigits(mem.mobile || mem.phone);
+        const isSameCust = mem.customerId === m.customerId || mem.id === m.customerId || (mPhone && memPhone === mPhone);
+        const isSameSch = !memberScheme || !mem.scheme || String(mem.scheme).toLowerCase().trim() === memberScheme;
+        return !(isSameTicketNo && isSameCust && isSameSch);
+      });
+      return {
+        ...prev,
+        enrolledMembers: nextEnrolled,
+        filled: nextEnrolled.length
+      };
+    });
+
+    setMongoCustomers((prev: any[]) => {
+      if (!Array.isArray(prev)) return prev;
+      return prev.map((mc: any) => {
+        const mcPhone = cleanDigits(mc.mobile || mc.phone);
+        const isTargetCust = mc.customerCode === mCustId || mc._id === mCustId || (mPhone && mcPhone === mPhone);
+        if (isTargetCust) {
+          const oldChits = Array.isArray(mc.chits) ? mc.chits : [];
+          const nextChits = oldChits.filter((ch: any) => {
+            const cGId = String(ch.groupId || '').trim().toLowerCase();
+            const cGName = String(ch.groupName || '').trim().toLowerCase();
+            const isThisGroup = cGId === targetGId || cGName === targetGName || (targetGId && cGId.includes(targetGId));
+            const isThisTicket = isSameTicket(ch.ticketNumber, ticketNo);
+            const isSameSch = !memberScheme || !ch.scheme || String(ch.scheme).toLowerCase().trim() === memberScheme;
+            return !(isThisGroup && isThisTicket && isSameSch);
+          });
+          return { ...mc, chits: nextChits, activeChits: nextChits.length };
+        }
+        return mc;
+      });
+    });
+
+    // 2. Persist to deletedMemberSeats blacklist so it never resurrects
+    try {
+      const existingSeats = JSON.parse(localStorage.getItem('deletedMemberSeats') || '[]');
+      const newSeatEntry = {
+        groupId: targetGId,
+        groupName: targetGName,
+        customerId: mCustId,
+        mobile: mPhone,
+        ticketNumber: ticketNo,
+        scheme: memberScheme,
+        deletedAt: new Date().toISOString()
+      };
+      localStorage.setItem('deletedMemberSeats', JSON.stringify([...existingSeats, newSeatEntry]));
+    } catch {}
+
+    // 3. Remove from chitGroupMemberships
+    const memberships = JSON.parse(localStorage.getItem('chitGroupMemberships') || '[]');
     const filteredMems = memberships.filter((mem: any) => {
       const mGId = String(mem.groupId || '').trim().toLowerCase();
       const mGName = String(mem.groupName || '').trim().toLowerCase();
@@ -761,7 +885,7 @@ export const ChitGroupDetail = () => {
     });
     localStorage.setItem('chitGroupMemberships', JSON.stringify(filteredMems));
 
-    // 2. Remove only this specific chit/ticket from customer chits in mockCustomers
+    // 4. Remove only this specific chit/ticket from customer chits in mockCustomers
     const storedCusts = JSON.parse(localStorage.getItem('mockCustomers') || '[]');
     const updatedCusts = storedCusts.map((c: any) => {
       const cId = c.id || c.customerCode || c.mongoId;
@@ -787,10 +911,12 @@ export const ChitGroupDetail = () => {
     });
     localStorage.setItem('mockCustomers', JSON.stringify(updatedCusts));
 
-    // 3. Update mockChitGroups - isolate by ticketNumber and customer
+    // 5. Update mockChitGroups - isolate by ticketNumber and customer
     const storedGroups = JSON.parse(localStorage.getItem('mockChitGroups') || '[]');
     const updatedGroups = storedGroups.map((g: any) => {
-      if (g.id === group.id || g.name === group.name || g.code === group.id) {
+      const gId = String(g.id || g.code || '').trim().toLowerCase();
+      const gNameStr = String(g.name || '').trim().toLowerCase();
+      if (gId === targetGId || gNameStr === targetGName) {
         const enrolled = Array.isArray(g.enrolledMembers) ? g.enrolledMembers : [];
         const nextEnrolled = enrolled.filter((mem: any) => {
           const isSameTicketNo = isSameTicket(mem.ticketNumber, ticketNo);
@@ -808,6 +934,14 @@ export const ChitGroupDetail = () => {
       return g;
     });
     localStorage.setItem('mockChitGroups', JSON.stringify(updatedGroups));
+
+    // 6. Delete from MongoDB backend
+    const custIdParam = mCustId || mPhone;
+    if (custIdParam) {
+      fetchClient(`/customers/${encodeURIComponent(custIdParam)}/chits?groupId=${encodeURIComponent(group.id || group.code || group.name)}&ticketNumber=${encodeURIComponent(ticketNo)}&scheme=${encodeURIComponent(memberScheme)}`, {
+        method: 'DELETE'
+      }).catch((err) => console.warn('Could not delete chit on backend:', err));
+    }
 
     window.dispatchEvent(new Event('storage'));
     setGroupRefreshTrigger(prev => prev + 1);

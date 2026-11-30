@@ -642,4 +642,79 @@ export class CustomerController {
       next(error);
     }
   }
+
+  static async removeChitFromCustomer(req: Request, res: Response, next: NextFunction) {
+    try {
+      const { id } = req.params;
+      const groupId = req.query.groupId || req.body.groupId;
+      const ticketNumber = req.query.ticketNumber || req.body.ticketNumber;
+      const scheme = req.query.scheme || req.body.scheme;
+      const chitId = req.query.chitId || req.body.chitId;
+
+      const customerId = Array.isArray(id) ? id[0] : id;
+      const isObjectId = typeof customerId === 'string' && /^[0-9a-fA-F]{24}$/.test(customerId);
+
+      const orConditions: any[] = [];
+      if (isObjectId) orConditions.push({ _id: customerId });
+      if (customerId) {
+        orConditions.push({ customerCode: customerId });
+        orConditions.push({ phone: customerId });
+      }
+
+      const customer = await Customer.findOne(
+        orConditions.length > 0 ? { $or: orConditions } : { customerCode: customerId }
+      );
+
+      if (!customer) {
+        return res.status(404).json({ success: false, message: 'Customer not found' });
+      }
+
+      const existingChits = Array.isArray(customer.chits) ? customer.chits : [];
+      const cleanTicketNumber = ticketNumber ? String(ticketNumber).replace(/^0+/, '').trim() : '';
+      const cleanGroupId = groupId ? String(groupId).trim().toLowerCase() : '';
+      const cleanScheme = scheme ? String(scheme).trim().toLowerCase() : '';
+      const cleanChitId = chitId ? String(chitId).trim() : '';
+
+      const updatedChits = existingChits.filter((c: any) => {
+        if (cleanChitId && (c.id === cleanChitId || c._id === cleanChitId)) {
+          return false;
+        }
+
+        const cGroupId = String(c.groupId || c.groupName || '').trim().toLowerCase();
+        const cTicket = String(c.ticketNumber || '').replace(/^0+/, '').trim();
+        const cScheme = String(c.scheme || '').trim().toLowerCase();
+
+        const matchGroup = !cleanGroupId || cGroupId === cleanGroupId || (c.groupName && String(c.groupName).trim().toLowerCase() === cleanGroupId);
+        const matchTicket = !cleanTicketNumber || cTicket === cleanTicketNumber;
+        const matchScheme = !cleanScheme || !cScheme || cScheme === cleanScheme;
+
+        // If it matches this exact chit/ticket in this group, filter it out (remove)
+        if (matchGroup && matchTicket && matchScheme) {
+          return false;
+        }
+        return true;
+      });
+
+      customer.chits = updatedChits;
+      customer.activeChits = updatedChits.length;
+      customer.markModified('chits');
+      await customer.save();
+
+      // Also clean from ChitMember collection if present
+      try {
+        const { ChitMember } = await import('../chit-members/chit-member.model');
+        const memberConditions: any[] = [{ customerId: customer._id }];
+        if (cleanTicketNumber && !isNaN(Number(cleanTicketNumber))) {
+          memberConditions.push({ ticketNumber: Number(cleanTicketNumber) });
+        }
+        await ChitMember.deleteMany({ $and: memberConditions });
+      } catch (err) {
+        console.warn('Error deleting chit member record:', err);
+      }
+
+      res.status(200).json({ success: true, message: 'Chit removed from customer successfully', data: customer });
+    } catch (error) {
+      next(error);
+    }
+  }
 }

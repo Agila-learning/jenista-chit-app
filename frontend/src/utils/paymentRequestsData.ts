@@ -1,7 +1,7 @@
 import { fetchClient } from '../api/client';
 import { resolveBankForPayment, recordBankCredit } from './bankAccountsData';
 import { addSystemNotification } from './notificationsData';
-import { isGroupDeleted, isCustomerOrLeadDeleted } from './cascadeDelete';
+import { isGroupDeleted, isCustomerOrLeadDeleted, isSameTicket } from './cascadeDelete';
 
 export interface PaymentRequest {
   id: string;
@@ -384,6 +384,7 @@ export const approvePaymentRequestAction = async (req: PaymentRequest) => {
 
   // 3. Add to ledgerTransactions
   const details = resolvePaymentRequestDetails(req);
+  const reqTicket = String((req as any).ticketNumber || (req as any).ticketNo || '').trim();
   const ledger = JSON.parse(localStorage.getItem('ledgerTransactions') || '[]');
   const newLedgerEntry = {
     id: `REC-${Date.now().toString().slice(-6)}`,
@@ -391,12 +392,13 @@ export const approvePaymentRequestAction = async (req: PaymentRequest) => {
     type: 'CREDIT',
     category: 'INSTALLMENT',
     amount: Number(req.amount),
-    reference: `${req.customerId} / ${req.groupId}`,
-    description: `Customer Online Payment (${req.paymentMode} Ref: ${req.referenceNo}) [${details.planName} Plan - Month ${details.monthNumber}] - Deposited to ${assignedBank?.bankName || 'Bank'}`,
+    reference: `${req.customerId} / ${req.groupId}${reqTicket ? ` (Ticket #${reqTicket})` : ''}`,
+    description: `Customer Online Payment (${req.paymentMode} Ref: ${req.referenceNo}) [${details.planName} Plan - Month ${details.monthNumber}${reqTicket ? ` Ticket #${reqTicket}` : ''}] - Deposited to ${assignedBank?.bankName || 'Bank'}`,
     customerName: req.customerName,
     customerId: req.customerId,
     groupId: req.groupId,
     groupName: req.groupName || req.groupId,
+    ticketNumber: reqTicket,
     planName: details.planName,
     scheme: details.planName,
     monthNumber: details.monthNumber,
@@ -420,6 +422,7 @@ export const approvePaymentRequestAction = async (req: PaymentRequest) => {
       customerName: req.customerName,
       mobileNumber: req.mobile,
       chitGroup: req.groupName || req.groupId,
+      ticketNumber: reqTicket,
       scheme: details.planName,
       monthNumber: String(req.monthNumber || details.monthNumber || '1'),
       amount: Number(req.amount),
@@ -437,49 +440,69 @@ export const approvePaymentRequestAction = async (req: PaymentRequest) => {
     console.warn('Could not add to staffReceipts:', err);
   }
 
-  // 4. Update mockCustomers
+  // 4. Update mockCustomers - isolate by ticket number
   const customers = JSON.parse(localStorage.getItem('mockCustomers') || '[]');
   const cleanReqPhone = (req.mobile || '').replace(/\D/g, '');
   const updatedCustomers = customers.map((c: any) => {
     const cPhone = (c.mobile || c.phone || '').replace(/\D/g, '');
     if (c.id === req.customerId || (cleanReqPhone && cPhone === cleanReqPhone)) {
       const chits = Array.isArray(c.chits) ? c.chits.map((ch: any) => {
-        if (ch.groupId === req.groupId) {
-          return { ...ch, paymentStatus: 'PAID' };
+        const isThisGroup = ch.groupId === req.groupId || ch.groupName === req.groupName || (req.groupId && ch.groupName === req.groupId);
+        const isThisTicket = reqTicket ? isSameTicket(ch.ticketNumber, reqTicket) : true;
+        if (isThisGroup && isThisTicket) {
+          return { ...ch, paymentStatus: 'PAID', installmentsPaid: (Number(ch.installmentsPaid) || 0) + 1 };
         }
         return ch;
       }) : [];
       const curPaid = Number(c.totalPaid || 0);
       const curPending = Number(c.pending || 0);
-      return {
+      const updatedCust = {
         ...c,
         chits,
         totalPaid: curPaid + Number(req.amount),
         pending: Math.max(0, curPending - Number(req.amount))
       };
+
+      // Sync customer chits update to backend MongoDB
+      const targetMongoId = c.mongoId || c.id || c.customerCode;
+      if (targetMongoId) {
+        fetchClient(`/customers/${encodeURIComponent(targetMongoId)}`, {
+          method: 'PATCH',
+          body: JSON.stringify({
+            totalPaid: updatedCust.totalPaid,
+            pending: updatedCust.pending,
+            chits: updatedCust.chits
+          })
+        }).catch(() => {});
+      }
+
+      return updatedCust;
     }
     return c;
   });
   localStorage.setItem('mockCustomers', JSON.stringify(updatedCustomers));
 
-  // 5. Update Chit Group Memberships
+  // 5. Update Chit Group Memberships - isolate by ticket number
   const memberships = JSON.parse(localStorage.getItem('chitGroupMemberships') || '[]');
   const updatedMemberships = memberships.map((m: any) => {
     const mPhone = (m.mobile || m.phone || '').replace(/\D/g, '');
-    if ((m.customerId === req.customerId || (cleanReqPhone && mPhone === cleanReqPhone)) && m.groupId === req.groupId) {
+    const isThisGroup = m.groupId === req.groupId || m.groupName === req.groupName || (req.groupId && m.groupName === req.groupId);
+    const isThisTicket = reqTicket ? isSameTicket(m.ticketNumber, reqTicket) : true;
+    if ((m.customerId === req.customerId || (cleanReqPhone && mPhone === cleanReqPhone)) && isThisGroup && isThisTicket) {
       return { ...m, paymentStatus: 'PAID' };
     }
     return m;
   });
   localStorage.setItem('chitGroupMemberships', JSON.stringify(updatedMemberships));
 
-  // 6. Update Chit Groups enrolled members
+  // 6. Update Chit Groups enrolled members - isolate by ticket number
   const groups = JSON.parse(localStorage.getItem('mockChitGroups') || '[]');
   const updatedGroups = groups.map((g: any) => {
-    if (g.code === req.groupId || g.id === req.groupId) {
+    if (g.code === req.groupId || g.id === req.groupId || g.name === req.groupName || g.name === req.groupId) {
       const members = Array.isArray(g.enrolledMembers) ? g.enrolledMembers.map((m: any) => {
         const mPhone = (m.mobile || m.phone || '').replace(/\D/g, '');
-        if (m.customerId === req.customerId || (cleanReqPhone && mPhone === cleanReqPhone)) {
+        const isThisTicket = reqTicket ? isSameTicket(m.ticketNumber, reqTicket) : true;
+        if ((m.customerId === req.customerId || (cleanReqPhone && mPhone === cleanReqPhone)) && isThisTicket) {
           return { ...m, paymentStatus: 'PAID' };
         }
         return m;

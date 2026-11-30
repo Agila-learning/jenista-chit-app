@@ -10,6 +10,9 @@ export const fetchClient = async (endpoint: string, options: RequestInit = {}) =
   
   const headers = {
     'Content-Type': 'application/json',
+    'Cache-Control': 'no-cache, no-store, must-revalidate',
+    'Pragma': 'no-cache',
+    'Expires': '0',
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
     ...options.headers,
   };
@@ -17,6 +20,7 @@ export const fetchClient = async (endpoint: string, options: RequestInit = {}) =
   let response: Response;
   try {
     response = await fetch(`${API_BASE_URL}${endpoint}`, {
+      cache: 'no-store',
       ...options,
       headers,
     });

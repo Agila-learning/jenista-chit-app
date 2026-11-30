@@ -575,6 +575,7 @@ export const cascadeDeleteGroup = async (target: CascadeDeleteGroupTarget | stri
   window.dispatchEvent(new Event('storage'));
   window.dispatchEvent(new CustomEvent('paymentSync'));
   window.dispatchEvent(new CustomEvent('notificationSync'));
+  window.dispatchEvent(new CustomEvent('groupSync'));
 
   // 13. Call backend MongoDB deletion API
   try {

@@ -593,6 +593,8 @@ export const DataSyncManager = {
       if (gId && deletedGroupIds.has(gId)) return false;
       if (gName && deletedGroupIds.has(gName)) return false;
       if (normKey && deletedGroupIds.has(normKey)) return false;
+      const gCode = String((g as any).code || (g as any).groupCode || '').toLowerCase().trim();
+      if (gCode && deletedGroupIds.has(gCode)) return false;
       return true;
     });
 
