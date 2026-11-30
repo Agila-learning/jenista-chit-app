@@ -46,6 +46,7 @@ export interface CustomerChit {
 export interface Customer {
   id: string;
   mongoId?: string;
+  customerCode?: string;
   name: string;
   fullName?: string;
   phone?: string;

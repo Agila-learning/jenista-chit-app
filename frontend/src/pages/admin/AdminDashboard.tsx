@@ -3707,7 +3707,7 @@ export const AdminDashboard = () => {
         return !(isSameCust && matchesGrp && isSameTick && isSameScheme);
       });
       localStorage.setItem('chitGroupMemberships', JSON.stringify(filteredMemberships));
-    } catch {}
+    } catch { }
 
     window.dispatchEvent(new Event('storage'));
   };

@@ -184,14 +184,14 @@ export const CustomerProfile = () => {
       const chitsToEnroll = customer.chits && customer.chits.length > 0
         ? customer.chits
         : (customer.requestedGroupId ? [{
-            groupId: customer.requestedGroupId,
-            groupName: customer.requestedGroupName || customer.requestedGroupId,
-            chitValue: 100000,
-            monthlyInstallment: 5000,
-            duration: 20,
-            ticketNumber: '1',
-            scheme: customer.scheme || 'Regular'
-          }] : []);
+          groupId: customer.requestedGroupId,
+          groupName: customer.requestedGroupName || customer.requestedGroupId,
+          chitValue: 100000,
+          monthlyInstallment: 5000,
+          duration: 20,
+          ticketNumber: '1',
+          scheme: customer.scheme || 'Regular'
+        }] : []);
 
       if (chitsToEnroll.length > 0) {
         const memberships = JSON.parse(localStorage.getItem('chitGroupMemberships') || '[]');
@@ -992,7 +992,7 @@ export const CustomerProfile = () => {
       const targetTicket = targetChit?.ticketNumber || '';
       const targetScheme = targetChit?.scheme ? String(targetChit.scheme).toLowerCase().trim() : '';
       const targetMonthStr = paymentMonth && paymentMonth !== 'GENERAL' ? `Month ${paymentMonth}` : 'General Installment';
-      const groupRef = targetChit 
+      const groupRef = targetChit
         ? `${targetGroupName} (Ticket #${targetTicket || '1'} · ${targetMonthStr})`
         : (targetGroupId && targetGroupId !== 'ALL' ? `${targetGroupId} (${targetMonthStr})` : targetMonthStr);
 

@@ -63,6 +63,7 @@ export const ChatScreen: React.FC<{ route?: any; navigation: any }> = ({ route, 
   const conversationId = route?.params?.conversationId || (targetCustomerPhone ? targetCustomerPhone.replace(/\D/g, '') : targetCustomerId);
 
   const [resolvedName, setResolvedName] = useState(initialName);
+  const targetCustomerName = resolvedName || initialName;
 
   // Auto-resolve real customer name from directory
   useEffect(() => {

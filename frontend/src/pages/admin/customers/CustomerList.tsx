@@ -421,7 +421,7 @@ export const CustomerList = () => {
         paymentStatus: 'DUE'
       };
       localStorage.setItem('chitGroupMemberships', JSON.stringify([...diskMemberships, newMembership]));
-    } catch {}
+    } catch { }
 
     window.dispatchEvent(new Event('storage'));
     setSaveSuccessMsg(`Enrolled in ${effectiveGroupName} (Ticket ${ticketNo}) successfully!`);
@@ -508,7 +508,7 @@ export const CustomerList = () => {
         return !(isThisGrp && isThisTicket && isSameCust && isSameSch);
       });
       localStorage.setItem('chitGroupMemberships', JSON.stringify(filtered));
-    } catch {}
+    } catch { }
 
     window.dispatchEvent(new Event('storage'));
     setSaveSuccessMsg(`Removed from ${gName} (Ticket ${ticketNo}) successfully.`);
@@ -1118,329 +1118,326 @@ export const CustomerList = () => {
                         </span>
                       </td>
 
-                          {/* Actions */}
-                          <td className="px-4 py-3 text-center whitespace-nowrap">
-                            <div className="flex items-center justify-center space-x-2">
-                              {(c.status === 'PENDING_APPROVAL' || c.status === 'PENDING') && (
-                                <button
-                                  onClick={() => handleApproveCustomer(c)}
-                                  className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-[10px] font-bold transition-all flex items-center gap-1 shadow-2xs cursor-pointer active:scale-95"
-                                  title="Approve Customer & Activate Credentials"
-                                >
-                                  <CheckCircle2 className="w-3.5 h-3.5" />
-                                  <span>Approve</span>
-                                </button>
-                              )}
-                              <button
-                                onClick={() => handleOpenAssignModal(c)}
-                                className="px-2 py-1 bg-primary-50 hover:bg-primary-100 text-primary-900 border border-primary-200 rounded-lg text-[10px] font-bold flex items-center gap-1 transition-colors cursor-pointer"
-                                title="Assign to Group / Remove from Group / Manage Plans"
-                              >
-                                <Users className="w-3 h-3 text-primary-700" />
-                                <span>Groups</span>
-                              </button>
-                              <Link to={`/admin/customers/${c.id}`} className="p-1 text-neutral-400 hover:text-primary-900 transition-colors" title="View Profile">
-                                <Eye className="w-3.5 h-3.5" />
-                              </Link>
-                              <button onClick={() => handleDeleteCustomer(c.id)} className="p-1 text-neutral-400 hover:text-danger transition-colors" title="Delete Customer">
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            </div>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            ) : (
-              <div className="py-16 text-center text-neutral-400 bg-white">
-                <Search className="w-8 h-8 text-neutral-300 mx-auto mb-2" />
-                <p className="text-sm font-semibold text-neutral-700">No customers found</p>
-                <p className="text-xs text-neutral-400 mt-1 max-w-sm mx-auto">
-                  Try adjusting your search criteria or plan filter to find registered members.
+                      {/* Actions */}
+                      <td className="px-4 py-3 text-center whitespace-nowrap">
+                        <div className="flex items-center justify-center space-x-2">
+                          {(c.status === 'PENDING_APPROVAL' || c.status === 'PENDING') && (
+                            <button
+                              onClick={() => handleApproveCustomer(c)}
+                              className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-[10px] font-bold transition-all flex items-center gap-1 shadow-2xs cursor-pointer active:scale-95"
+                              title="Approve Customer & Activate Credentials"
+                            >
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              <span>Approve</span>
+                            </button>
+                          )}
+                          <button
+                            onClick={() => handleOpenAssignModal(c)}
+                            className="px-2 py-1 bg-primary-50 hover:bg-primary-100 text-primary-900 border border-primary-200 rounded-lg text-[10px] font-bold flex items-center gap-1 transition-colors cursor-pointer"
+                            title="Assign to Group / Remove from Group / Manage Plans"
+                          >
+                            <Users className="w-3 h-3 text-primary-700" />
+                            <span>Groups</span>
+                          </button>
+                          <Link to={`/admin/customers/${c.id}`} className="p-1 text-neutral-400 hover:text-primary-900 transition-colors" title="View Profile">
+                            <Eye className="w-3.5 h-3.5" />
+                          </Link>
+                          <button onClick={() => handleDeleteCustomer(c.id)} className="p-1 text-neutral-400 hover:text-danger transition-colors" title="Delete Customer">
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <div className="py-16 text-center text-neutral-400 bg-white">
+            <Search className="w-8 h-8 text-neutral-300 mx-auto mb-2" />
+            <p className="text-sm font-semibold text-neutral-700">No customers found</p>
+            <p className="text-xs text-neutral-400 mt-1 max-w-sm mx-auto">
+              Try adjusting your search criteria or plan filter to find registered members.
+            </p>
+          </div>
+        )}
+      </div>
+
+      {/* Modal: Assign / Change Plan for Customer */}
+      {editingCustomer && (
+        <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center z-50 p-4 animate-in fade-in duration-150">
+          <div className="bg-white p-6 rounded-2xl shadow-2xl w-full max-w-lg border border-slate-200 animate-in zoom-in-95 duration-150">
+            <div className="flex justify-between items-center mb-4 pb-3 border-b border-slate-100">
+              <div>
+                <h2 className="text-base font-bold text-slate-900 flex items-center gap-1.5">
+                  <Users className="w-4 h-4 text-primary-600" />
+                  <span>Manage Group Enrollments & Plans</span>
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Customer: <strong>{editingCustomer.name}</strong> ({editingCustomer.id})
                 </p>
               </div>
-            )}
-          </div>
+              <button
+                type="button"
+                onClick={() => setEditingCustomer(null)}
+                className="text-slate-400 hover:text-slate-700 p-1 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
 
-        {/* Modal: Assign / Change Plan for Customer */}
-        {editingCustomer && (
-          <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center z-50 p-4 animate-in fade-in duration-150">
-            <div className="bg-white p-6 rounded-2xl shadow-2xl w-full max-w-lg border border-slate-200 animate-in zoom-in-95 duration-150">
-              <div className="flex justify-between items-center mb-4 pb-3 border-b border-slate-100">
-                <div>
-                  <h2 className="text-base font-bold text-slate-900 flex items-center gap-1.5">
-                    <Users className="w-4 h-4 text-primary-600" />
-                    <span>Manage Group Enrollments & Plans</span>
-                  </h2>
-                  <p className="text-xs text-slate-500 mt-0.5">
-                    Customer: <strong>{editingCustomer.name}</strong> ({editingCustomer.id})
-                  </p>
+            {saveSuccessMsg ? (
+              <div className="py-6 text-center space-y-2">
+                <CheckCircle2 className="w-10 h-10 text-emerald-500 mx-auto" />
+                <p className="text-sm font-bold text-slate-800">{saveSuccessMsg}</p>
+              </div>
+            ) : (
+              <div className="space-y-5 text-xs max-h-[75vh] overflow-y-auto pr-1">
+
+                {/* Customer Full Name Edit */}
+                <div className="bg-slate-50 p-3 rounded-xl border border-slate-200">
+                  <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-700 mb-1">
+                    Customer Full Name
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      className="flex-1 border border-slate-300 rounded-lg px-3 py-1.5 text-xs font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-primary-500 bg-white"
+                      value={editCustomerName}
+                      onChange={(e) => setEditCustomerName(e.target.value)}
+                      placeholder="Enter customer full name"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleSavePlan}
+                      className="px-3 py-1.5 bg-slate-800 hover:bg-slate-900 text-white font-bold rounded-lg text-xs transition-colors shrink-0"
+                    >
+                      Update Name
+                    </button>
+                  </div>
                 </div>
-                <button 
-                  onClick={() => setEditingCustomer(null)} 
-                  className="text-slate-400 hover:text-slate-700 p-1 cursor-pointer"
-                >
-                  <X className="w-5 h-5" />
-                </button>
+
+                {/* 1. CURRENT ENROLLED GROUPS & TICKETS */}
+              <div>
+                <div className="flex items-center justify-between mb-2">
+                  <span className="font-extrabold text-xs uppercase tracking-wider text-slate-900 flex items-center gap-1.5">
+                    <Users className="w-3.5 h-3.5 text-primary-700" />
+                    Current Enrolled Chit Groups ({editingCustomer.chits?.length || 0})
+                  </span>
+                </div>
+
+                {(!editingCustomer.chits || editingCustomer.chits.length === 0) ? (
+                  <div className="p-4 bg-amber-50 rounded-xl border border-amber-200 text-center text-amber-900 font-semibold text-xs">
+                    ⚠️ Not enrolled in any chit groups yet. Use the section below to assign a group.
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {editingCustomer.chits.map((ch: any, idx: number) => {
+                      const gName = ch.groupName || ch.groupId || 'Chit Plan';
+                      const tNo = ch.ticketNumber || `#0${idx + 1}`;
+                      const val = Number(ch.chitValue || 0);
+                      const inst = Number(ch.monthlyInstallment || 0);
+                      const sch = ch.scheme || 'Regular';
+
+                      return (
+                        <div
+                          key={`${ch.groupId}-${tNo}-${idx}`}
+                          className="p-3 bg-white border border-slate-200 rounded-xl flex items-center justify-between shadow-2xs hover:border-slate-300 transition-colors"
+                        >
+                          <div className="space-y-0.5">
+                            <div className="flex items-center gap-2">
+                              <span className="font-extrabold text-sm text-slate-900">{gName}</span>
+                              <span className="px-2 py-0.5 rounded text-[10px] font-black bg-primary-100 text-primary-900 border border-primary-200">
+                                Ticket {tNo}
+                              </span>
+                              <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${sch === 'Fixed' ? 'bg-emerald-100 text-emerald-800' : sch === 'Auction' ? 'bg-purple-100 text-purple-800' : 'bg-amber-100 text-amber-800'
+                                }`}>
+                                {sch} Scheme
+                              </span>
+                            </div>
+                            <div className="text-[11px] text-slate-500 font-medium">
+                              Chit Value: <strong className="text-slate-700">{formatCurrency(val)}</strong> • Monthly Due: <strong className="text-slate-700">{formatCurrency(inst)}</strong> ({ch.duration || 20}M)
+                            </div>
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveGroupEnrollment(ch)}
+                            className="px-2.5 py-1 text-xs font-bold text-rose-600 hover:text-rose-800 bg-rose-50 hover:bg-rose-100 rounded-lg border border-rose-200 transition-colors shrink-0 flex items-center gap-1 cursor-pointer"
+                            title="Remove from this specific group"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>Remove</span>
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
 
-              {saveSuccessMsg ? (
-                <div className="py-6 text-center space-y-2">
-                  <CheckCircle2 className="w-10 h-10 text-emerald-500 mx-auto" />
-                  <p className="text-sm font-bold text-slate-800">{saveSuccessMsg}</p>
-                </div>
-              ) : (
-                <div className="space-y-5 text-xs max-h-[75vh] overflow-y-auto pr-1">
-                  
-                  {/* Customer Full Name Edit */}
-                  <div className="bg-slate-50 p-3 rounded-xl border border-slate-200">
-                    <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-700 mb-1">
-                      Customer Full Name
-                    </label>
-                    <div className="flex gap-2">
-                      <input
-                        type="text"
-                        className="flex-1 border border-slate-300 rounded-lg px-3 py-1.5 text-xs font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-primary-500 bg-white"
-                        value={editCustomerName}
-                        onChange={(e) => setEditCustomerName(e.target.value)}
-                        placeholder="Enter customer full name"
-                      />
-                      <button
-                        type="button"
-                        onClick={handleSavePlan}
-                        className="px-3 py-1.5 bg-slate-800 hover:bg-slate-900 text-white font-bold rounded-lg text-xs transition-colors shrink-0"
-                      >
-                        Update Name
-                      </button>
-                    </div>
-                  </div>
+              {/* 2. ENROLL IN NEW GROUP SECTION */}
+              <div className="pt-3 border-t border-slate-200 space-y-3 bg-slate-50/60 p-4 rounded-xl border">
+                <span className="font-extrabold text-xs uppercase tracking-wider text-primary-900 flex items-center gap-1.5">
+                  <Plus className="w-3.5 h-3.5 text-primary-700" />
+                  Enroll Customer in a New Chit Group
+                </span>
 
-                  {/* 1. CURRENT ENROLLED GROUPS & TICKETS */}
+                {/* Group Selection Dropdown */}
+                <div>
+                  <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-700 mb-1">
+                    Select Chit Group *
+                  </label>
+                  <select
+                    className="w-full border border-slate-300 rounded-xl px-3 py-2 text-xs font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-primary-500 bg-white"
+                    value={assignGroup}
+                    onChange={(e) => handleSelectGroup(e.target.value)}
+                  >
+                    <option value="">-- Choose Active Chit Group --</option>
+                    {availableGroups.map((g: any) => (
+                      <option key={g.id || g.name} value={g.name || g.id}>
+                        {g.name} • {g.type || g.scheme || 'Regular'} ({formatCurrency(Number(g.value || g.chitValue || 100000))} - {g.duration || g.months || 20}M)
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {/* Scheme Selector */}
+                <div>
+                  <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-700 mb-1">
+                    Scheme Type
+                  </label>
+                  <div className="grid grid-cols-3 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setAssignScheme('Auction')}
+                      className={`py-1.5 px-2 rounded-lg border text-center font-bold text-xs transition-all ${assignScheme === 'Auction'
+                        ? 'bg-purple-100 border-purple-400 text-purple-900 ring-1 ring-purple-300'
+                        : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
+                        }`}
+                    >
+                      Auction Scheme
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setAssignScheme('Fixed')}
+                      className={`py-1.5 px-2 rounded-lg border text-center font-bold text-xs transition-all ${assignScheme === 'Fixed'
+                        ? 'bg-emerald-100 border-emerald-400 text-emerald-900 ring-1 ring-emerald-300'
+                        : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
+                        }`}
+                    >
+                      Fixed Scheme
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setAssignScheme('Regular')}
+                      className={`py-1.5 px-2 rounded-lg border text-center font-bold text-xs transition-all ${assignScheme === 'Regular'
+                        ? 'bg-amber-100 border-amber-400 text-amber-900 ring-1 ring-amber-300'
+                        : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
+                        }`}
+                    >
+                      Regular Scheme
+                    </button>
+                  </div>
+                </div>
+
+                {/* Ticket Number & Value */}
+                <div className="grid grid-cols-2 gap-3">
                   <div>
-                    <div className="flex items-center justify-between mb-2">
-                      <span className="font-extrabold text-xs uppercase tracking-wider text-slate-900 flex items-center gap-1.5">
-                        <Users className="w-3.5 h-3.5 text-primary-700" />
-                        Current Enrolled Chit Groups ({editingCustomer.chits?.length || 0})
-                      </span>
-                    </div>
-
-                    {(!editingCustomer.chits || editingCustomer.chits.length === 0) ? (
-                      <div className="p-4 bg-amber-50 rounded-xl border border-amber-200 text-center text-amber-900 font-semibold text-xs">
-                        ⚠️ Not enrolled in any chit groups yet. Use the section below to assign a group.
-                      </div>
-                    ) : (
-                      <div className="space-y-2">
-                        {editingCustomer.chits.map((ch: any, idx: number) => {
-                          const gName = ch.groupName || ch.groupId || 'Chit Plan';
-                          const tNo = ch.ticketNumber || `#0${idx + 1}`;
-                          const val = Number(ch.chitValue || 0);
-                          const inst = Number(ch.monthlyInstallment || 0);
-                          const sch = ch.scheme || 'Regular';
-
-                          return (
-                            <div 
-                              key={`${ch.groupId}-${tNo}-${idx}`} 
-                              className="p-3 bg-white border border-slate-200 rounded-xl flex items-center justify-between shadow-2xs hover:border-slate-300 transition-colors"
-                            >
-                              <div className="space-y-0.5">
-                                <div className="flex items-center gap-2">
-                                  <span className="font-extrabold text-sm text-slate-900">{gName}</span>
-                                  <span className="px-2 py-0.5 rounded text-[10px] font-black bg-primary-100 text-primary-900 border border-primary-200">
-                                    Ticket {tNo}
-                                  </span>
-                                  <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                                    sch === 'Fixed' ? 'bg-emerald-100 text-emerald-800' : sch === 'Auction' ? 'bg-purple-100 text-purple-800' : 'bg-amber-100 text-amber-800'
-                                  }`}>
-                                    {sch} Scheme
-                                  </span>
-                                </div>
-                                <div className="text-[11px] text-slate-500 font-medium">
-                                  Chit Value: <strong className="text-slate-700">{formatCurrency(val)}</strong> • Monthly Due: <strong className="text-slate-700">{formatCurrency(inst)}</strong> ({ch.duration || 20}M)
-                                </div>
-                              </div>
-
-                              <button
-                                type="button"
-                                onClick={() => handleRemoveGroupEnrollment(ch)}
-                                className="px-2.5 py-1 text-xs font-bold text-rose-600 hover:text-rose-800 bg-rose-50 hover:bg-rose-100 rounded-lg border border-rose-200 transition-colors shrink-0 flex items-center gap-1 cursor-pointer"
-                                title="Remove from this specific group"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                                <span>Remove</span>
-                              </button>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
+                    <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-700 mb-1">
+                      Ticket Number *
+                    </label>
+                    <input
+                      type="text"
+                      className="w-full border border-slate-300 rounded-lg px-3 py-1.5 text-xs font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-primary-500 bg-white"
+                      value={assignTicketNumber}
+                      onChange={(e) => setAssignTicketNumber(e.target.value)}
+                      placeholder="e.g. #01"
+                    />
                   </div>
 
-                  {/* 2. ENROLL IN NEW GROUP SECTION */}
-                  <div className="pt-3 border-t border-slate-200 space-y-3 bg-slate-50/60 p-4 rounded-xl border">
-                    <span className="font-extrabold text-xs uppercase tracking-wider text-primary-900 flex items-center gap-1.5">
-                      <Plus className="w-3.5 h-3.5 text-primary-700" />
-                      Enroll Customer in a New Chit Group
-                    </span>
-
-                    {/* Group Selection Dropdown */}
-                    <div>
-                      <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-700 mb-1">
-                        Select Chit Group *
-                      </label>
-                      <select
-                        className="w-full border border-slate-300 rounded-xl px-3 py-2 text-xs font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-primary-500 bg-white"
-                        value={assignGroup}
-                        onChange={(e) => handleSelectGroup(e.target.value)}
-                      >
-                        <option value="">-- Choose Active Chit Group --</option>
-                        {availableGroups.map((g: any) => (
-                          <option key={g.id || g.name} value={g.name || g.id}>
-                            {g.name} • {g.type || g.scheme || 'Regular'} ({formatCurrency(Number(g.value || g.chitValue || 100000))} - {g.duration || g.months || 20}M)
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-
-                    {/* Scheme Selector */}
-                    <div>
-                      <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-700 mb-1">
-                        Scheme Type
-                      </label>
-                      <div className="grid grid-cols-3 gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setAssignScheme('Auction')}
-                          className={`py-1.5 px-2 rounded-lg border text-center font-bold text-xs transition-all ${
-                            assignScheme === 'Auction'
-                              ? 'bg-purple-100 border-purple-400 text-purple-900 ring-1 ring-purple-300'
-                              : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
-                          }`}
-                        >
-                          Auction Scheme
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setAssignScheme('Fixed')}
-                          className={`py-1.5 px-2 rounded-lg border text-center font-bold text-xs transition-all ${
-                            assignScheme === 'Fixed'
-                              ? 'bg-emerald-100 border-emerald-400 text-emerald-900 ring-1 ring-emerald-300'
-                              : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
-                          }`}
-                        >
-                          Fixed Scheme
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setAssignScheme('Regular')}
-                          className={`py-1.5 px-2 rounded-lg border text-center font-bold text-xs transition-all ${
-                            assignScheme === 'Regular'
-                              ? 'bg-amber-100 border-amber-400 text-amber-900 ring-1 ring-amber-300'
-                              : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
-                          }`}
-                        >
-                          Regular Scheme
-                        </button>
-                      </div>
-                    </div>
-
-                    {/* Ticket Number & Value */}
-                    <div className="grid grid-cols-2 gap-3">
-                      <div>
-                        <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-700 mb-1">
-                          Ticket Number *
-                        </label>
-                        <input
-                          type="text"
-                          className="w-full border border-slate-300 rounded-lg px-3 py-1.5 text-xs font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-primary-500 bg-white"
-                          value={assignTicketNumber}
-                          onChange={(e) => setAssignTicketNumber(e.target.value)}
-                          placeholder="e.g. #01"
-                        />
-                      </div>
-
-                      <div>
-                        <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-700 mb-1">
-                          Chit Value (₹) *
-                        </label>
-                        <input
-                          type="number"
-                          step="5000"
-                          className="w-full border border-slate-300 rounded-lg px-3 py-1.5 text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-primary-500 bg-white"
-                          value={assignChitValue}
-                          onChange={(e) => {
-                            const val = e.target.value;
-                            setAssignChitValue(val);
-                            const m = Number(assignMonths) || 20;
-                            if (val && m > 0) {
-                              setAssignInstallment(Math.round(Number(val) / m).toString());
-                            }
-                          }}
-                        />
-                      </div>
-                    </div>
-
-                    {/* Installment & Duration */}
-                    <div className="grid grid-cols-2 gap-3">
-                      <div>
-                        <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-700 mb-1">
-                          Monthly Installment (₹) *
-                        </label>
-                        <input
-                          type="number"
-                          className="w-full border border-slate-300 rounded-lg px-3 py-1.5 text-xs font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-primary-500 bg-white"
-                          value={assignInstallment}
-                          onChange={(e) => setAssignInstallment(e.target.value)}
-                        />
-                      </div>
-
-                      <div>
-                        <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-700 mb-1">
-                          Duration (Months)
-                        </label>
-                        <input
-                          type="number"
-                          min="1"
-                          className="w-full border border-slate-300 rounded-lg px-3 py-1.5 text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-primary-500 bg-white"
-                          value={assignMonths}
-                          onChange={(e) => {
-                            const m = e.target.value;
-                            setAssignMonths(m);
-                            const v = Number(assignChitValue) || 0;
-                            if (v > 0 && Number(m) > 0) {
-                              setAssignInstallment(Math.round(v / Number(m)).toString());
-                            }
-                          }}
-                        />
-                      </div>
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={handleEnrollIntoGroup}
-                      className="w-full py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl text-xs transition-colors flex items-center justify-center gap-1.5 shadow-xs cursor-pointer active:scale-98"
-                    >
-                      <Plus className="w-4 h-4" />
-                      <span>Enroll {editingCustomer.name} into {assignGroup || 'Group'}</span>
-                    </button>
-                  </div>
-
-                  {/* Actions */}
-                  <div className="flex justify-end gap-2.5 pt-3 border-t border-slate-200">
-                    <button
-                      type="button"
-                      className="px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-100 rounded-xl border border-slate-200 transition-colors cursor-pointer"
-                      onClick={() => setEditingCustomer(null)}
-                    >
-                      Close
-                    </button>
+                  <div>
+                    <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-700 mb-1">
+                      Chit Value (₹) *
+                    </label>
+                    <input
+                      type="number"
+                      step="5000"
+                      className="w-full border border-slate-300 rounded-lg px-3 py-1.5 text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-primary-500 bg-white"
+                      value={assignChitValue}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setAssignChitValue(val);
+                        const m = Number(assignMonths) || 20;
+                        if (val && m > 0) {
+                          setAssignInstallment(Math.round(Number(val) / m).toString());
+                        }
+                      }}
+                    />
                   </div>
                 </div>
-              )}
+
+              {/* Installment & Duration */}
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-700 mb-1">
+                    Monthly Installment (₹) *
+                  </label>
+                  <input
+                    type="number"
+                    className="w-full border border-slate-300 rounded-lg px-3 py-1.5 text-xs font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-primary-500 bg-white"
+                    value={assignInstallment}
+                    onChange={(e) => setAssignInstallment(e.target.value)}
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-700 mb-1">
+                    Duration (Months)
+                  </label>
+                  <input
+                    type="number"
+                    min="1"
+                    className="w-full border border-slate-300 rounded-lg px-3 py-1.5 text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-primary-500 bg-white"
+                    value={assignMonths}
+                    onChange={(e) => {
+                      const m = e.target.value;
+                      setAssignMonths(m);
+                      const v = Number(assignChitValue) || 0;
+                      if (v > 0 && Number(m) > 0) {
+                        setAssignInstallment(Math.round(v / Number(m)).toString());
+                      }
+                    }}
+                  />
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleEnrollIntoGroup}
+                className="w-full py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl text-xs transition-colors flex items-center justify-center gap-1.5 shadow-xs cursor-pointer active:scale-98"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Enroll {editingCustomer.name} into {assignGroup || 'Group'}</span>
+              </button>
+            </div>
+
+            {/* Actions */}
+            <div className="flex justify-end gap-2.5 pt-3 border-t border-slate-200">
+              <button
+                type="button"
+                className="px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-100 rounded-xl border border-slate-200 transition-colors cursor-pointer"
+                onClick={() => setEditingCustomer(null)}
+              >
+                Close
+              </button>
             </div>
           </div>
         )}
       </div>
-    );
-  };
+    </div>
+  )}
+</div>
+  );
+};
