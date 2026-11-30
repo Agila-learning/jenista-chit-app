@@ -3,7 +3,7 @@ import { useNavigate, Link, useSearchParams } from 'react-router-dom';
 import { Button } from '../../components/common/Button';
 import { Input } from '../../components/common/Input';
 import { fetchClient } from '../../api/client';
-import { addSystemNotification } from '../../utils/notificationsData';
+import { addSystemNotification, saveWebsiteLead } from '../../utils/notificationsData';
 import { isMockGroup } from '../../utils/cleanMockData';
 import { Gift, Check } from 'lucide-react';
 
@@ -194,6 +194,25 @@ export const CustomerRegistrationPage = () => {
       };
       const updatedCustomers = [newEntry, ...saved];
       localStorage.setItem('mockCustomers', JSON.stringify(updatedCustomers));
+
+      // Save into websiteLeads
+      try {
+        const leadParts = name.trim().split(/\s+/);
+        saveWebsiteLead({
+          fullName: name.trim(),
+          firstName: leadParts[0] || 'Member',
+          lastName: leadParts.slice(1).join(' ') || '',
+          phone: cleanMobile,
+          email: `${cleanMobile}@jenistachits.in`,
+          interestedPlan: targetGroup ? `${targetGroup.name} (₹${Number(targetGroup.value || 100000).toLocaleString('en-IN')})` : 'Chit Scheme',
+          source: 'Website Self-Registration',
+          preferredBranch: 'Main Branch',
+          message: `Self-registered customer. Requested group: ${targetGroup?.name || 'General'}.`
+        });
+      } catch (e) {
+        console.warn('Could not save website lead in self-registration:', e);
+      }
+
       window.dispatchEvent(new Event('storage'));
 
       // Dispatch live real-time notification to Admin

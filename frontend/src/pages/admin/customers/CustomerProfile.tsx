@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useParams, Link, useSearchParams } from 'react-router-dom';
 import { Button } from '../../../components/common/Button';
 import { formatCurrency, formatDate } from '../../../utils/format';
@@ -43,6 +43,7 @@ export const CustomerProfile = () => {
   const [paymentReceiptNo, setPaymentReceiptNo] = useState('');
   const [paymentRemarks, setPaymentRemarks] = useState('');
   const [paymentSuccessToast, setPaymentSuccessToast] = useState<string | null>(null);
+  const isSubmittingPaymentRef = useRef(false);
 
   // Disburse / Withdraw Modal States
   const [isWithdrawModalOpen, setIsWithdrawModalOpen] = useState(false);
@@ -175,6 +176,110 @@ export const CustomerProfile = () => {
     localStorage.setItem('mockCustomers', JSON.stringify(updatedCustomers));
 
     setCustomer((prev: any) => ({ ...prev, status: 'ACTIVE' }));
+
+    // Enroll in chitGroupMemberships and mockChitGroups if customer has chits or requestedGroupId
+    try {
+      const chitsToEnroll = customer.chits && customer.chits.length > 0
+        ? customer.chits
+        : (customer.requestedGroupId ? [{
+            groupId: customer.requestedGroupId,
+            groupName: customer.requestedGroupName || customer.requestedGroupId,
+            chitValue: 100000,
+            monthlyInstallment: 5000,
+            duration: 20,
+            ticketNumber: '1',
+            scheme: customer.scheme || 'Regular'
+          }] : []);
+
+      if (chitsToEnroll.length > 0) {
+        const memberships = JSON.parse(localStorage.getItem('chitGroupMemberships') || '[]');
+        const groups = JSON.parse(localStorage.getItem('mockChitGroups') || '[]');
+        let membershipsModified = false;
+        let groupsModified = false;
+
+        chitsToEnroll.forEach((ch: any) => {
+          const gId = ch.groupId || ch.groupName;
+          const tNum = ch.ticketNumber || '1';
+          const alreadyInMemberships = memberships.some((m: any) =>
+            (m.customerId === targetId || (phone && (m.mobile === phone || m.phone === phone))) &&
+            (m.groupId === gId || m.groupName === gId) &&
+            String(m.ticketNumber) === String(tNum)
+          );
+
+          if (!alreadyInMemberships) {
+            memberships.push({
+              customerId: targetId,
+              customerName: customer.name || customer.fullName,
+              mobile: phone,
+              phone: phone,
+              groupId: ch.groupId,
+              groupName: ch.groupName || ch.groupId,
+              ticketNumber: String(tNum),
+              scheme: ch.scheme || customer.scheme || 'Regular',
+              chitValue: Number(ch.chitValue || 100000),
+              monthlyInstallment: Number(ch.monthlyInstallment || 5000),
+              duration: Number(ch.duration || 20),
+              paymentStatus: ch.paymentStatus || 'DUE',
+              enrolledAt: new Date().toISOString()
+            });
+            membershipsModified = true;
+          }
+
+          // Update mockChitGroups enrolledMembers
+          groups.forEach((g: any) => {
+            if (g.id === gId || g.code === gId || g.name === gId || (ch.groupName && g.name === ch.groupName)) {
+              const enrolled = Array.isArray(g.enrolledMembers) ? g.enrolledMembers : [];
+              const alreadyInGroup = enrolled.some((em: any) =>
+                (em.customerId === targetId || (phone && (em.mobile === phone || em.phone === phone))) &&
+                String(em.ticketNumber) === String(tNum)
+              );
+              if (!alreadyInGroup) {
+                enrolled.push({
+                  id: targetId,
+                  customerId: targetId,
+                  name: customer.name || customer.fullName,
+                  customerName: customer.name || customer.fullName,
+                  mobile: phone,
+                  ticketNumber: String(tNum),
+                  scheme: ch.scheme || customer.scheme || 'Regular',
+                  chitValue: Number(ch.chitValue || 100000),
+                  monthlyInstallment: Number(ch.monthlyInstallment || 5000),
+                  enrolledAt: new Date().toISOString(),
+                  paymentStatus: ch.paymentStatus || 'DUE'
+                });
+                g.enrolledMembers = enrolled;
+                g.filled = enrolled.length;
+                groupsModified = true;
+              }
+            }
+          });
+        });
+
+        if (membershipsModified) {
+          localStorage.setItem('chitGroupMemberships', JSON.stringify(memberships));
+        }
+        if (groupsModified) {
+          localStorage.setItem('mockChitGroups', JSON.stringify(groups));
+        }
+      }
+    } catch (e) {
+      console.warn('Could not auto-enroll chits on approval:', e);
+    }
+
+    // Also update websiteLeads status to CONVERTED
+    try {
+      const storedLeads = JSON.parse(localStorage.getItem('websiteLeads') || '[]');
+      const updatedLeads = storedLeads.map((ld: any) => {
+        const ldPhone = (ld.phone || '').replace(/\D/g, '');
+        if ((phone && ldPhone === phone) || (ld.fullName && ld.fullName.toLowerCase() === (customer.name || '').toLowerCase())) {
+          return { ...ld, status: 'CONVERTED' };
+        }
+        return ld;
+      });
+      localStorage.setItem('websiteLeads', JSON.stringify(updatedLeads));
+    } catch (e) {
+      console.warn('Could not update websiteLeads status on approval:', e);
+    }
 
     // 2. Sync to MongoDB backend
     try {
@@ -864,128 +969,162 @@ export const CustomerProfile = () => {
   };
 
   const handleReceivePayment = () => {
+    if (isSubmittingPaymentRef.current) return;
     if (!paymentAmount || isNaN(Number(paymentAmount)) || !customer) return;
 
-    const amount = Number(paymentAmount);
-    const txnDate = paymentDate ? new Date(paymentDate).toISOString() : new Date().toISOString();
-    const txnId = paymentReceiptNo.trim() || ('REC-' + Math.floor(100000 + Math.random() * 900000));
-    const targetGroupId = selectedChitForPayment || selectedGroupScope;
-    const targetMonthStr = paymentMonth && paymentMonth !== 'GENERAL' ? `Month ${paymentMonth}` : 'General Installment';
-    const groupRef = targetGroupId && targetGroupId !== 'ALL' ? `${targetGroupId} (${targetMonthStr})` : targetMonthStr;
+    isSubmittingPaymentRef.current = true;
 
-    // Add to ledger
-    const ledger = JSON.parse(localStorage.getItem('ledgerTransactions') || '[]');
-    const newTxn = {
-      id: txnId,
-      date: txnDate,
-      reference: `${customer.id || displayId} / ${groupRef}`,
-      description: `Installment Payment - ${targetMonthStr} (${paymentMode})${paymentRemarks ? ' - ' + paymentRemarks : ''}`,
-      amount: amount,
-      type: 'CREDIT',
-      category: 'INSTALLMENT',
-      customerName: displayName,
-      customerId: displayId,
-      month: Number(paymentMonth) || 1,
-      paymentMode: paymentMode,
-      status: 'VERIFIED',
-      notes: paymentRemarks || undefined
-    };
-    localStorage.setItem('ledgerTransactions', JSON.stringify([newTxn, ...ledger]));
+    try {
+      const amount = Number(paymentAmount);
+      const txnDate = paymentDate ? new Date(paymentDate).toISOString() : new Date().toISOString();
+      const txnId = paymentReceiptNo.trim() || ('REC-' + Math.floor(100000 + Math.random() * 900000));
 
-    // Update customer totalPaid and mark chit as PAID if paying for group
-    const newTotalPaid = (customer.totalPaid || 0) + amount;
-    const newPending = Math.max(0, (customer.pending || 0) - amount);
+      // Resolve the exact target chit
+      const targetChit = (customer.chits || []).find((c: any, idx: number) => {
+        const chitKey = c.id || `${c.groupId}_${c.ticketNumber || idx}`;
+        return chitKey === selectedChitForPayment || c.groupId === selectedChitForPayment || c.groupName === selectedChitForPayment;
+      }) || (customer.chits && customer.chits.length > 0 ? customer.chits[0] : null);
 
-    const updatedChits = (customer.chits || []).map((ch: any) => {
-      if (
-        !targetGroupId ||
-        targetGroupId === 'ALL' ||
-        ch.groupId === targetGroupId ||
-        ch.groupName === targetGroupId
-      ) {
-        return {
-          ...ch,
-          paymentStatus: 'PAID'
-        };
+      const targetGroupId = targetChit?.groupId || targetChit?.groupName || selectedChitForPayment || selectedGroupScope;
+      const targetGroupName = targetChit?.groupName || targetGroupId;
+      const targetTicket = targetChit?.ticketNumber || '';
+      const targetMonthStr = paymentMonth && paymentMonth !== 'GENERAL' ? `Month ${paymentMonth}` : 'General Installment';
+      const groupRef = targetChit 
+        ? `${targetGroupName} (Ticket #${targetTicket || '1'} · ${targetMonthStr})`
+        : (targetGroupId && targetGroupId !== 'ALL' ? `${targetGroupId} (${targetMonthStr})` : targetMonthStr);
+
+      // Add to ledger with explicit groupId, chitGroup, ticketNumber and monthNumber
+      const ledger = JSON.parse(localStorage.getItem('ledgerTransactions') || '[]');
+      const newTxn = {
+        id: txnId,
+        date: txnDate,
+        reference: `${customer.id || displayId} / ${groupRef}`,
+        description: `Installment Payment - ${targetMonthStr} (${paymentMode})${paymentRemarks ? ' - ' + paymentRemarks : ''}`,
+        amount: amount,
+        type: 'CREDIT',
+        category: 'INSTALLMENT',
+        customerName: displayName,
+        customerId: displayId,
+        mobileNumber: customer.mobile || customer.phone || '',
+        groupId: targetGroupId,
+        chitGroup: targetGroupName,
+        ticketNumber: targetTicket,
+        chitId: targetChit?.id,
+        scheme: targetChit?.scheme,
+        month: Number(paymentMonth) || 1,
+        monthNumber: Number(paymentMonth) || 1,
+        paymentMode: paymentMode,
+        status: 'VERIFIED',
+        notes: paymentRemarks || undefined
+      };
+      localStorage.setItem('ledgerTransactions', JSON.stringify([newTxn, ...ledger]));
+
+      // Update customer totalPaid and mark ONLY this specific chit as PAID
+      const newTotalPaid = (customer.totalPaid || 0) + amount;
+      const newPending = Math.max(0, (customer.pending || 0) - amount);
+
+      const updatedChits = (customer.chits || []).map((ch: any, idx: number) => {
+        const chitKey = ch.id || `${ch.groupId}_${ch.ticketNumber || idx}`;
+        const isThisChit = targetChit
+          ? (ch === targetChit || 
+             (targetChit.id && ch.id === targetChit.id) || 
+             chitKey === (targetChit.id || `${targetChit.groupId}_${targetChit.ticketNumber}`) ||
+             ((ch.groupId === targetChit.groupId || ch.groupName === targetChit.groupName) && 
+              (!targetTicket || String(ch.ticketNumber) === String(targetTicket))))
+          : false;
+
+        if (isThisChit) {
+          return {
+            ...ch,
+            paymentStatus: 'PAID',
+            installmentsPaid: (Number(ch.installmentsPaid) || 0) + 1
+          };
+        }
+        return ch;
+      });
+
+      const updatedCustomer = {
+        ...customer,
+        totalPaid: newTotalPaid,
+        pending: newPending,
+        chits: updatedChits
+      };
+
+      setCustomer(updatedCustomer);
+
+      // Update mockCustomers
+      const saved = localStorage.getItem('mockCustomers');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        const newCustomers = parsed.map((c: any) =>
+          (c.id === customer.id || c.customerCode === customer.customerCode || c.mongoId === customer.mongoId)
+            ? updatedCustomer
+            : c
+        );
+        localStorage.setItem('mockCustomers', JSON.stringify(newCustomers));
       }
-      return ch;
-    });
 
-    const updatedCustomer = {
-      ...customer,
-      totalPaid: newTotalPaid,
-      pending: newPending,
-      chits: updatedChits
-    };
-
-    setCustomer(updatedCustomer);
-
-    // Update mockCustomers
-    const saved = localStorage.getItem('mockCustomers');
-    if (saved) {
-      const parsed = JSON.parse(saved);
-      const newCustomers = parsed.map((c: any) =>
-        (c.id === customer.id || c.customerCode === customer.customerCode || c.mongoId === customer.mongoId)
-          ? updatedCustomer
-          : c
-      );
-      localStorage.setItem('mockCustomers', JSON.stringify(newCustomers));
-    }
-
-    // Update chitGroupMemberships
-    if (targetGroupId && targetGroupId !== 'ALL') {
-      const memberships = JSON.parse(localStorage.getItem('chitGroupMemberships') || '[]');
-      const updatedMemberships = memberships.map((m: any) => {
-        if (
-          (m.customerId === displayId || m.customerId === customer?.customerCode || m.customerId === customer?.id) &&
-          (m.groupId === targetGroupId || m.groupName === targetGroupId)
-        ) {
-          return { ...m, paymentStatus: 'PAID' };
-        }
-        return m;
-      });
-      localStorage.setItem('chitGroupMemberships', JSON.stringify(updatedMemberships));
-
-      // Update mockChitGroups enrolledMembers
-      const groups = JSON.parse(localStorage.getItem('mockChitGroups') || '[]');
-      const updatedGroups = groups.map((g: any) => {
-        if (g.code === targetGroupId || g.id === targetGroupId || g.name === targetGroupId) {
-          if (Array.isArray(g.enrolledMembers)) {
-            const updatedEnrolled = g.enrolledMembers.map((em: any) => {
-              if (em.customerId === displayId || em.customerId === customer?.customerCode || em.customerId === customer?.id) {
-                return { ...em, paymentStatus: 'PAID' };
-              }
-              return em;
-            });
-            return { ...g, enrolledMembers: updatedEnrolled };
+      // Update chitGroupMemberships ONLY for this group and ticket
+      if (targetGroupId && targetGroupId !== 'ALL') {
+        const memberships = JSON.parse(localStorage.getItem('chitGroupMemberships') || '[]');
+        const updatedMemberships = memberships.map((m: any) => {
+          const isCust = (m.customerId === displayId || m.customerId === customer?.customerCode || m.customerId === customer?.id);
+          const isGroup = (m.groupId === targetGroupId || m.groupName === targetGroupId || (targetGroupName && m.groupName === targetGroupName));
+          const isTicket = !targetTicket || String(m.ticketNumber) === String(targetTicket);
+          if (isCust && isGroup && isTicket) {
+            return { ...m, paymentStatus: 'PAID' };
           }
-        }
-        return g;
-      });
-      localStorage.setItem('mockChitGroups', JSON.stringify(updatedGroups));
-    }
+          return m;
+        });
+        localStorage.setItem('chitGroupMemberships', JSON.stringify(updatedMemberships));
 
-    // Sync to backend MongoDB
-    const targetMongoId = customer.mongoId || customer.id || id;
-    if (targetMongoId) {
-      fetchClient(`/customers/${targetMongoId}`, {
-        method: 'PATCH',
-        body: JSON.stringify({
-          totalPaid: newTotalPaid,
-          pending: newPending,
-          chits: updatedChits
-        })
-      }).catch(err => console.warn('Could not sync payment to MongoDB:', err));
-    }
+        // Update mockChitGroups enrolledMembers ONLY for this ticket
+        const groups = JSON.parse(localStorage.getItem('mockChitGroups') || '[]');
+        const updatedGroups = groups.map((g: any) => {
+          if (g.code === targetGroupId || g.id === targetGroupId || g.name === targetGroupId || (targetGroupName && g.name === targetGroupName)) {
+            if (Array.isArray(g.enrolledMembers)) {
+              const updatedEnrolled = g.enrolledMembers.map((em: any) => {
+                const isCust = (em.customerId === displayId || em.customerId === customer?.customerCode || em.customerId === customer?.id);
+                const isTicket = !targetTicket || String(em.ticketNumber) === String(targetTicket);
+                if (isCust && isTicket) {
+                  return { ...em, paymentStatus: 'PAID' };
+                }
+                return em;
+              });
+              return { ...g, enrolledMembers: updatedEnrolled };
+            }
+          }
+          return g;
+        });
+        localStorage.setItem('mockChitGroups', JSON.stringify(updatedGroups));
+      }
 
-    window.dispatchEvent(new Event('storage'));
-    setIsPaymentModalOpen(false);
-    setPaymentSuccessToast(`Payment record of ₹${amount.toLocaleString('en-IN')} for ${targetMonthStr} on ${paymentDate} added successfully! (Receipt: ${txnId})`);
-    setTimeout(() => setPaymentSuccessToast(null), 6000);
-    setPaymentAmount('');
-    setSelectedChitForPayment('');
-    setPaymentRemarks('');
-    setPaymentReceiptNo('');
+      // Sync to backend MongoDB
+      const targetMongoId = customer.mongoId || customer.id || id;
+      if (targetMongoId) {
+        fetchClient(`/customers/${targetMongoId}`, {
+          method: 'PATCH',
+          body: JSON.stringify({
+            totalPaid: newTotalPaid,
+            pending: newPending,
+            chits: updatedChits
+          })
+        }).catch(err => console.warn('Could not sync payment to MongoDB:', err));
+      }
+
+      window.dispatchEvent(new Event('storage'));
+      setIsPaymentModalOpen(false);
+      setPaymentSuccessToast(`Payment record of ₹${amount.toLocaleString('en-IN')} for ${targetMonthStr} on ${paymentDate} added successfully! (Receipt: ${txnId})`);
+      setTimeout(() => setPaymentSuccessToast(null), 6000);
+      setPaymentAmount('');
+      setSelectedChitForPayment('');
+      setPaymentRemarks('');
+      setPaymentReceiptNo('');
+    } finally {
+      setTimeout(() => {
+        isSubmittingPaymentRef.current = false;
+      }, 500);
+    }
   };
 
   // Dynamic values or clean fallbacks
@@ -2412,12 +2551,6 @@ export const CustomerProfile = () => {
                 e.preventDefault(); 
                 handleReceivePayment(); 
               }} 
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey && (e.target as HTMLElement).tagName !== 'TEXTAREA') {
-                  e.preventDefault();
-                  handleReceivePayment();
-                }
-              }}
               data-smart-enter="true" 
               className="p-6 space-y-4 max-h-[80vh] overflow-y-auto"
             >
@@ -2463,29 +2596,44 @@ export const CustomerProfile = () => {
                 </div>
               </div>
 
-              {/* 3. Chit Group Selection */}
+              {/* 3. Chit Group & Ticket Selection */}
               <div>
                 <label className="block text-xs font-bold uppercase tracking-wider text-neutral-700 mb-1">
-                  Chit Group
+                  Enrolled Chit Plan / Ticket *
                 </label>
                 <select
-                  className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary-600 bg-white"
+                  className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary-600 bg-white font-medium text-slate-800"
                   value={selectedChitForPayment}
                   onChange={(e) => {
-                    setSelectedChitForPayment(e.target.value);
-                    const chit = customer?.chits?.find((c: any) => c.groupId === e.target.value || c.groupName === e.target.value);
+                    const chosen = e.target.value;
+                    setSelectedChitForPayment(chosen);
+                    const chit = (customer?.chits || []).find((c: any, idx: number) => {
+                      const chitKey = c.id || `${c.groupId}_${c.ticketNumber || idx}`;
+                      return chitKey === chosen || c.groupId === chosen;
+                    });
                     if (chit && chit.monthlyInstallment) {
                       setPaymentAmount(chit.monthlyInstallment.toString());
                     }
                   }}
+                  required
                 >
-                  <option value="">-- General Payment (Auto-allocate) --</option>
-                  {(customer?.chits || []).map((c: any) => (
-                    <option key={c.groupId} value={c.groupId}>
-                      {c.groupId} - {c.scheme || c.groupName} (Due: {formatCurrency(c.monthlyInstallment || 5000)})
-                    </option>
-                  ))}
+                  {(customer?.chits || []).map((c: any, idx: number) => {
+                    const chitKey = c.id || `${c.groupId}_${c.ticketNumber || idx}`;
+                    const dur = Number(c.duration || c.months || 20);
+                    const monthly = Number(c.monthlyInstallment || (c.chitValue ? Math.round(c.chitValue / dur) : 5000));
+                    return (
+                      <option key={chitKey} value={chitKey}>
+                        Ticket #{c.ticketNumber || (idx + 1)} — {c.groupName || c.groupId} ({c.scheme || 'Regular'} · {formatCurrency(monthly)}/mo)
+                      </option>
+                    );
+                  })}
+                  {(!customer?.chits || customer.chits.length === 0) && (
+                    <option value="">-- General Account Payment --</option>
+                  )}
                 </select>
+                <span className="text-[10px] text-neutral-500 mt-0.5 block">
+                  Select the specific ticket and group to credit payment exclusively.
+                </span>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">

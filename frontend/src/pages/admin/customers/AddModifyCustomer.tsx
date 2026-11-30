@@ -1,14 +1,15 @@
 import { useState, useEffect } from 'react';
 import { ActionLayout } from '../../../components/layout/ActionLayout';
 import type { ActionType } from '../../../components/layout/ActionLayout';
-import { Search, User, Phone, Lock, Eye, EyeOff, ShieldCheck, CreditCard } from 'lucide-react';
+import { Search, User, Phone, Lock, Eye, EyeOff, ShieldCheck, CreditCard, Users } from 'lucide-react';
 import { Input } from '../../../components/common/Input';
 import { Button } from '../../../components/common/Button';
 import { fetchClient } from '../../../api/client';
 import { useAuth } from '../../../store/AuthContext';
-import { isMockCustomer } from '../../../utils/cleanMockData';
-import { addSystemNotification } from '../../../utils/notificationsData';
+import { isMockCustomer, isMockGroup, isDeletedGroup } from '../../../utils/cleanMockData';
+import { addSystemNotification, saveWebsiteLead } from '../../../utils/notificationsData';
 import { useSmartEnterNavigation } from '../../../utils/smartEnter';
+import { formatCurrency } from '../../../utils/format';
 
 export const AddModifyCustomer = () => {
   const { user } = useAuth();
@@ -26,6 +27,19 @@ export const AddModifyCustomer = () => {
     return [];
   });
   const [activeCustomer, setActiveCustomer] = useState<any>(null);
+
+  const [availableGroups] = useState<any[]>(() => {
+    try {
+      const saved = localStorage.getItem('mockChitGroups');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) {
+          return parsed.filter((g: any) => !isMockGroup(g) && !isDeletedGroup(g));
+        }
+      }
+    } catch {}
+    return [];
+  });
 
   // Enable smart Enter key field progression (Enter moves to next input field sequentially)
   useSmartEnterNavigation(true);
@@ -94,12 +108,20 @@ export const AddModifyCustomer = () => {
       const s = String(customer?.scheme || customer?.chits?.[0]?.scheme || 'Regular').toUpperCase();
       return s.includes('FIX') ? 'Fixed' : s.includes('AUC') ? 'Auction' : 'Regular';
     });
+    const [selectedGroupId, setSelectedGroupId] = useState<string>(() => {
+      return customer?.requestedGroupId || customer?.chits?.[0]?.groupId || availableGroups[0]?.id || '';
+    });
 
     useEffect(() => {
       setMobileInput(customer?.mobile || customer?.phone || '');
       const s = String(customer?.scheme || customer?.chits?.[0]?.scheme || 'Regular').toUpperCase();
       setSelectedScheme(s.includes('FIX') ? 'Fixed' : s.includes('AUC') ? 'Auction' : 'Regular');
+      if (customer) {
+        setSelectedGroupId(customer.requestedGroupId || customer.chits?.[0]?.groupId || '');
+      }
     }, [customer]);
+
+    const selectedTargetGroup = availableGroups.find((g: any) => (g.id === selectedGroupId || g.code === selectedGroupId || g.name === selectedGroupId));
 
     const handleMobileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
       const clean = e.target.value.replace(/\D/g, '').slice(0, 10);
@@ -247,6 +269,67 @@ export const AddModifyCustomer = () => {
                   <div className="text-xs text-neutral-500 mt-1">{s.desc}</div>
                 </button>
               ))}
+            </div>
+          </section>
+
+          {/* Chit Group Enrollment */}
+          <section>
+            <div className="flex items-center space-x-2 border-b border-neutral-100 pb-3 mb-6">
+              <Users className="w-5 h-5 text-primary-900" />
+              <h4 className="text-lg font-bold text-neutral-800">Enroll into Chit Group</h4>
+            </div>
+            <div className="space-y-4">
+              <div>
+                <label className="block text-sm font-semibold text-neutral-700 mb-1">
+                  Select Chit Group to Enroll
+                </label>
+                <select
+                  name="enrolledGroupId"
+                  value={selectedGroupId}
+                  onChange={(e) => setSelectedGroupId(e.target.value)}
+                  disabled={disabled}
+                  className="w-full border border-neutral-300 rounded-xl px-4 py-3 text-sm font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-primary-900 bg-white"
+                >
+                  <option value="">-- Do Not Enroll Now (Register Member Only) --</option>
+                  {availableGroups.map((g: any) => {
+                    const dur = Number(g.duration || g.months || 20);
+                    const val = Number(g.value || 100000);
+                    const monthly = Math.round(val / dur);
+                    return (
+                      <option key={g.id || g.code} value={g.id || g.code}>
+                        {g.name || g.id} — ₹{formatCurrency(val)} ({dur} Mos · ₹{formatCurrency(monthly)}/mo · {g.type || 'Regular'})
+                      </option>
+                    );
+                  })}
+                </select>
+                <span className="text-[11px] text-neutral-500 mt-1 block">
+                  Assign this customer directly into an active chit group upon registration.
+                </span>
+              </div>
+
+              {selectedTargetGroup && (
+                <div className="bg-primary-50/60 border border-primary-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-4">
+                  <div>
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-primary-700 block">Enrolling into:</span>
+                    <h5 className="font-extrabold text-slate-900 text-base">{selectedTargetGroup.name}</h5>
+                    <p className="text-xs text-slate-500 font-mono">Code: {selectedTargetGroup.id || selectedTargetGroup.code} • Plan: {selectedTargetGroup.type || selectedScheme}</p>
+                  </div>
+                  <div className="flex gap-4 text-xs font-semibold">
+                    <div className="bg-white px-3 py-1.5 rounded-lg border border-primary-100">
+                      <span className="text-slate-400 block text-[10px] uppercase">Chit Value</span>
+                      <span className="font-bold text-slate-900">{formatCurrency(selectedTargetGroup.value || 100000)}</span>
+                    </div>
+                    <div className="bg-white px-3 py-1.5 rounded-lg border border-primary-100">
+                      <span className="text-slate-400 block text-[10px] uppercase">Duration</span>
+                      <span className="font-bold text-slate-900">{selectedTargetGroup.duration || 20} Months</span>
+                    </div>
+                    <div className="bg-white px-3 py-1.5 rounded-lg border border-primary-100">
+                      <span className="text-slate-400 block text-[10px] uppercase">Monthly Due</span>
+                      <span className="font-bold text-emerald-700">₹{formatCurrency(Math.round(Number(selectedTargetGroup.value || 100000) / Number(selectedTargetGroup.duration || 20)))}</span>
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
           </section>
 
@@ -512,6 +595,134 @@ export const AddModifyCustomer = () => {
 
         // Username is the mobile number
         const schemeVal = (formData.get('scheme') as string) || 'Regular';
+        const enrolledGroupId = (formData.get('enrolledGroupId') as string) || '';
+        const targetGroup = availableGroups.find((g: any) => g.id === enrolledGroupId || g.code === enrolledGroupId || g.name === enrolledGroupId);
+
+        const now = new Date();
+        const currentMonthName = now.toLocaleDateString('en-IN', { month: 'short', year: 'numeric' });
+
+        let assignedChits: any[] = [];
+        if (targetGroup) {
+          const gStart = targetGroup.startMonth || targetGroup.startingMonth || targetGroup.startDate || targetGroup.firstDueDate;
+          const effectiveDueDate = gStart ? (gStart.length === 7 ? `${gStart}-15` : gStart) : now.toISOString().split('T')[0];
+          let paymentStartsMonthName = '';
+          if (gStart) {
+            try {
+              const p = new Date(effectiveDueDate);
+              if (!isNaN(p.getTime())) {
+                paymentStartsMonthName = p.toLocaleDateString('en-IN', { month: 'short', year: 'numeric' });
+              }
+            } catch {}
+          }
+          if (!paymentStartsMonthName) {
+            paymentStartsMonthName = currentMonthName;
+          }
+
+          const dur = Number(targetGroup.duration || targetGroup.months || 20);
+          const val = Number(targetGroup.value || 100000);
+          const monthly = Math.round(val / dur);
+
+          // Get next ticket number
+          const existingEnrolled = Array.isArray(targetGroup.enrolledMembers) ? targetGroup.enrolledMembers : [];
+          const nextTicketNum = existingEnrolled.length + 1;
+          const ticketStr = String(nextTicketNum);
+
+          const newChit = {
+            groupId: targetGroup.id,
+            groupName: targetGroup.name,
+            chitValue: val,
+            monthlyInstallment: monthly,
+            duration: dur,
+            months: dur,
+            ticketNumber: ticketStr,
+            scheme: targetGroup.type || schemeVal,
+            joiningDate: now.toISOString(),
+            monthJoined: currentMonthName,
+            paymentStartsMonth: paymentStartsMonthName,
+            dueDate: effectiveDueDate,
+            firstDueDate: effectiveDueDate,
+            paymentStatus: 'DUE',
+            installmentsPaid: 0,
+            status: 'Active'
+          };
+          assignedChits = [newChit];
+
+          // 1. Add to chitGroupMemberships
+          try {
+            const memberships = JSON.parse(localStorage.getItem('chitGroupMemberships') || '[]');
+            memberships.push({
+              customerId: cleanMobile,
+              customerName: nameVal,
+              mobile: cleanMobile,
+              phone: cleanMobile,
+              groupId: targetGroup.id,
+              groupName: targetGroup.name,
+              ticketNumber: ticketStr,
+              scheme: targetGroup.type || schemeVal,
+              chitValue: val,
+              monthlyInstallment: monthly,
+              duration: dur,
+              paymentStatus: 'DUE',
+              enrolledAt: now.toISOString()
+            });
+            localStorage.setItem('chitGroupMemberships', JSON.stringify(memberships));
+          } catch (e) {
+            console.warn('Could not update chitGroupMemberships:', e);
+          }
+
+          // 2. Add to mockChitGroups enrolledMembers
+          try {
+            const groups = JSON.parse(localStorage.getItem('mockChitGroups') || '[]');
+            const updatedGroups = groups.map((g: any) => {
+              if (g.id === targetGroup.id || g.name === targetGroup.name) {
+                const existing = Array.isArray(g.enrolledMembers) ? g.enrolledMembers : [];
+                return {
+                  ...g,
+                  filled: (Number(g.filled) || existing.length) + 1,
+                  enrolledMembers: [
+                    ...existing,
+                    {
+                      id: cleanMobile,
+                      customerId: cleanMobile,
+                      name: nameVal,
+                      customerName: nameVal,
+                      mobile: cleanMobile,
+                      ticketNumber: ticketStr,
+                      scheme: targetGroup.type || schemeVal,
+                      chitValue: val,
+                      monthlyInstallment: monthly,
+                      enrolledAt: now.toISOString(),
+                      paymentStatus: 'DUE'
+                    }
+                  ]
+                };
+              }
+              return g;
+            });
+            localStorage.setItem('mockChitGroups', JSON.stringify(updatedGroups));
+          } catch (e) {
+            console.warn('Could not update mockChitGroups:', e);
+          }
+        }
+
+        // Save into websiteLeads so they are immediately searchable in Leads
+        try {
+          const leadParts = nameVal.trim().split(/\s+/);
+          saveWebsiteLead({
+            fullName: nameVal,
+            firstName: leadParts[0] || 'Member',
+            lastName: leadParts.slice(1).join(' ') || '',
+            phone: cleanMobile,
+            email: `${cleanMobile}@jenistachits.in`,
+            interestedPlan: targetGroup ? `${targetGroup.name} (₹${formatCurrency(targetGroup.value || 100000)})` : `${schemeVal} Scheme`,
+            source: isStaff ? 'Staff Assisted Registration' : 'Admin Registration',
+            preferredBranch: 'Main Branch',
+            message: `Customer registered by ${user?.name || 'Admin'}.${targetGroup ? ` Enrolled in group ${targetGroup.name}.` : ''}`
+          });
+        } catch (e) {
+          console.warn('Could not save website lead:', e);
+        }
+
         const newCustomer: any = {
           id: cleanMobile,
           customerCode: cleanMobile,
@@ -527,14 +738,16 @@ export const AddModifyCustomer = () => {
           gender: (formData.get('gender') as string) || '',
           address: addressVal,
           scheme: schemeVal,
-          interestedPlan: `${schemeVal} Scheme`,
+          interestedPlan: targetGroup ? `${targetGroup.name} (₹${formatCurrency(targetGroup.value || 100000)})` : `${schemeVal} Scheme`,
           status: 'PENDING_APPROVAL',
           referredBy: user?.name || (isStaff ? 'Staff User' : 'Admin User'),
           registeredBy: user?.name || (isStaff ? 'Staff User' : 'Admin User'),
-          chits: [],
+          requestedGroupId: targetGroup?.id,
+          requestedGroupName: targetGroup?.name,
+          chits: assignedChits,
           pending: 0,
           totalPaid: 0,
-          activeChits: 0
+          activeChits: assignedChits.length
         };
 
         try {

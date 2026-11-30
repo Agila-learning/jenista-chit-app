@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useParams, useSearchParams, useNavigate, Link } from 'react-router-dom';
 import { 
   ArrowLeft, 
@@ -44,6 +44,7 @@ export const CustomerChitScheduleScreen = () => {
   const [loading, setLoading] = useState(true);
 
   // Quick Payment Modal state
+  const isSubmittingPaymentRef = useRef(false);
   const [isPayModalOpen, setIsPayModalOpen] = useState(false);
   const [selectedMonthForPay, setSelectedMonthForPay] = useState<DueInstallmentRow | null>(null);
   const [selectedMonthNumber, setSelectedMonthNumber] = useState(1);
@@ -389,82 +390,125 @@ export const CustomerChitScheduleScreen = () => {
 
   // Handle Cash or Direct Installment Payment Recording / Submission
   const handleRecordPayment = async () => {
+    if (isSubmittingPaymentRef.current) return;
     if (!payAmount || Number(payAmount) <= 0 || !scheduleData) return;
 
-    const amount = Number(payAmount);
-    const isCustomerUser = user?.role === 'CUSTOMER';
-    const assignedBankResult = resolveBankForPayment(scheduleData.customerId, scheduleData.groupId, scheduleData.groupName);
-    const b = assignedBankResult.bank;
+    isSubmittingPaymentRef.current = true;
 
-    if (isCustomerUser) {
-      const newReq = {
-        id: `PAY-${Date.now().toString().slice(-6)}`,
-        customerId: scheduleData.customerId,
-        customerName: scheduleData.customerName,
-        mobile: scheduleData.mobile || user?.phone || '',
-        groupId: scheduleData.groupId,
-        groupName: scheduleData.groupName || scheduleData.groupId,
-        ticketNumber: scheduleData.ticketNumber || '',
-        amount: amount,
-        paymentMode: payMode,
-        referenceNo: payMode === 'Cash' ? (payRef.trim() || `CASH-${Date.now().toString().slice(-6)}`) : payRef.trim(),
-        bankAccountId: b?.id,
-        bankName: b?.bankName,
-        paymentScreenshot: payScreenshot || undefined,
-        screenshotUrl: payScreenshot || undefined,
-        submittedAt: paymentDate ? new Date(paymentDate).toISOString() : new Date().toISOString(),
-        status: 'PENDING_VERIFICATION' as const,
-        remarks: `[Month ${selectedMonthNumber} Installment] Paid via ${payMode} to ${b?.bankName || 'Company Bank'}`
-      };
+    try {
+      const amount = Number(payAmount);
+      const isCustomerUser = user?.role === 'CUSTOMER';
+      const assignedBankResult = resolveBankForPayment(scheduleData.customerId, scheduleData.groupId, scheduleData.groupName);
+      const b = assignedBankResult.bank;
 
-      await savePaymentRequest(newReq);
-      setPaySuccessMsg('Payment submitted successfully! Admin will verify and update your receipt.');
-      setTimeout(() => {
-        setIsPayModalOpen(false);
-        setSelectedMonthForPay(null);
-        setPayRef('');
-        setPayScreenshot('');
-        setScreenshotName('');
-        setPaySuccessMsg('');
-        loadData();
-      }, 2000);
-      return;
-    }
+      if (isCustomerUser) {
+        const newReq = {
+          id: `PAY-${Date.now().toString().slice(-6)}`,
+          customerId: scheduleData.customerId,
+          customerName: scheduleData.customerName,
+          mobile: scheduleData.mobile || user?.phone || '',
+          groupId: scheduleData.groupId,
+          groupName: scheduleData.groupName || scheduleData.groupId,
+          ticketNumber: scheduleData.ticketNumber || '',
+          amount: amount,
+          paymentMode: payMode,
+          referenceNo: payMode === 'Cash' ? (payRef.trim() || `CASH-${Date.now().toString().slice(-6)}`) : payRef.trim(),
+          bankAccountId: b?.id,
+          bankName: b?.bankName,
+          paymentScreenshot: payScreenshot || undefined,
+          screenshotUrl: payScreenshot || undefined,
+          submittedAt: paymentDate ? new Date(paymentDate).toISOString() : new Date().toISOString(),
+          status: 'PENDING_VERIFICATION' as const,
+          remarks: `[Month ${selectedMonthNumber} Installment] Paid via ${payMode} to ${b?.bankName || 'Company Bank'}`
+        };
 
-    // Admin or Staff direct recording / editing:
-    const ledger: any[] = JSON.parse(localStorage.getItem('ledgerTransactions') || '[]');
-    const customers: any[] = JSON.parse(localStorage.getItem('mockCustomers') || '[]');
-    const txnIsoDate = paymentDate ? new Date(paymentDate).toISOString() : new Date().toISOString();
+        await savePaymentRequest(newReq);
+        setPaySuccessMsg('Payment submitted successfully! Admin will verify and update your receipt.');
+        setTimeout(() => {
+          setIsPayModalOpen(false);
+          setSelectedMonthForPay(null);
+          setPayRef('');
+          setPayScreenshot('');
+          setScreenshotName('');
+          setPaySuccessMsg('');
+          loadData();
+        }, 2000);
+        return;
+      }
 
-    if (isEditMode) {
-      let oldAmount = 0;
-      let txnFound = false;
+      // Admin or Staff direct recording / editing:
+      const ledger: any[] = JSON.parse(localStorage.getItem('ledgerTransactions') || '[]');
+      const customers: any[] = JSON.parse(localStorage.getItem('mockCustomers') || '[]');
+      const txnIsoDate = paymentDate ? new Date(paymentDate).toISOString() : new Date().toISOString();
 
-      const updatedLedger = ledger.map((t: any) => {
-        const isTarget = (editingTxnId && t.id === editingTxnId) ||
-          (!editingTxnId && t.customerId === scheduleData.customerId && (t.monthNumber === selectedMonthNumber || t.description?.includes(`Month ${selectedMonthNumber}`)));
-        
-        if (isTarget && !txnFound) {
-          txnFound = true;
-          oldAmount = Number(t.amount) || 0;
-          return {
-            ...t,
+      if (isEditMode) {
+        let oldAmount = 0;
+        let txnFound = false;
+
+        const updatedLedger = ledger.map((t: any) => {
+          const isTarget = (editingTxnId && t.id === editingTxnId) ||
+            (!editingTxnId && t.customerId === scheduleData.customerId && (t.monthNumber === selectedMonthNumber || t.description?.includes(`Month ${selectedMonthNumber}`)));
+          
+          if (isTarget && !txnFound) {
+            txnFound = true;
+            oldAmount = Number(t.amount) || 0;
+            return {
+              ...t,
+              amount: amount,
+              paymentMode: payMode,
+              referenceNo: payRef,
+              date: txnIsoDate,
+              monthNumber: selectedMonthNumber,
+              description: `Month ${selectedMonthNumber} Installment Payment (${payMode}${payRef ? ` Ref: ${payRef}` : ''})`,
+              lastEditedAt: new Date().toISOString(),
+              lastEditedBy: user?.name || 'Admin'
+            };
+          }
+          return t;
+        });
+
+        if (!txnFound) {
+          const newTxn = {
+            id: `REC-${Date.now().toString().slice(-6)}`,
+            date: txnIsoDate,
+            type: 'CREDIT',
+            category: 'INSTALLMENT',
             amount: amount,
+            monthNumber: selectedMonthNumber,
+            reference: `${scheduleData.customerId} / ${scheduleData.groupId}`,
+            description: `Month ${selectedMonthNumber} Installment Payment (${payMode}${payRef ? ` Ref: ${payRef}` : ''})`,
+            customerName: scheduleData.customerName,
+            customerId: scheduleData.customerId,
+            groupId: scheduleData.groupId,
+            groupName: scheduleData.groupName,
+            ticketNumber: scheduleData.ticketNumber,
+            chitId: (scheduleData as any).id || (scheduleData as any).chitId,
             paymentMode: payMode,
             referenceNo: payRef,
-            date: txnIsoDate,
-            monthNumber: selectedMonthNumber,
-            description: `Month ${selectedMonthNumber} Installment Payment (${payMode}${payRef ? ` Ref: ${payRef}` : ''})`,
-            lastEditedAt: new Date().toISOString(),
-            lastEditedBy: user?.name || 'Admin'
+            status: 'VERIFIED',
+            collectedBy: user?.name || 'Staff User'
           };
+          updatedLedger.unshift(newTxn);
         }
-        return t;
-      });
 
-      if (!txnFound) {
+        localStorage.setItem('ledgerTransactions', JSON.stringify(updatedLedger));
+
+        const amountDiff = amount - oldAmount;
+        const updatedCustomers = customers.map((c: any) => {
+          if (c.id === scheduleData.customerId || c.customerCode === scheduleData.customerId || c.mongoId === scheduleData.customerId) {
+            return {
+              ...c,
+              totalPaid: Math.max(0, (Number(c.totalPaid) || 0) + amountDiff),
+              pending: Math.max(0, (Number(c.pending) || 0) - amountDiff)
+            };
+          }
+          return c;
+        });
+        localStorage.setItem('mockCustomers', JSON.stringify(updatedCustomers));
+      } else {
+        const nextReceiptNo = `REC-${Date.now().toString().slice(-6)}`;
         const newTxn = {
-          id: `REC-${Date.now().toString().slice(-6)}`,
+          id: nextReceiptNo,
           date: txnIsoDate,
           type: 'CREDIT',
           category: 'INSTALLMENT',
@@ -483,68 +527,87 @@ export const CustomerChitScheduleScreen = () => {
           status: 'VERIFIED',
           collectedBy: user?.name || 'Staff User'
         };
-        updatedLedger.unshift(newTxn);
+
+        localStorage.setItem('ledgerTransactions', JSON.stringify([newTxn, ...ledger]));
+
+        const updatedCustomers = customers.map((c: any) => {
+          if (c.id === scheduleData.customerId || c.customerCode === scheduleData.customerId || c.mongoId === scheduleData.customerId) {
+            const updatedChits = (c.chits || []).map((ch: any) => {
+              const isThisChit = 
+                (ch.groupId === scheduleData.groupId || ch.groupName === scheduleData.groupName || ch.groupId === scheduleData.groupName) &&
+                (!scheduleData.ticketNumber || String(ch.ticketNumber) === String(scheduleData.ticketNumber));
+
+              if (isThisChit) {
+                return {
+                  ...ch,
+                  paymentStatus: 'PAID',
+                  installmentsPaid: (Number(ch.installmentsPaid) || 0) + 1
+                };
+              }
+              return ch;
+            });
+
+            return {
+              ...c,
+              totalPaid: (Number(c.totalPaid) || 0) + amount,
+              pending: Math.max(0, (Number(c.pending) || 0) - amount),
+              chits: updatedChits
+            };
+          }
+          return c;
+        });
+        localStorage.setItem('mockCustomers', JSON.stringify(updatedCustomers));
+
+        // Update chitGroupMemberships
+        try {
+          const memberships = JSON.parse(localStorage.getItem('chitGroupMemberships') || '[]');
+          const updatedM = memberships.map((m: any) => {
+            const isCust = (m.customerId === scheduleData.customerId || m.mobile === scheduleData.mobile);
+            const isGrp = (m.groupId === scheduleData.groupId || m.groupName === scheduleData.groupName);
+            const isTkt = !scheduleData.ticketNumber || String(m.ticketNumber) === String(scheduleData.ticketNumber);
+            if (isCust && isGrp && isTkt) {
+              return { ...m, paymentStatus: 'PAID' };
+            }
+            return m;
+          });
+          localStorage.setItem('chitGroupMemberships', JSON.stringify(updatedM));
+        } catch {}
+
+        // Update mockChitGroups
+        try {
+          const groups = JSON.parse(localStorage.getItem('mockChitGroups') || '[]');
+          const updatedG = groups.map((g: any) => {
+            if (g.id === scheduleData.groupId || g.code === scheduleData.groupId || g.name === scheduleData.groupName) {
+              if (Array.isArray(g.enrolledMembers)) {
+                const updatedEnrolled = g.enrolledMembers.map((em: any) => {
+                  const isCust = (em.customerId === scheduleData.customerId || em.id === scheduleData.customerId);
+                  const isTkt = !scheduleData.ticketNumber || String(em.ticketNumber) === String(scheduleData.ticketNumber);
+                  if (isCust && isTkt) {
+                    return { ...em, paymentStatus: 'PAID' };
+                  }
+                  return em;
+                });
+                return { ...g, enrolledMembers: updatedEnrolled };
+              }
+            }
+            return g;
+          });
+          localStorage.setItem('mockChitGroups', JSON.stringify(updatedG));
+        } catch {}
       }
 
-      localStorage.setItem('ledgerTransactions', JSON.stringify(updatedLedger));
-
-      const amountDiff = amount - oldAmount;
-      const updatedCustomers = customers.map((c: any) => {
-        if (c.id === scheduleData.customerId || c.customerCode === scheduleData.customerId || c.mongoId === scheduleData.customerId) {
-          return {
-            ...c,
-            totalPaid: Math.max(0, (Number(c.totalPaid) || 0) + amountDiff),
-            pending: Math.max(0, (Number(c.pending) || 0) - amountDiff)
-          };
-        }
-        return c;
-      });
-      localStorage.setItem('mockCustomers', JSON.stringify(updatedCustomers));
-    } else {
-      const nextReceiptNo = `REC-${Date.now().toString().slice(-6)}`;
-      const newTxn = {
-        id: nextReceiptNo,
-        date: txnIsoDate,
-        type: 'CREDIT',
-        category: 'INSTALLMENT',
-        amount: amount,
-        monthNumber: selectedMonthNumber,
-        reference: `${scheduleData.customerId} / ${scheduleData.groupId}`,
-        description: `Month ${selectedMonthNumber} Installment Payment (${payMode}${payRef ? ` Ref: ${payRef}` : ''})`,
-        customerName: scheduleData.customerName,
-        customerId: scheduleData.customerId,
-        groupId: scheduleData.groupId,
-        groupName: scheduleData.groupName,
-        ticketNumber: scheduleData.ticketNumber,
-        chitId: (scheduleData as any).id || (scheduleData as any).chitId,
-        paymentMode: payMode,
-        referenceNo: payRef,
-        status: 'VERIFIED',
-        collectedBy: user?.name || 'Staff User'
-      };
-
-      localStorage.setItem('ledgerTransactions', JSON.stringify([newTxn, ...ledger]));
-
-      const updatedCustomers = customers.map((c: any) => {
-        if (c.id === scheduleData.customerId || c.customerCode === scheduleData.customerId || c.mongoId === scheduleData.customerId) {
-          return {
-            ...c,
-            totalPaid: (Number(c.totalPaid) || 0) + amount,
-            pending: Math.max(0, (Number(c.pending) || 0) - amount)
-          };
-        }
-        return c;
-      });
-      localStorage.setItem('mockCustomers', JSON.stringify(updatedCustomers));
+      window.dispatchEvent(new Event('storage'));
+      setIsPayModalOpen(false);
+      setSelectedMonthForPay(null);
+      setIsEditMode(false);
+      setEditingTxnId(null);
+      setPayRef('');
+      loadData();
+    } finally {
+      setTimeout(() => {
+        isSubmittingPaymentRef.current = false;
+      }, 500);
     }
-
-    window.dispatchEvent(new Event('storage'));
-    setIsPayModalOpen(false);
-    setSelectedMonthForPay(null);
-    setIsEditMode(false);
-    setEditingTxnId(null);
-    setPayRef('');
-    loadData();
   };
 
   const handlePrintSlip = (row: any) => {
@@ -1020,7 +1083,7 @@ export const CustomerChitScheduleScreen = () => {
                 <th className="py-3 px-4 text-right">Eligible Prize Value</th>
                 <th className="py-3 px-4 text-center">Status</th>
                 <th className="py-3 px-4 text-right">Amount Paid</th>
-                <th className="py-3 px-4">Paid On & Time</th>
+                <th className="py-3 px-4">Paid Date</th>
                 <th className="py-3 px-4">Mode / Ref</th>
                 <th className="py-3 px-4 text-center">Action / Receipt</th>
               </tr>
@@ -1123,18 +1186,10 @@ export const CustomerChitScheduleScreen = () => {
                       </span>
                     </td>
 
-                    {/* Paid On & Exact Time */}
+                    {/* Paid Date */}
                     <td className="py-3.5 px-4 whitespace-nowrap text-slate-600 font-medium">
                       {row.paidOn ? (
-                        <div>
-                          <div className="text-xs font-bold text-slate-800">{row.paidDateOnly || row.paidOn}</div>
-                          {row.paidTimeOnly && (
-                            <div className="text-[10px] text-slate-500 font-mono flex items-center gap-1 mt-0.5">
-                              <Clock className="w-2.5 h-2.5 text-slate-400" />
-                              <span>{row.paidTimeOnly}</span>
-                            </div>
-                          )}
-                        </div>
+                        <div className="text-xs font-bold text-slate-800">{row.paidDateOnly || row.paidOn}</div>
                       ) : (
                         <span className="text-slate-400">—</span>
                       )}
@@ -1283,12 +1338,6 @@ export const CustomerChitScheduleScreen = () => {
                   e.preventDefault(); 
                   handleRecordPayment(); 
                 }} 
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !e.shiftKey && (e.target as HTMLElement).tagName !== 'TEXTAREA') {
-                    e.preventDefault();
-                    handleRecordPayment();
-                  }
-                }}
                 data-smart-enter="true" 
                 className="p-5 sm:p-6 space-y-4 overflow-y-auto min-h-0 flex-1"
               >

@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import { useParams, Link, useNavigate } from 'react-router-dom';
 import { formatCurrency } from '../../../utils/format';
 import { 
@@ -39,6 +39,7 @@ export const ChitGroupDetail = () => {
   const [manageMembersModalTab, setManageMembersModalTab] = useState<'enrolled' | 'enroll'>('enrolled');
   const [isCollectModalOpen, setIsCollectModalOpen] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const isSubmittingCollectRef = useRef(false);
 
   // MongoDB customers state
   const [mongoCustomers, setMongoCustomers] = useState<any[]>([]);
@@ -544,84 +545,154 @@ export const ChitGroupDetail = () => {
   // Submit Collect Installment
   const handleCollectSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmittingCollectRef.current) return;
     if (!collectMember) {
       alert('Please select a member to collect installment.');
       return;
     }
 
-    const amt = Number(collectAmount) || installmentPerMember;
-    const receiptNo = `REC-${Date.now().toString().slice(-6)}`;
-    const custId = collectMember.customerId || collectMember.id;
-    const custName = collectMember.customerName || collectMember.name;
+    isSubmittingCollectRef.current = true;
 
-    // 1. Create entry in master ledgerTransactions
-    const existingLedger = JSON.parse(localStorage.getItem('ledgerTransactions') || '[]');
-    const ledgerEntry = {
-      id: receiptNo,
-      receiptNo: receiptNo,
-      date: new Date().toISOString(),
-      type: 'CREDIT',
-      category: 'INSTALLMENT',
-      amount: amt,
-      dueAmount: installmentPerMember,
-      remainingBalance: Math.max(0, installmentPerMember - amt),
-      customerId: custId,
-      customerName: custName,
-      mobileNumber: collectMember.mobile || '',
-      groupId: group.id || group.code,
-      chitGroup: group.name,
-      monthNumber: String(collectMonth),
-      scheme: collectMember.scheme || group.type || 'Regular',
-      reference: `${custId} / ${group.name}`,
-      description: `Installment Collection - Month ${collectMonth} (${group.name})`,
-      collectedBy: user?.name || 'Administrator',
-      paymentMode: collectMode,
-      referenceNo: collectReference,
-      status: 'VERIFIED'
-    };
-    localStorage.setItem('ledgerTransactions', JSON.stringify([ledgerEntry, ...existingLedger]));
+    try {
+      const amt = Number(collectAmount) || installmentPerMember;
+      const receiptNo = `REC-${Date.now().toString().slice(-6)}`;
+      const custId = collectMember.customerId || collectMember.id;
+      const custName = collectMember.customerName || collectMember.name;
+      const ticketNum = String(collectMember.ticketNumber || '');
 
-    // 2. Create entry in staffReceipts
-    const existingStaff = JSON.parse(localStorage.getItem('staffReceipts') || '[]');
-    const staffEntry = {
-      receiptNo: receiptNo,
-      date: new Date().toISOString().split('T')[0],
-      timestamp: new Date().toISOString(),
-      customerId: custId,
-      customerName: custName,
-      mobileNumber: collectMember.mobile || '',
-      chitGroup: group.name,
-      monthNumber: String(collectMonth),
-      amount: amt,
-      dueAmount: installmentPerMember,
-      remainingBalance: Math.max(0, installmentPerMember - amt),
-      mode: collectMode,
-      referenceNo: collectReference,
-      executive: user?.name || 'Administrator',
-      status: 'COLLECTED',
-      type: 'COLLECTION'
-    };
-    localStorage.setItem('staffReceipts', JSON.stringify([staffEntry, ...existingStaff]));
+      // 1. Create entry in master ledgerTransactions
+      const existingLedger = JSON.parse(localStorage.getItem('ledgerTransactions') || '[]');
+      const ledgerEntry = {
+        id: receiptNo,
+        receiptNo: receiptNo,
+        date: new Date().toISOString(),
+        type: 'CREDIT',
+        category: 'INSTALLMENT',
+        amount: amt,
+        dueAmount: installmentPerMember,
+        remainingBalance: Math.max(0, installmentPerMember - amt),
+        customerId: custId,
+        customerName: custName,
+        mobileNumber: collectMember.mobile || '',
+        groupId: group.id || group.code,
+        chitGroup: group.name,
+        ticketNumber: ticketNum,
+        month: Number(collectMonth) || 1,
+        monthNumber: String(collectMonth),
+        scheme: collectMember.scheme || group.type || 'Regular',
+        reference: `${custId} / ${group.name} (Ticket #${ticketNum || '1'} · Month ${collectMonth})`,
+        description: `Installment Collection - Month ${collectMonth} (${group.name} Ticket #${ticketNum || '1'})`,
+        collectedBy: user?.name || 'Administrator',
+        paymentMode: collectMode,
+        referenceNo: collectReference,
+        status: 'VERIFIED'
+      };
+      localStorage.setItem('ledgerTransactions', JSON.stringify([ledgerEntry, ...existingLedger]));
 
-    // 3. Update customer totalPaid in mockCustomers
-    const existingCusts = JSON.parse(localStorage.getItem('mockCustomers') || '[]');
-    const updatedCusts = existingCusts.map((c: any) => {
-      if (c.id === custId || c.customerCode === custId || c.mongoId === custId) {
-        return {
-          ...c,
-          totalPaid: (Number(c.totalPaid) || 0) + amt,
-          pending: Math.max(0, (Number(c.pending) || 0) - amt)
-        };
+      // 2. Create entry in staffReceipts
+      const existingStaff = JSON.parse(localStorage.getItem('staffReceipts') || '[]');
+      const staffEntry = {
+        receiptNo: receiptNo,
+        date: new Date().toISOString().split('T')[0],
+        timestamp: new Date().toISOString(),
+        customerId: custId,
+        customerName: custName,
+        mobileNumber: collectMember.mobile || '',
+        chitGroup: group.name,
+        ticketNumber: ticketNum,
+        monthNumber: String(collectMonth),
+        amount: amt,
+        dueAmount: installmentPerMember,
+        remainingBalance: Math.max(0, installmentPerMember - amt),
+        mode: collectMode,
+        referenceNo: collectReference,
+        executive: user?.name || 'Administrator',
+        status: 'COLLECTED',
+        type: 'COLLECTION'
+      };
+      localStorage.setItem('staffReceipts', JSON.stringify([staffEntry, ...existingStaff]));
+
+      // 3. Update customer totalPaid and ONLY this chit in mockCustomers
+      const existingCusts = JSON.parse(localStorage.getItem('mockCustomers') || '[]');
+      const updatedCusts = existingCusts.map((c: any) => {
+        if (c.id === custId || c.customerCode === custId || c.mongoId === custId) {
+          const updatedChits = (c.chits || []).map((ch: any) => {
+            const isThisChit = 
+              (ch.groupId === group.id || ch.groupId === group.code || ch.groupName === group.name || ch.groupId === group.name) &&
+              (!ticketNum || String(ch.ticketNumber) === ticketNum);
+
+            if (isThisChit) {
+              return {
+                ...ch,
+                paymentStatus: 'PAID',
+                installmentsPaid: (Number(ch.installmentsPaid) || 0) + 1
+              };
+            }
+            return ch;
+          });
+
+          return {
+            ...c,
+            totalPaid: (Number(c.totalPaid) || 0) + amt,
+            pending: Math.max(0, (Number(c.pending) || 0) - amt),
+            chits: updatedChits
+          };
+        }
+        return c;
+      });
+      localStorage.setItem('mockCustomers', JSON.stringify(updatedCusts));
+
+      // 4. Update chitGroupMemberships ONLY for this group and ticket
+      try {
+        const memberships = JSON.parse(localStorage.getItem('chitGroupMemberships') || '[]');
+        const updatedMemberships = memberships.map((m: any) => {
+          const isCust = (m.customerId === custId || m.mobile === collectMember.mobile);
+          const isGroup = (m.groupId === group.id || m.groupId === group.code || m.groupName === group.name || m.groupId === group.name);
+          const isTicket = !ticketNum || String(m.ticketNumber) === ticketNum;
+          if (isCust && isGroup && isTicket) {
+            return { ...m, paymentStatus: 'PAID' };
+          }
+          return m;
+        });
+        localStorage.setItem('chitGroupMemberships', JSON.stringify(updatedMemberships));
+      } catch (err) {
+        console.warn('Could not update chitGroupMemberships on collection:', err);
       }
-      return c;
-    });
-    localStorage.setItem('mockCustomers', JSON.stringify(updatedCusts));
 
-    notifyPaymentSync();
-    window.dispatchEvent(new Event('storage'));
-    setGroupRefreshTrigger(prev => prev + 1);
-    setIsCollectModalOpen(false);
-    setToastMessage(`✓ Receipt ${receiptNo} recorded: ₹${amt.toLocaleString('en-IN')} collected for ${custName}!`);
+      // 5. Update mockChitGroups enrolledMembers ONLY for this ticket
+      try {
+        const groups = JSON.parse(localStorage.getItem('mockChitGroups') || '[]');
+        const updatedGroups = groups.map((g: any) => {
+          if (g.id === group.id || g.code === group.code || g.name === group.name) {
+            if (Array.isArray(g.enrolledMembers)) {
+              const updatedEnrolled = g.enrolledMembers.map((em: any) => {
+                const isCust = (em.customerId === custId || em.id === custId || em.mobile === collectMember.mobile);
+                const isTicket = !ticketNum || String(em.ticketNumber) === ticketNum;
+                if (isCust && isTicket) {
+                  return { ...em, paymentStatus: 'PAID' };
+                }
+                return em;
+              });
+              return { ...g, enrolledMembers: updatedEnrolled };
+            }
+          }
+          return g;
+        });
+        localStorage.setItem('mockChitGroups', JSON.stringify(updatedGroups));
+      } catch (err) {
+        console.warn('Could not update mockChitGroups on collection:', err);
+      }
+
+      notifyPaymentSync();
+      window.dispatchEvent(new Event('storage'));
+      setGroupRefreshTrigger(prev => prev + 1);
+      setIsCollectModalOpen(false);
+      setToastMessage(`✓ Receipt ${receiptNo} recorded: ₹${amt.toLocaleString('en-IN')} collected for ${custName}!`);
+    } finally {
+      setTimeout(() => {
+        isSubmittingCollectRef.current = false;
+      }, 500);
+    }
   };
 
   // Remove / Unenroll Member
@@ -1897,12 +1968,7 @@ export const ChitGroupDetail = () => {
               /* Modal Form */
               <form 
                 onSubmit={handleCollectSubmit} 
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && (e.target as HTMLElement).tagName !== 'BUTTON' && (e.target as HTMLElement).tagName !== 'TEXTAREA') {
-                    e.preventDefault();
-                    handleCollectSubmit(e);
-                  }
-                }}
+                data-smart-enter="true"
                 className="p-6 overflow-y-auto space-y-4 flex-1 text-xs sm:text-sm"
               >
                 {/* Member Selection */}

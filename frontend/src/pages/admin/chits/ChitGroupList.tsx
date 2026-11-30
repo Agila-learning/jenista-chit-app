@@ -569,6 +569,119 @@ export const ChitGroupList = () => {
         </div>
       </div>
 
+      {/* Interactive Chit Groups Filter Panel */}
+      {isFilterOpen && (
+        <div className="bg-white border-2 border-primary-300 rounded-2xl p-5 shadow-lg space-y-4 animate-in fade-in zoom-in-95 duration-150">
+          <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+            <div className="flex items-center gap-2">
+              <div className="p-1.5 bg-primary-100 text-primary-700 rounded-lg">
+                <Filter className="w-4 h-4" />
+              </div>
+              <h3 className="font-extrabold text-sm text-slate-800">
+                Filter Chit Groups & Schemes
+              </h3>
+              {activeFiltersCount > 0 && (
+                <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-100 text-amber-800 border border-amber-200">
+                  {activeFiltersCount} Active {activeFiltersCount === 1 ? 'Filter' : 'Filters'}
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-2">
+              {activeFiltersCount > 0 && (
+                <button
+                  type="button"
+                  onClick={handleClearFilters}
+                  className="px-3 py-1 text-xs font-bold text-rose-600 hover:text-rose-700 hover:bg-rose-50 rounded-lg transition border border-rose-200 cursor-pointer"
+                >
+                  Reset All
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setIsFilterOpen(false)}
+                className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-lg transition cursor-pointer"
+                title="Close Filter Panel"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            {/* Scheme Filter */}
+            <div>
+              <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1.5">
+                Scheme Plan
+              </label>
+              <select
+                className="w-full border border-slate-200 rounded-xl px-3 py-2 text-xs font-semibold focus:ring-2 focus:ring-primary-500/20 focus:border-primary-500 outline-none bg-slate-50 text-slate-800"
+                value={filterType}
+                onChange={(e) => setFilterType(e.target.value)}
+              >
+                <option value="">All Schemes</option>
+                <option value="MULTI">Multi-Scheme Group</option>
+                <option value="REGULAR">Regular Chit (Monthly Dividend)</option>
+                <option value="FIXED">Fixed Chit (Standard Draw)</option>
+                <option value="AUCTION">Auction Chit (Variable Bid)</option>
+              </select>
+            </div>
+
+            {/* Status Filter */}
+            <div>
+              <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1.5">
+                Group Status
+              </label>
+              <select
+                className="w-full border border-slate-200 rounded-xl px-3 py-2 text-xs font-semibold focus:ring-2 focus:ring-primary-500/20 focus:border-primary-500 outline-none bg-slate-50 text-slate-800"
+                value={filterStatus}
+                onChange={(e) => setFilterStatus(e.target.value)}
+              >
+                <option value="">All Statuses</option>
+                <option value="ACTIVE">Active (Running)</option>
+                <option value="FORMATION">In Formation</option>
+                <option value="COMPLETED">Completed</option>
+              </select>
+            </div>
+
+            {/* Chit Value Range */}
+            <div>
+              <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1.5">
+                Chit Value Range
+              </label>
+              <select
+                className="w-full border border-slate-200 rounded-xl px-3 py-2 text-xs font-semibold focus:ring-2 focus:ring-primary-500/20 focus:border-primary-500 outline-none bg-slate-50 text-slate-800"
+                value={filterValueRange}
+                onChange={(e) => setFilterValueRange(e.target.value)}
+              >
+                <option value="">All Chit Values</option>
+                <option value="under-1l">Under ₹1,00,000</option>
+                <option value="1l-3l">₹1,00,000 - ₹3,00,000</option>
+                <option value="3l-5l">₹3,00,000 - ₹5,00,000</option>
+                <option value="5l-10l">₹5,00,000 - ₹10,00,000</option>
+                <option value="above-10l">Above ₹10,00,000</option>
+              </select>
+            </div>
+
+            {/* Duration Filter */}
+            <div>
+              <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1.5">
+                Duration (Months)
+              </label>
+              <select
+                className="w-full border border-slate-200 rounded-xl px-3 py-2 text-xs font-semibold focus:ring-2 focus:ring-primary-500/20 focus:border-primary-500 outline-none bg-slate-50 text-slate-800"
+                value={filterDuration}
+                onChange={(e) => setFilterDuration(e.target.value)}
+              >
+                <option value="">All Durations</option>
+                <option value="short">Short (&le; 20 Months)</option>
+                <option value="medium">Medium (21 - 30 Months)</option>
+                <option value="long">Long (&gt; 30 Months)</option>
+              </select>
+            </div>
+          </div>
+        </div>
+      )}
+
       <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
         {[
           { label: 'Total Groups', value: totalGroups.toString(), desc: 'Across all branches' },

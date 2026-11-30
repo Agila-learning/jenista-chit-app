@@ -66,6 +66,8 @@ export interface WebsiteLead {
   status: 'NEW' | 'CONVERTED' | 'REJECTED';
   convertedCustomerId?: string;
   notes?: string;
+  source?: string;
+  preferredBranch?: string;
 }
 
 export const DEFAULT_NOTIFICATIONS: SystemNotification[] = [];

@@ -33,7 +33,73 @@ export const LeadsManagement: React.FC = () => {
   const [convertingLeadId, setConvertingLeadId] = useState<string | null>(null);
 
   const loadData = () => {
-    const storedLeads = getStoredLeads();
+    let storedLeads = getStoredLeads();
+
+    // Auto-discover and merge any customers from mockCustomers who registered / inquired:
+    try {
+      const customers = JSON.parse(localStorage.getItem('mockCustomers') || '[]');
+      const deletedIds = new Set<string>(JSON.parse(localStorage.getItem('deletedCustomerIds') || '[]'));
+      let leadsUpdated = false;
+
+      customers.forEach((c: any) => {
+        const cPhone = (c.mobile || c.phone || '').replace(/\D/g, '');
+        const cName = (c.name || c.fullName || '').trim();
+        const cId = c.id || c.customerCode;
+        if (!cPhone && !cName) return;
+        if (deletedIds.has(cId) || (c.mongoId && deletedIds.has(c.mongoId)) || (cPhone && deletedIds.has(cPhone))) return;
+
+        // If this customer phone already in leads, sync their status and convertedCustomerId
+        const matchedLeadIndex = storedLeads.findIndex((l: any) => {
+          const lPhone = (l.phone || '').replace(/\D/g, '');
+          const lName = (l.fullName || '').trim().toLowerCase();
+          return (cPhone && lPhone && cPhone === lPhone) || (cName && lName && cName.toLowerCase() === lName) || (l.convertedCustomerId && l.convertedCustomerId === cId);
+        });
+
+        const isApproved = c.status === 'ACTIVE';
+
+        if (matchedLeadIndex !== -1) {
+          const l = storedLeads[matchedLeadIndex];
+          const newStatus = isApproved ? 'CONVERTED' : (l.status || 'NEW');
+          if (l.status !== newStatus || l.convertedCustomerId !== cId) {
+            storedLeads[matchedLeadIndex] = {
+              ...l,
+              status: newStatus,
+              convertedCustomerId: isApproved ? cId : l.convertedCustomerId
+            };
+            leadsUpdated = true;
+          }
+        } else {
+          // Customer is in mockCustomers but was not in websiteLeads: auto-register into leads list
+          const firstChit = Array.isArray(c.chits) && c.chits.length > 0 ? c.chits[0] : null;
+          const planDesc = firstChit ? `${firstChit.groupName || firstChit.groupId} (${firstChit.scheme || c.scheme || 'Plan'})` : (c.interestedPlan || `${c.scheme || 'Regular'} Scheme`);
+          const nameParts = (cName || 'Registered Member').trim().split(/\s+/);
+          const fName = nameParts[0] || 'Registered';
+          const lName = nameParts.slice(1).join(' ') || '';
+          const newLead: WebsiteLead = {
+            id: `LEAD-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+            fullName: cName || 'Registered Member',
+            firstName: fName,
+            lastName: lName,
+            phone: c.mobile || c.phone || '',
+            email: c.email || '',
+            interestedPlan: planDesc,
+            message: c.registeredBy ? `Registered via ${c.registeredBy}` : 'Registered Customer Lead',
+            submittedAt: c.createdAt || c.joiningDate || new Date().toISOString(),
+            status: isApproved ? 'CONVERTED' : 'NEW',
+            convertedCustomerId: isApproved ? cId : undefined
+          };
+          storedLeads.push(newLead);
+          leadsUpdated = true;
+        }
+      });
+
+      if (leadsUpdated) {
+        localStorage.setItem('websiteLeads', JSON.stringify(storedLeads));
+      }
+    } catch (e) {
+      console.warn('Error syncing mockCustomers into websiteLeads:', e);
+    }
+
     setLeads(storedLeads);
 
     // Self-healing: Ensure all existing converted customers have their scheme and chit reflected
