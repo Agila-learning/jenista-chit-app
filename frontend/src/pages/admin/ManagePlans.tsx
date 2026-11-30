@@ -58,7 +58,7 @@ export const ManagePlans = () => {
   const [modalSchemeType, setModalSchemeType] = useState<'regular' | 'fixed' | 'auction'>('regular');
 
   // Full Schedule Modal
-  const [viewScheduleValue, setViewScheduleValue] = useState<number | null>(null);
+  const [viewScheduleTarget, setViewScheduleTarget] = useState<{ value: number; duration: number } | null>(null);
 
   useEffect(() => {
     localStorage.setItem('mockRegularCategories', JSON.stringify(regularCategories));
@@ -269,9 +269,10 @@ export const ManagePlans = () => {
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         {currentCategories.map((cat) => {
           const isSelected = selectedCategoryValue === cat.value;
-          const regularCalc = calculateRegularPlanSchedule(cat.value);
-          const fixedCalc = calculateFixedPlanSchedule(cat.value);
-          const auctionCalc = calculateAuctionPlanSchedule(cat.value);
+          const catDuration = cat.duration || 20;
+          const regularCalc = calculateRegularPlanSchedule(cat.value, catDuration);
+          const fixedCalc = calculateFixedPlanSchedule(cat.value, catDuration);
+          const auctionCalc = calculateAuctionPlanSchedule(cat.value, catDuration);
 
           return (
             <div
@@ -296,7 +297,7 @@ export const ManagePlans = () => {
                         ? 'bg-emerald-700 text-white' 
                         : 'bg-purple-700 text-white'
                   }`}>
-                    20 Months
+                    {catDuration} Months
                   </span>
 
                   <div className="flex items-center space-x-1" onClick={(e) => e.stopPropagation()}>
@@ -326,19 +327,19 @@ export const ManagePlans = () => {
                   {activeTab === 'regular' ? (
                     <>
                       <div className="flex justify-between text-neutral-600 font-medium">
-                        <span>Months 2-8 Due:</span>
+                        <span>Months 2-{Math.round(catDuration * 0.4)} Due:</span>
                         <strong className="text-amber-900 font-bold">{formatCurrency(regularCalc.minDue)}</strong>
                       </div>
                       <div className="flex justify-between text-neutral-600 font-medium">
-                        <span>Total 20M Investment:</span>
+                        <span>Total {catDuration}M Investment:</span>
                         <strong className="text-neutral-900 font-extrabold">{formatCurrency(regularCalc.totalDue)}</strong>
                       </div>
                       <div className="flex justify-between text-neutral-600 font-medium">
-                        <span>Min Payout (M2-8):</span>
+                        <span>Min Payout (M2-{Math.round(catDuration * 0.4)}):</span>
                         <strong className="text-neutral-900">{formatCurrency(regularCalc.minPayout)} (70%)</strong>
                       </div>
                       <div className="flex justify-between text-neutral-600 font-medium">
-                        <span>Month 20 Payout:</span>
+                        <span>Month {catDuration} Payout:</span>
                         <strong className="text-emerald-700 font-bold">{formatCurrency(regularCalc.maxPayout)} (95%)</strong>
                       </div>
                       <div className="flex justify-between text-neutral-600 font-medium pt-1 border-t border-neutral-100/60">
@@ -353,20 +354,20 @@ export const ManagePlans = () => {
                         <strong className="text-neutral-900">{formatCurrency(fixedCalc.month1Due)} (Company)</strong>
                       </div>
                       <div className="flex justify-between text-neutral-600 font-medium">
-                        <span>M2-M8 Monthly Due:</span>
+                        <span>Monthly Due:</span>
                         <strong className="text-emerald-900 font-bold">{formatCurrency(fixedCalc.standardDue)}/mo</strong>
                       </div>
                       <div className="flex justify-between text-neutral-600 font-medium">
-                        <span>Total 20M Investment:</span>
+                        <span>Total {catDuration}M Investment:</span>
                         <strong className="text-neutral-900 font-extrabold">{formatCurrency(fixedCalc.totalDue)}</strong>
                       </div>
                       <div className="flex justify-between text-neutral-600 font-medium">
                         <span>Min Payout (M2):</span>
-                        <strong className="text-neutral-900">{formatCurrency(fixedCalc.minPayout)} (70%)</strong>
+                        <strong className="text-neutral-900">{formatCurrency(fixedCalc.minPayout)} (95%)</strong>
                       </div>
                       <div className="flex justify-between text-neutral-600 font-medium">
-                        <span>Month 20 Payout:</span>
-                        <strong className="text-emerald-700 font-bold">{formatCurrency(fixedCalc.maxPayout)} (95%)</strong>
+                        <span>Month {catDuration} Payout:</span>
+                        <strong className="text-emerald-700 font-bold">{formatCurrency(fixedCalc.maxPayout)} (+{((fixedCalc.maxPayout / cat.value - 1) * 100).toFixed(0)}%)</strong>
                       </div>
                     </>
                   ) : (
@@ -407,11 +408,11 @@ export const ManagePlans = () => {
                 <button
                   onClick={(e) => {
                     e.stopPropagation();
-                    setViewScheduleValue(cat.value);
+                    setViewScheduleTarget({ value: cat.value, duration: catDuration });
                   }}
                   className="flex items-center text-[11px] font-bold text-primary-600 hover:text-primary-800"
                 >
-                  <Eye className="w-3 h-3 mr-1" /> Full 20M
+                  <Eye className="w-3 h-3 mr-1" /> Full {catDuration}M
                 </button>
               </div>
             </div>
@@ -447,7 +448,7 @@ export const ManagePlans = () => {
                     : 'Auction Plan Auto-Calculated Schedule'} • {formatCurrency(selectedCategoryValue)}
               </h3>
               <p className="text-xs text-white/80">
-                20 Months • 20 Members • {activeTab === 'regular' ? 'Based on Official Jenista Chits Pamphlet' : 'Generated dynamically from formula'}
+                {selectedCatDuration} Months • {selectedCatDuration} Members • {activeTab === 'regular' ? (selectedCatDuration === 20 ? 'Based on Official Jenista Chits Pamphlet' : 'Dynamic Tamil Nadu Chit Fund Standard') : 'Generated dynamically from formula'}
               </p>
             </div>
           </div>
@@ -456,10 +457,10 @@ export const ManagePlans = () => {
             <span className="text-xs px-3 py-1 bg-white/10 rounded-full font-bold">
               Formula: {
                 activeTab === 'regular' 
-                  ? 'M1: 5% (Company) | M2-8: 3.75% Due, 70% Payout | Total: ₹' + activeRegularDetails.totalDue.toLocaleString('en-IN')
+                  ? `M1: Due (Company) | M2-${Math.round(selectedCatDuration * 0.4)}: 30% Bid Cap | Total: ₹` + activeRegularDetails.totalDue.toLocaleString('en-IN')
                   : activeTab === 'fixed' 
-                    ? 'M1: 5% (Company) | M2-8: 3.75% Due, 70% Payout | Total: ₹' + activeFixedDetails.totalDue.toLocaleString('en-IN')
-                    : 'Max 30% Bid Cap + 5% Foreman Comm.'
+                    ? `Due: ₹${activeFixedDetails.monthlyDue.toLocaleString('en-IN')}/mo | Post-Draw: ₹${activeFixedDetails.postDrawTotalDue.toLocaleString('en-IN')} | M${selectedCatDuration}: ₹${activeFixedDetails.maxPayout.toLocaleString('en-IN')}`
+                    : `Max 30% Bid Cap + 5% Foreman Comm. (${selectedCatDuration} Months)`
               }
             </span>
           </div>
@@ -810,19 +811,19 @@ export const ManagePlans = () => {
                 {modalSchemeType === 'regular' ? (
                   <div className="grid grid-cols-2 gap-2 text-xs">
                     <div className="bg-white p-2.5 rounded-lg border border-amber-100">
-                      <span className="text-neutral-500 block">Due (M2-M8):</span>
+                      <span className="text-neutral-500 block">Due (M2-M{Math.round(previewDuration * 0.4)}):</span>
                       <strong className="text-amber-900 text-sm">{formatCurrency(previewRegular.minDue)}</strong>
                     </div>
                     <div className="bg-white p-2.5 rounded-lg border border-amber-100">
-                      <span className="text-neutral-500 block">Total 20M Due:</span>
+                      <span className="text-neutral-500 block">Total {previewDuration}M Due:</span>
                       <strong className="text-neutral-900 text-sm">{formatCurrency(previewRegular.totalDue)}</strong>
                     </div>
                     <div className="bg-white p-2.5 rounded-lg border border-amber-100">
-                      <span className="text-neutral-500 block">Payout (M2-8):</span>
+                      <span className="text-neutral-500 block">Payout (M2-{Math.round(previewDuration * 0.4)}):</span>
                       <strong className="text-neutral-900 text-sm">{formatCurrency(previewRegular.minPayout)} (70%)</strong>
                     </div>
                     <div className="bg-white p-2.5 rounded-lg border border-amber-100">
-                      <span className="text-neutral-500 block">Payout (M20):</span>
+                      <span className="text-neutral-500 block">Payout (M{previewDuration}):</span>
                       <strong className="text-emerald-700 text-sm">{formatCurrency(previewRegular.maxPayout)} (95%)</strong>
                     </div>
                   </div>
@@ -830,19 +831,19 @@ export const ManagePlans = () => {
                   <div className="grid grid-cols-2 gap-2 text-xs">
                     <div className="bg-white p-2.5 rounded-lg border border-emerald-100">
                       <span className="text-neutral-500 block">Monthly Due:</span>
-                      <strong className="text-neutral-900 text-sm">{formatCurrency(previewFixed.monthlyDue)}</strong>
+                      <strong className="text-neutral-900 text-sm">{formatCurrency(previewFixed.monthlyDue)}/mo</strong>
                     </div>
                     <div className="bg-white p-2.5 rounded-lg border border-emerald-100">
                       <span className="text-neutral-500 block">Post-Draw Due (+1%):</span>
                       <strong className="text-amber-800 text-sm">{formatCurrency(previewFixed.postDrawTotalDue)}</strong>
                     </div>
                     <div className="bg-white p-2.5 rounded-lg border border-emerald-100">
-                      <span className="text-neutral-500 block">Month 1 Payout:</span>
-                      <strong className="text-neutral-900 text-sm">{formatCurrency(previewFixed.minPayout)}</strong>
+                      <span className="text-neutral-500 block">Month 2 Payout:</span>
+                      <strong className="text-neutral-900 text-sm">{formatCurrency(previewFixed.minPayout)} (95%)</strong>
                     </div>
                     <div className="bg-white p-2.5 rounded-lg border border-emerald-100">
-                      <span className="text-neutral-500 block">Month 20 Payout:</span>
-                      <strong className="text-emerald-700 text-sm">{formatCurrency(previewFixed.maxPayout)} (+14%)</strong>
+                      <span className="text-neutral-500 block">Month {previewDuration} Payout:</span>
+                      <strong className="text-emerald-700 text-sm">{formatCurrency(previewFixed.maxPayout)} (+{((previewFixed.maxPayout / previewValue - 1) * 100).toFixed(0)}%)</strong>
                     </div>
                   </div>
                 ) : (
@@ -887,150 +888,151 @@ export const ManagePlans = () => {
         </div>
       )}
 
-      {/* Full 20M Schedule Modal for a specific card */}
-      {viewScheduleValue !== null && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4 animate-in fade-in duration-200">
-          <div className="bg-white rounded-2xl max-w-3xl w-full max-h-[90vh] overflow-hidden flex flex-col shadow-2xl">
-            <div className="p-4 border-b border-neutral-200 flex justify-between items-center bg-neutral-50">
-              <div>
-                <h3 className="font-bold text-neutral-900 text-base">
-                  Complete 20 Months Schedule • {formatCurrency(viewScheduleValue)}
-                </h3>
-                <p className="text-xs text-neutral-500">
-                  {activeTab === 'regular' ? 'Regular Plan (Brochure Standard)' : activeTab === 'fixed' ? 'Fixed Plan' : 'Auction Plan'} • 20 Members
-                </p>
+      {/* Full Schedule Modal for a specific card */}
+      {viewScheduleTarget !== null && (() => {
+        const targetVal = viewScheduleTarget.value;
+        const targetDur = viewScheduleTarget.duration || 20;
+        const regCalc = calculateRegularPlanSchedule(targetVal, targetDur);
+        const fixCalc = calculateFixedPlanSchedule(targetVal, targetDur);
+        const aucCalc = calculateAuctionPlanSchedule(targetVal, targetDur);
+
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4 animate-in fade-in duration-200">
+            <div className="bg-white rounded-2xl max-w-3xl w-full max-h-[90vh] overflow-hidden flex flex-col shadow-2xl">
+              <div className="p-4 border-b border-neutral-200 flex justify-between items-center bg-neutral-50">
+                <div>
+                  <h3 className="font-bold text-neutral-900 text-base">
+                    Complete {targetDur} Months Schedule • {formatCurrency(targetVal)}
+                  </h3>
+                  <p className="text-xs text-neutral-500">
+                    {activeTab === 'regular' ? 'Regular Plan' : activeTab === 'fixed' ? 'Fixed Plan' : 'Auction Plan'} • {targetDur} Members
+                  </p>
+                </div>
+                <button
+                  onClick={() => setViewScheduleTarget(null)}
+                  className="w-8 h-8 rounded-full bg-neutral-200 hover:bg-neutral-300 flex items-center justify-center text-neutral-700 font-bold transition-colors"
+                >
+                  ✕
+                </button>
               </div>
-              <button
-                onClick={() => setViewScheduleValue(null)}
-                className="w-8 h-8 rounded-full bg-neutral-200 hover:bg-neutral-300 flex items-center justify-center text-neutral-700 font-bold transition-colors"
-              >
-                ✕
-              </button>
-            </div>
 
-            <div className="p-4 overflow-y-auto max-h-[70vh]">
-              {activeTab === 'regular' ? (
-                <table className="min-w-full divide-y divide-neutral-200 text-center text-xs">
-                  <thead className="bg-amber-100 font-bold text-amber-950 uppercase">
-                    <tr>
-                      <th className="py-2.5 px-3">Month</th>
-                      <th className="py-2.5 px-3">Monthly Due</th>
-                      <th className="py-2.5 px-3 text-amber-900">Payment / Payout</th>
-                      <th className="py-2.5 px-3 text-emerald-800">Dividend Savings</th>
-                      <th className="py-2.5 px-3">Bid Discount</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-neutral-100 font-semibold">
-                    {calculateRegularPlanSchedule(viewScheduleValue).schedule.map(r => (
-                      <tr key={r.month} className="hover:bg-amber-50/40">
-                        <td className="py-2 px-3 font-bold">Month {r.month}</td>
-                        <td className="py-2 px-3 font-bold">{formatCurrency(r.due)}</td>
-                        <td className="py-2 px-3">
-                          {r.isCompany ? (
-                            <span className="px-2 py-0.5 bg-amber-200 text-amber-900 rounded font-black text-[11px]">
-                              COMPANY
-                            </span>
-                          ) : (
-                            <span className="font-black text-amber-950">{formatCurrency(r.payment)}</span>
-                          )}
-                        </td>
-                        <td className="py-2 px-3 text-emerald-800 font-bold">
-                          {r.dividend > 0 ? `+${formatCurrency(r.dividend)}` : '—'}
-                        </td>
-                        <td className="py-2 px-3 text-neutral-600">
-                          {r.isCompany ? 'Foreman' : `${r.bidDiscountPct}%`}
-                        </td>
+              <div className="p-4 overflow-y-auto max-h-[70vh]">
+                {activeTab === 'regular' ? (
+                  <table className="min-w-full divide-y divide-neutral-200 text-center text-xs">
+                    <thead className="bg-amber-100 font-bold text-amber-950 uppercase">
+                      <tr>
+                        <th className="py-2.5 px-3">Month</th>
+                        <th className="py-2.5 px-3">Monthly Due</th>
+                        <th className="py-2.5 px-3 text-amber-900">Payment / Payout</th>
+                        <th className="py-2.5 px-3 text-emerald-800">Dividend Savings</th>
+                        <th className="py-2.5 px-3">Bid Discount</th>
                       </tr>
-                    ))}
-                    {/* Modal Total Row */}
-                    <tr className="bg-amber-100 font-black text-amber-950 border-t-2 border-amber-300">
-                      <td className="py-2.5 px-3 uppercase">TOTAL</td>
-                      <td className="py-2.5 px-3">{formatCurrency(calculateRegularPlanSchedule(viewScheduleValue).totalDue)}</td>
-                      <td className="py-2.5 px-3">{formatCurrency(calculateRegularPlanSchedule(viewScheduleValue).maxPayout)}</td>
-                      <td className="py-2.5 px-3 text-emerald-800">+{formatCurrency(calculateRegularPlanSchedule(viewScheduleValue).totalDividends)}</td>
-                      <td className="py-2.5 px-3 text-xs">84.35% Due</td>
-                    </tr>
-                  </tbody>
-                </table>
-              ) : activeTab === 'fixed' ? (
-                <table className="min-w-full divide-y divide-neutral-200 text-center text-xs">
-                  <thead className="bg-neutral-100 font-bold text-neutral-700 uppercase">
-                    <tr>
-                      <th className="py-2.5 px-3">Month</th>
-                      <th className="py-2.5 px-3">Monthly Due</th>
-                      <th className="py-2.5 px-3 text-amber-800">Post-Draw Due (+1%)</th>
-                      <th className="py-2.5 px-3 text-emerald-800">Prize Payout</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-neutral-100 font-semibold">
-                    {(() => {
-                      const fCalc = calculateFixedPlanSchedule(viewScheduleValue);
-                      return (
-                        <>
-                          {fCalc.schedule.map(r => (
-                            <tr key={r.month} className="hover:bg-neutral-50">
-                              <td className="py-2 px-3 font-bold">Month {r.month}</td>
-                              <td className="py-2 px-3">{formatCurrency(r.due)}</td>
-                              <td className="py-2 px-3 text-amber-900 font-bold">{formatCurrency(r.due + Math.round(viewScheduleValue * 0.01))}</td>
-                              <td className="py-2 px-3 font-black">
-                                {r.isCompany ? (
-                                  <span className="inline-block px-2 py-0.5 rounded text-[10px] font-black bg-neutral-900 text-yellow-300">
-                                    COMPANY
-                                  </span>
-                                ) : (
-                                  <span className="text-emerald-900">{formatCurrency(r.payout)}</span>
-                                )}
-                              </td>
-                            </tr>
-                          ))}
-                          <tr className="bg-neutral-900 text-white font-black">
-                            <td className="py-2 px-3 text-yellow-300">TOTAL</td>
-                            <td className="py-2 px-3 text-white">{formatCurrency(fCalc.totalDue)}</td>
-                            <td className="py-2 px-3 text-amber-300">—</td>
-                            <td className="py-2 px-3 text-yellow-300">{formatCurrency(fCalc.maxPayout)}</td>
-                          </tr>
-                        </>
-                      );
-                    })()}
-                  </tbody>
-                </table>
-              ) : (
-                <table className="min-w-full divide-y divide-neutral-200 text-center text-xs">
-                  <thead className="bg-neutral-100 font-bold text-neutral-700 uppercase">
-                    <tr>
-                      <th className="py-2.5 px-3">Month</th>
-                      <th className="py-2.5 px-3">Bid %</th>
-                      <th className="py-2.5 px-3 text-emerald-800">Dividend</th>
-                      <th className="py-2.5 px-3 text-purple-900">Net Due</th>
-                      <th className="py-2.5 px-3 text-indigo-900">Prize Payout</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-neutral-100 font-semibold">
-                    {calculateAuctionPlanSchedule(viewScheduleValue).schedule.map(r => (
-                      <tr key={r.month} className="hover:bg-neutral-50">
-                        <td className="py-2 px-3 font-bold">Month {r.month}</td>
-                        <td className="py-2 px-3">{r.discountPct}%</td>
-                        <td className="py-2 px-3 text-emerald-800 font-bold">+{formatCurrency(r.dividend)}</td>
-                        <td className="py-2 px-3 text-purple-900 font-black">{formatCurrency(r.netDue)}</td>
-                        <td className="py-2 px-3 text-indigo-900 font-black">{formatCurrency(r.payout)}</td>
+                    </thead>
+                    <tbody className="divide-y divide-neutral-100 font-semibold">
+                      {regCalc.schedule.map(r => (
+                        <tr key={r.month} className="hover:bg-amber-50/40">
+                          <td className="py-2 px-3 font-bold">Month {r.month}</td>
+                          <td className="py-2 px-3 font-bold">{formatCurrency(r.due)}</td>
+                          <td className="py-2 px-3">
+                            {r.isCompany ? (
+                              <span className="px-2 py-0.5 bg-amber-200 text-amber-900 rounded font-black text-[11px]">
+                                COMPANY
+                              </span>
+                            ) : (
+                              <span className="font-black text-amber-950">{formatCurrency(r.payment)}</span>
+                            )}
+                          </td>
+                          <td className="py-2 px-3 text-emerald-800 font-bold">
+                            {r.dividend > 0 ? `+${formatCurrency(r.dividend)}` : '—'}
+                          </td>
+                          <td className="py-2 px-3 text-neutral-600">
+                            {r.isCompany ? 'Foreman' : `${r.bidDiscountPct}%`}
+                          </td>
+                        </tr>
+                      ))}
+                      {/* Modal Total Row */}
+                      <tr className="bg-amber-100 font-black text-amber-950 border-t-2 border-amber-300">
+                        <td className="py-2.5 px-3 uppercase">TOTAL</td>
+                        <td className="py-2.5 px-3">{formatCurrency(regCalc.totalDue)}</td>
+                        <td className="py-2.5 px-3">{formatCurrency(regCalc.maxPayout)}</td>
+                        <td className="py-2.5 px-3 text-emerald-800">+{formatCurrency(regCalc.totalDividends)}</td>
+                        <td className="py-2.5 px-3 text-xs">{((regCalc.totalDue / targetVal) * 100).toFixed(2)}% Due</td>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              )}
-            </div>
+                    </tbody>
+                  </table>
+                ) : activeTab === 'fixed' ? (
+                  <table className="min-w-full divide-y divide-neutral-200 text-center text-xs">
+                    <thead className="bg-neutral-100 font-bold text-neutral-700 uppercase">
+                      <tr>
+                        <th className="py-2.5 px-3">Month</th>
+                        <th className="py-2.5 px-3">Monthly Due</th>
+                        <th className="py-2.5 px-3 text-amber-800">Post-Draw Due (+1%)</th>
+                        <th className="py-2.5 px-3 text-emerald-800">Prize Payout</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-neutral-100 font-semibold">
+                      {fixCalc.schedule.map(r => (
+                        <tr key={r.month} className="hover:bg-neutral-50">
+                          <td className="py-2 px-3 font-bold">Month {r.month}</td>
+                          <td className="py-2 px-3">{formatCurrency(r.due)}</td>
+                          <td className="py-2 px-3 text-amber-900 font-bold">{formatCurrency(r.due + fixCalc.postDrawFee)}</td>
+                          <td className="py-2 px-3 font-black">
+                            {r.isCompany ? (
+                              <span className="inline-block px-2 py-0.5 rounded text-[10px] font-black bg-neutral-900 text-yellow-300">
+                                COMPANY
+                              </span>
+                            ) : (
+                              <span className="text-emerald-900">{formatCurrency(r.payout)}</span>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                      <tr className="bg-neutral-900 text-white font-black">
+                        <td className="py-2 px-3 text-yellow-300">TOTAL</td>
+                        <td className="py-2 px-3 text-white">{formatCurrency(fixCalc.totalDue)}</td>
+                        <td className="py-2 px-3 text-amber-300">—</td>
+                        <td className="py-2 px-3 text-yellow-300">{formatCurrency(fixCalc.maxPayout)}</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                ) : (
+                  <table className="min-w-full divide-y divide-neutral-200 text-center text-xs">
+                    <thead className="bg-neutral-100 font-bold text-neutral-700 uppercase">
+                      <tr>
+                        <th className="py-2.5 px-3">Month</th>
+                        <th className="py-2.5 px-3">Bid %</th>
+                        <th className="py-2.5 px-3 text-emerald-800">Dividend</th>
+                        <th className="py-2.5 px-3 text-purple-900">Net Due</th>
+                        <th className="py-2.5 px-3 text-indigo-900">Prize Payout</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-neutral-100 font-semibold">
+                      {aucCalc.schedule.map(r => (
+                        <tr key={r.month} className="hover:bg-neutral-50">
+                          <td className="py-2 px-3 font-bold">Month {r.month}</td>
+                          <td className="py-2 px-3">{r.discountPct}%</td>
+                          <td className="py-2 px-3 text-emerald-800 font-bold">+{formatCurrency(r.dividend)}</td>
+                          <td className="py-2 px-3 text-purple-900 font-black">{formatCurrency(r.netDue)}</td>
+                          <td className="py-2 px-3 text-indigo-900 font-black">{formatCurrency(r.payout)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
+              </div>
 
-            <div className="p-3 bg-neutral-50 border-t border-neutral-200 flex justify-end">
-              <button
-                onClick={() => setViewScheduleValue(null)}
-                className="px-4 py-2 bg-neutral-200 hover:bg-neutral-300 text-neutral-800 text-xs font-bold rounded-lg transition-colors"
-              >
-                Close
-              </button>
+              <div className="p-3 bg-neutral-50 border-t border-neutral-200 flex justify-end">
+                <button
+                  onClick={() => setViewScheduleTarget(null)}
+                  className="px-4 py-2 bg-neutral-200 hover:bg-neutral-300 text-neutral-800 text-xs font-bold rounded-lg transition-colors"
+                >
+                  Close
+                </button>
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
     </div>
   );

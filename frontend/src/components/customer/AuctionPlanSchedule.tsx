@@ -81,7 +81,7 @@ export const AuctionPlanSchedule = () => {
   }, []);
 
   const planDetails = categories.map((cat, idx) => {
-    const calc = calculateAuctionPlanSchedule(cat.value);
+    const calc = calculateAuctionPlanSchedule(cat.value, (cat as any).duration || 20);
     const styling = colorSchemes[idx % colorSchemes.length];
     return {
       id: cat.value.toString(),

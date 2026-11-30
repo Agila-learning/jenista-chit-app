@@ -104,26 +104,23 @@ export const fixedScheduleRatioMatrix: { month: number; duePct: number; paymentP
 ];
 
 /**
- * Auto-calculates the complete 20-month schedule for a Fixed Chit Plan (Poster 1).
+ * Auto-calculates the complete schedule for a Fixed Chit Plan (20, 25, or custom months).
  */
 export const calculateFixedPlanSchedule = (chitValue: number, months: number = 20): FixedPlanDetails => {
   const members = months;
   const postDrawFee = Math.round(chitValue * 0.01);
+  const monthlyDue = Math.round(chitValue / months);
   let totalDue = 0;
 
   const schedule: FixedMonthRow[] = [];
 
   for (let m = 1; m <= months; m++) {
-    const config = fixedScheduleRatioMatrix[m - 1] || {
-      month: m,
-      duePct: 1 / months,
-      paymentPct: 0.95 + ((m - 2) * 0.01),
-      isCompany: m === 1,
-    };
-
-    const due = Math.round(chitValue * config.duePct);
-    const isCompany = !!config.isCompany;
-    const payout = isCompany ? 0 : Math.round(chitValue * config.paymentPct);
+    const isCompany = m === 1;
+    // Payout starts at 95% at Month 2, incrementing by 1% each month up to month N
+    const payoutPct = isCompany ? 0 : 0.95 + ((m - 2) * 0.01);
+    const duePct = 1 / months;
+    const due = monthlyDue;
+    const payout = isCompany ? 0 : Math.round(chitValue * payoutPct);
     const payoutDisplay = isCompany ? 'Company' : payout.toLocaleString('en-IN');
 
     totalDue += due;
@@ -131,16 +128,15 @@ export const calculateFixedPlanSchedule = (chitValue: number, months: number = 2
     schedule.push({
       month: m,
       due,
-      duePct: config.duePct,
+      duePct,
       payout,
-      payoutPct: config.paymentPct,
+      payoutPct,
       isCompany,
       payoutDisplay,
     });
   }
 
   const eligiblePayouts = schedule.filter(r => !r.isCompany).map(r => r.payout);
-  const monthlyDue = Math.round(chitValue / months);
 
   return {
     chitValue,
@@ -152,7 +148,7 @@ export const calculateFixedPlanSchedule = (chitValue: number, months: number = 2
     postDrawFee,
     postDrawTotalDue: monthlyDue + postDrawFee,
     minPayout: eligiblePayouts.length > 0 ? Math.min(...eligiblePayouts) : Math.round(chitValue * 0.95),
-    maxPayout: eligiblePayouts.length > 0 ? Math.max(...eligiblePayouts) : Math.round(chitValue * 1.13),
+    maxPayout: eligiblePayouts.length > 0 ? Math.max(...eligiblePayouts) : Math.round(chitValue * (0.95 + ((months - 2) * 0.01))),
     totalDue,
     schedule,
   };
@@ -183,13 +179,12 @@ const defaultDiscountSchedule = [
 ];
 
 /**
- * Auto-calculates the complete 20-month schedule for an Auction Chit Plan.
+ * Auto-calculates the complete schedule for an Auction Chit Plan (20, 25, or custom months).
  * Rule:
- * - 20 months, 20 members
- * - Gross Due = Chit Value / 20
+ * - Gross Due = Chit Value / months
  * - Foreman Commission = 5% of Chit Value
  * - Divisible discount = Total Bid Discount - Foreman Commission
- * - Dividend per member = Divisible discount / 20
+ * - Dividend per member = Divisible discount / members
  * - Net Due = Gross Due - Dividend per member
  * - Payout = Chit Value - Total Bid Discount
  */
@@ -202,8 +197,25 @@ export const calculateAuctionPlanSchedule = (chitValue: number, months: number =
   let totalInvested = 0;
   let totalDividends = 0;
 
+  const maxCapEnd = Math.round(months * 0.4);
+
   for (let m = 1; m <= months; m++) {
-    const discountPct = defaultDiscountSchedule[m - 1] ?? 5;
+    let discountPct = 5;
+    if (months === 20 && defaultDiscountSchedule[m - 1] !== undefined) {
+      discountPct = defaultDiscountSchedule[m - 1];
+    } else {
+      if (m === 1) {
+        discountPct = 5;
+      } else if (m <= maxCapEnd) {
+        discountPct = 30;
+      } else if (m === months) {
+        discountPct = 5;
+      } else {
+        const t = (m - (maxCapEnd + 1)) / Math.max(1, (months - (maxCapEnd + 1)));
+        discountPct = Math.round(28 - t * 23);
+      }
+    }
+
     const totalDiscount = Math.round(chitValue * (discountPct / 100));
     const payout = chitValue - totalDiscount;
 
@@ -398,7 +410,10 @@ export const regularScheduleRatioMatrix: { month: number; duePct: number; paymen
 ];
 
 /**
- * Auto-calculates the complete 20-month schedule for a Regular Chit Plan (Jenista Chits Standard Brochure).
+ * Auto-calculates the complete schedule for a Regular Chit Plan (20, 25, or custom months).
+ * - For 20 Months: uses the official Jenista Chits Standard Brochure poster ratio matrix.
+ * - For 25 Months / custom: dynamically generates exact installments, dividends, and payouts
+ *   with max 30% bid discount cap tapering to 5% foreman commission at the final month.
  */
 export const calculateRegularPlanSchedule = (chitValue: number, months: number = 20): RegularPlanDetails => {
   const members = months;
@@ -408,34 +423,99 @@ export const calculateRegularPlanSchedule = (chitValue: number, months: number =
   let totalDue = 0;
   let totalDividends = 0;
 
-  const schedule: RegularMonthRow[] = regularScheduleRatioMatrix.map((item) => {
-    const due = Math.round(chitValue * item.duePct);
-    const payment = Math.round(chitValue * item.paymentPct);
-    const isCompany = !!item.isCompany;
-    const paymentDisplay = isCompany ? 'COMPANY' : payment.toLocaleString('en-IN');
-    
-    // Total discount = Chit Value - Payment
-    const totalDiscount = isCompany ? foremanCommission : chitValue - payment;
-    const bidDiscountPct = isCompany ? 0 : Math.round((totalDiscount / chitValue) * 100);
-    
-    // Divisible dividend = Gross Due - Net Due
-    const dividend = isCompany ? 0 : Math.max(0, grossDue - due);
+  let schedule: RegularMonthRow[] = [];
 
-    totalDue += due;
-    totalDividends += dividend;
+  if (months === 20) {
+    schedule = regularScheduleRatioMatrix.map((item) => {
+      const due = Math.round(chitValue * item.duePct);
+      const payment = Math.round(chitValue * item.paymentPct);
+      const isCompany = !!item.isCompany;
+      const paymentDisplay = isCompany ? 'COMPANY' : payment.toLocaleString('en-IN');
+      
+      const totalDiscount = isCompany ? foremanCommission : chitValue - payment;
+      const bidDiscountPct = isCompany ? 0 : Math.round((totalDiscount / chitValue) * 100);
+      const dividend = isCompany ? 0 : Math.max(0, grossDue - due);
 
-    return {
-      month: item.month,
-      duePct: item.duePct,
-      due,
-      paymentPct: item.paymentPct,
-      payment,
-      isCompany,
-      paymentDisplay,
-      dividend,
-      bidDiscountPct,
-    };
-  });
+      totalDue += due;
+      totalDividends += dividend;
+
+      return {
+        month: item.month,
+        duePct: item.duePct,
+        due,
+        paymentPct: item.paymentPct,
+        payment,
+        isCompany,
+        paymentDisplay,
+        dividend,
+        bidDiscountPct,
+      };
+    });
+  } else {
+    // Dynamic calculation for 25 months or custom duration
+    const maxCapEnd = Math.round(months * 0.4); // Months 2-10 for 25M
+    for (let m = 1; m <= months; m++) {
+      const isCompany = m === 1;
+
+      let bidDiscountPct = 0;
+      let totalDiscount = 0;
+      let payment = 0;
+      let paymentPct = 0;
+      let dividend = 0;
+      let due = grossDue;
+
+      if (isCompany) {
+        bidDiscountPct = 0;
+        totalDiscount = foremanCommission;
+        payment = 0;
+        paymentPct = 0;
+        dividend = 0;
+        due = grossDue;
+      } else if (m <= maxCapEnd) {
+        bidDiscountPct = 30;
+        totalDiscount = Math.round(chitValue * 0.30);
+        payment = chitValue - totalDiscount;
+        paymentPct = 0.70;
+        const divisibleDiscount = Math.max(0, totalDiscount - foremanCommission);
+        dividend = Math.round(divisibleDiscount / members);
+        due = grossDue - dividend;
+      } else if (m === months) {
+        bidDiscountPct = 5;
+        totalDiscount = foremanCommission;
+        payment = chitValue - totalDiscount;
+        paymentPct = 0.95;
+        dividend = 0;
+        due = grossDue;
+      } else {
+        const t = (m - (maxCapEnd + 1)) / Math.max(1, (months - (maxCapEnd + 1)));
+        bidDiscountPct = Math.round(28 - t * 23);
+        totalDiscount = Math.round(chitValue * (bidDiscountPct / 100));
+        payment = chitValue - totalDiscount;
+        paymentPct = Number((payment / chitValue).toFixed(4));
+        const divisibleDiscount = Math.max(0, totalDiscount - foremanCommission);
+        dividend = Math.round(divisibleDiscount / members);
+        due = grossDue - dividend;
+      }
+
+      const duePct = Number((due / chitValue).toFixed(4));
+      const paymentDisplay = isCompany ? 'COMPANY' : payment.toLocaleString('en-IN');
+
+      totalDue += due;
+      totalDividends += dividend;
+
+      schedule.push({
+        month: m,
+        duePct,
+        due,
+        paymentPct,
+        payment,
+        isCompany,
+        paymentDisplay,
+        dividend,
+        bidDiscountPct,
+      });
+    }
+  }
 
   const dues = schedule.map(r => r.due);
   const eligiblePayouts = schedule.filter(r => !r.isCompany).map(r => r.payment);

@@ -53,7 +53,7 @@ export const FixedPlanSchedule = () => {
 
   // Compute auto-calculated plan details for each category
   const planDetails = categories.map((cat, idx) => {
-    const calc = calculateFixedPlanSchedule(cat.value);
+    const calc = calculateFixedPlanSchedule(cat.value, (cat as any).duration || 20);
     const styling = colorSchemes[idx % colorSchemes.length];
     return {
       id: cat.value.toString(),

@@ -2546,12 +2546,12 @@ export const CustomerProfile = () => {
               </button>
             </div>
 
-            <form 
-              onSubmit={(e) => { 
-                e.preventDefault(); 
-                handleReceivePayment(); 
-              }} 
-              data-smart-enter="true" 
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                handleReceivePayment();
+              }}
+              data-smart-enter="true"
               className="p-6 space-y-4 max-h-[80vh] overflow-y-auto"
             >
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">

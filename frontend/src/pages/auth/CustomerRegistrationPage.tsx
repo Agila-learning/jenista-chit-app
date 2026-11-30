@@ -33,7 +33,7 @@ export const CustomerRegistrationPage = () => {
       const saved = JSON.parse(localStorage.getItem('mockCustomers') || '[]');
       const cleanRef = referralCode.trim().toLowerCase();
       const cleanPhone = referralCode.replace(/\D/g, '');
-      const found = saved.find((c: any) => 
+      const found = saved.find((c: any) =>
         (c.id && c.id.toLowerCase() === cleanRef) ||
         (c.customerCode && c.customerCode.toLowerCase() === cleanRef) ||
         (c.mongoId && c.mongoId.toLowerCase() === cleanRef) ||
@@ -143,7 +143,7 @@ export const CustomerRegistrationPage = () => {
           if (!isNaN(p.getTime())) {
             paymentStartsMonthName = p.toLocaleDateString('en-IN', { month: 'short', year: 'numeric' });
           }
-        } catch {}
+        } catch { }
       }
       if (!paymentStartsMonthName) {
         paymentStartsMonthName = now.toLocaleDateString('en-IN', { month: 'short', year: 'numeric' });
@@ -235,10 +235,10 @@ export const CustomerRegistrationPage = () => {
         }
       });
 
-      navigate('/customer-login', { 
-        state: { 
-          message: 'Registration submitted! Your account is pending admin approval. Credentials will be active once approved by administrator.' 
-        } 
+      navigate('/customer-login', {
+        state: {
+          message: 'Registration submitted! Your account is pending admin approval. Credentials will be active once approved by administrator.'
+        }
       });
     } catch (err: any) {
       const msg = err.message || '';
@@ -273,20 +273,20 @@ export const CustomerRegistrationPage = () => {
       <div className="mt-8 sm:mx-auto sm:w-full sm:max-w-md">
         <div className="bg-white py-8 px-4 shadow sm:rounded-lg sm:px-10 border border-neutral-200">
           <form className="space-y-6" onSubmit={handleRegister}>
-            <Input 
-              label="Full Name" 
-              type="text" 
-              required 
+            <Input
+              label="Full Name"
+              type="text"
+              required
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder="John Doe"
             />
-            
+
             <div>
-              <Input 
-                label="Mobile Number" 
-                type="tel" 
-                required 
+              <Input
+                label="Mobile Number"
+                type="tel"
+                required
                 value={mobile}
                 onChange={handleMobileChange}
                 placeholder="10-digit number (starts with 6, 7, 8, 9)"
@@ -296,7 +296,7 @@ export const CustomerRegistrationPage = () => {
                 Must start with 6, 7, 8, or 9 (exactly 10 digits)
               </span>
             </div>
-            
+
             {availableGroups.length > 0 && (
               <div className="space-y-1.5">
                 <label className="block text-sm font-medium text-neutral-700">
@@ -320,10 +320,10 @@ export const CustomerRegistrationPage = () => {
               </div>
             )}
 
-            <Input 
-              label="Address" 
-              type="text" 
-              required 
+            <Input
+              label="Address"
+              type="text"
+              required
               value={address}
               onChange={(e) => setAddress(e.target.value)}
               placeholder="Your full address"
@@ -342,8 +342,8 @@ export const CustomerRegistrationPage = () => {
                   </span>
                 )}
               </label>
-              <Input 
-                type="text" 
+              <Input
+                type="text"
                 value={referralCode}
                 onChange={(e) => setReferralCode(e.target.value)}
                 placeholder="e.g. TC-11075 or referrer's mobile number"
@@ -366,10 +366,10 @@ export const CustomerRegistrationPage = () => {
               )}
             </div>
 
-            <Input 
-              label="Password" 
-              type="password" 
-              required 
+            <Input
+              label="Password"
+              type="password"
+              required
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               placeholder="Create a strong password"

@@ -209,11 +209,11 @@ export const ChitGroupList = () => {
   const handleEditOpen = (g: ChitGroup) => {
     setEditingGroup(g);
     const gStartMonth = g.startMonth || (g.startDate ? g.startDate.slice(0, 7) : new Date().toISOString().slice(0, 7));
-    setEditFormData({ 
-      name: g.name, 
-      type: g.type, 
-      value: String(g.value), 
-      duration: String(g.duration), 
+    setEditFormData({
+      name: g.name,
+      type: g.type,
+      value: String(g.value),
+      duration: String(g.duration),
       members: String(g.members),
       startMonth: gStartMonth
     });
@@ -227,17 +227,17 @@ export const ChitGroupList = () => {
     const chosenStartMonth = editFormData.startMonth || new Date().toISOString().slice(0, 7);
     const updated = groups.map(g =>
       g.id === editingGroup.id
-        ? { 
-            ...g, 
-            name: editFormData.name, 
-            type: editFormData.type, 
-            value: parseInt(String(editFormData.value).replace(/\D/g, '')) || 0, 
-            duration: parseInt(editFormData.duration) || 0, 
-            members: parseInt(editFormData.members) || 0,
-            startMonth: chosenStartMonth,
-            startDate: `${chosenStartMonth}-15`,
-            firstDueDate: `${chosenStartMonth}-15`
-          }
+        ? {
+          ...g,
+          name: editFormData.name,
+          type: editFormData.type,
+          value: parseInt(String(editFormData.value).replace(/\D/g, '')) || 0,
+          duration: parseInt(editFormData.duration) || 0,
+          members: parseInt(editFormData.members) || 0,
+          startMonth: chosenStartMonth,
+          startDate: `${chosenStartMonth}-15`,
+          firstDueDate: `${chosenStartMonth}-15`
+        }
         : g
     );
     setGroups(updated);
@@ -447,12 +447,12 @@ export const ChitGroupList = () => {
               </div>
               <div>
                 <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-2">Starting Month (Month 1 Due Month) *</label>
-                <input 
-                  type="month" 
-                  className="w-full border border-slate-200 rounded-xl px-4 py-2.5 text-sm focus:ring-2 focus:ring-primary-500/20 focus:border-primary-500 outline-none bg-white font-semibold text-slate-800 font-mono" 
-                  value={editFormData.startMonth} 
-                  onChange={e => setEditFormData({...editFormData, startMonth: e.target.value})} 
-                  required 
+                <input
+                  type="month"
+                  className="w-full border border-slate-200 rounded-xl px-4 py-2.5 text-sm focus:ring-2 focus:ring-primary-500/20 focus:border-primary-500 outline-none bg-white font-semibold text-slate-800 font-mono"
+                  value={editFormData.startMonth}
+                  onChange={e => setEditFormData({ ...editFormData, startMonth: e.target.value })}
+                  required
                 />
                 <p className="text-[11px] text-slate-400 mt-1">Due cycle and Month 1 installments will begin on this month.</p>
               </div>
@@ -522,12 +522,12 @@ export const ChitGroupList = () => {
 
               <div>
                 <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-2">Starting Month (Month 1 Due Month) *</label>
-                <input 
-                  type="month" 
-                  className="w-full border border-slate-200 rounded-xl px-4 py-2.5 text-sm focus:ring-2 focus:ring-primary-500/20 focus:border-primary-500 outline-none bg-white font-semibold text-slate-800 font-mono" 
-                  value={formData.startMonth} 
-                  onChange={e => setFormData({...formData, startMonth: e.target.value})} 
-                  required 
+                <input
+                  type="month"
+                  className="w-full border border-slate-200 rounded-xl px-4 py-2.5 text-sm focus:ring-2 focus:ring-primary-500/20 focus:border-primary-500 outline-none bg-white font-semibold text-slate-800 font-mono"
+                  value={formData.startMonth}
+                  onChange={e => setFormData({ ...formData, startMonth: e.target.value })}
+                  required
                 />
                 <p className="text-[11px] text-slate-400 mt-1">Due cycle and Month 1 installments will begin on this month (no longer defaults to Dec).</p>
               </div>
