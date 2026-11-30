@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
-import { useParams, Link, useSearchParams } from 'react-router-dom';
+import { useParams, Link, useSearchParams, useNavigate } from 'react-router-dom';
 import { Button } from '../../../components/common/Button';
 import { formatCurrency, formatDate } from '../../../utils/format';
 import {
@@ -21,9 +21,11 @@ import {
 } from '../../../utils/bankAccountsData';
 import { isMockGroup } from '../../../utils/cleanMockData';
 import { addSystemNotification } from '../../../utils/notificationsData';
+import { isSameTicket, cleanDigits, cascadeDeleteCustomer } from '../../../utils/cascadeDelete';
 
 export const CustomerProfile = () => {
   const { id } = useParams();
+  const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const [activeTab, setActiveTab] = useState('overview');
   const [customer, setCustomer] = useState<any>(null);
@@ -982,12 +984,13 @@ export const CustomerProfile = () => {
       // Resolve the exact target chit
       const targetChit = (customer.chits || []).find((c: any, idx: number) => {
         const chitKey = c.id || `${c.groupId}_${c.ticketNumber || idx}`;
-        return chitKey === selectedChitForPayment || c.groupId === selectedChitForPayment || c.groupName === selectedChitForPayment;
-      }) || (customer.chits && customer.chits.length > 0 ? customer.chits[0] : null);
+        return chitKey === selectedChitForPayment;
+      }) || (customer.chits || []).find((c: any) => c.groupId === selectedChitForPayment || c.groupName === selectedChitForPayment) || (customer.chits && customer.chits.length > 0 ? customer.chits[0] : null);
 
-      const targetGroupId = targetChit?.groupId || targetChit?.groupName || selectedChitForPayment || selectedGroupScope;
+      const targetGroupId = targetChit?.groupId || targetChit?.groupName || selectedGroupScope;
       const targetGroupName = targetChit?.groupName || targetGroupId;
       const targetTicket = targetChit?.ticketNumber || '';
+      const targetScheme = targetChit?.scheme ? String(targetChit.scheme).toLowerCase().trim() : '';
       const targetMonthStr = paymentMonth && paymentMonth !== 'GENERAL' ? `Month ${paymentMonth}` : 'General Installment';
       const groupRef = targetChit 
         ? `${targetGroupName} (Ticket #${targetTicket || '1'} · ${targetMonthStr})`
@@ -1026,11 +1029,12 @@ export const CustomerProfile = () => {
       const updatedChits = (customer.chits || []).map((ch: any, idx: number) => {
         const chitKey = ch.id || `${ch.groupId}_${ch.ticketNumber || idx}`;
         const isThisChit = targetChit
-          ? (ch === targetChit || 
-             (targetChit.id && ch.id === targetChit.id) || 
-             chitKey === (targetChit.id || `${targetChit.groupId}_${targetChit.ticketNumber}`) ||
-             ((ch.groupId === targetChit.groupId || ch.groupName === targetChit.groupName) && 
-              (!targetTicket || String(ch.ticketNumber) === String(targetTicket))))
+          ? (targetChit.id && ch.id
+              ? ch.id === targetChit.id
+              : (chitKey === (targetChit.id || `${targetChit.groupId}_${targetChit.ticketNumber}`) ||
+                 ((ch.groupId === targetChit.groupId || ch.groupName === targetChit.groupName) &&
+                  isSameTicket(ch.ticketNumber, targetTicket) &&
+                  (!targetScheme || !ch.scheme || String(ch.scheme).toLowerCase().trim() === targetScheme))))
           : false;
 
         if (isThisChit) {
@@ -1068,10 +1072,13 @@ export const CustomerProfile = () => {
       if (targetGroupId && targetGroupId !== 'ALL') {
         const memberships = JSON.parse(localStorage.getItem('chitGroupMemberships') || '[]');
         const updatedMemberships = memberships.map((m: any) => {
-          const isCust = (m.customerId === displayId || m.customerId === customer?.customerCode || m.customerId === customer?.id);
+          const mPhone = cleanDigits(m.mobile || m.phone);
+          const cPhone = cleanDigits(customer?.mobile || customer?.phone);
+          const isCust = (m.customerId === displayId || m.customerId === customer?.customerCode || m.customerId === customer?.id || (cPhone && mPhone === cPhone));
           const isGroup = (m.groupId === targetGroupId || m.groupName === targetGroupId || (targetGroupName && m.groupName === targetGroupName));
-          const isTicket = !targetTicket || String(m.ticketNumber) === String(targetTicket);
-          if (isCust && isGroup && isTicket) {
+          const isTicket = isSameTicket(m.ticketNumber, targetTicket);
+          const isScheme = !targetScheme || !m.scheme || String(m.scheme).toLowerCase().trim() === targetScheme;
+          if (isCust && isGroup && isTicket && isScheme) {
             return { ...m, paymentStatus: 'PAID' };
           }
           return m;
@@ -1084,9 +1091,12 @@ export const CustomerProfile = () => {
           if (g.code === targetGroupId || g.id === targetGroupId || g.name === targetGroupId || (targetGroupName && g.name === targetGroupName)) {
             if (Array.isArray(g.enrolledMembers)) {
               const updatedEnrolled = g.enrolledMembers.map((em: any) => {
-                const isCust = (em.customerId === displayId || em.customerId === customer?.customerCode || em.customerId === customer?.id);
-                const isTicket = !targetTicket || String(em.ticketNumber) === String(targetTicket);
-                if (isCust && isTicket) {
+                const emPhone = cleanDigits(em.mobile || em.phone);
+                const cPhone = cleanDigits(customer?.mobile || customer?.phone);
+                const isCust = (em.customerId === displayId || em.customerId === customer?.customerCode || em.customerId === customer?.id || (cPhone && emPhone === cPhone));
+                const isTicket = isSameTicket(em.ticketNumber, targetTicket);
+                const isScheme = !targetScheme || !em.scheme || String(em.scheme).toLowerCase().trim() === targetScheme;
+                if (isCust && isTicket && isScheme) {
                   return { ...em, paymentStatus: 'PAID' };
                 }
                 return em;
@@ -1132,6 +1142,18 @@ export const CustomerProfile = () => {
   const displayId = customer?.id || customer?.customerCode || id || 'N/A';
   const displayPhone = customer?.mobile || customer?.phone || 'N/A';
   const displayEmail = customer?.email || 'N/A';
+
+  const handleDeleteCustomerProfile = async () => {
+    if (!customer) return;
+    if (!window.confirm(`Are you sure you want to permanently delete customer ${displayName}? This will remove all their records, chits, and enrollments.`)) return;
+    await cascadeDeleteCustomer({
+      customerId: customer.id || id,
+      mongoId: customer.mongoId,
+      phone: customer.phone || customer.mobile,
+      name: customer.fullName || customer.name
+    });
+    navigate('/admin/customers');
+  };
   const displayAddress = customer?.address || 'N/A';
   const displayAadhar = customer?.aadhar || '—';
   const displayPan = customer?.pan || '—';
@@ -1704,22 +1726,31 @@ export const CustomerProfile = () => {
               <span>Add Past / Existing Record</span>
             </button>
 
-            <button
-              className="bg-primary-600 text-white px-4 py-1.5 rounded-lg font-semibold hover:bg-primary-700 transition-colors text-xs sm:text-sm"
-              onClick={() => {
-                if (selectedGroupScope && selectedGroupScope !== 'ALL') {
-                  setSelectedChitForPayment(selectedGroupScope);
-                  const matchedChit = customer?.chits?.find((c: any) => c.groupId === selectedGroupScope || c.groupName === selectedGroupScope);
-                  if (matchedChit?.monthlyInstallment) {
-                    setPaymentAmount(String(matchedChit.monthlyInstallment));
+              <button
+                className="bg-primary-600 text-white px-4 py-1.5 rounded-lg font-semibold hover:bg-primary-700 transition-colors text-xs sm:text-sm cursor-pointer"
+                onClick={() => {
+                  if (selectedGroupScope && selectedGroupScope !== 'ALL') {
+                    setSelectedChitForPayment(selectedGroupScope);
+                    const matchedChit = customer?.chits?.find((c: any) => c.groupId === selectedGroupScope || c.groupName === selectedGroupScope);
+                    if (matchedChit?.monthlyInstallment) {
+                      setPaymentAmount(String(matchedChit.monthlyInstallment));
+                    }
                   }
-                }
-                setPaymentReceiptNo('REC-' + Math.floor(100000 + Math.random() * 900000));
-                setIsPaymentModalOpen(true);
-              }}
-            >
-              Receive Payment
-            </button>
+                  setPaymentReceiptNo('REC-' + Math.floor(100000 + Math.random() * 900000));
+                  setIsPaymentModalOpen(true);
+                }}
+              >
+                Receive Payment
+              </button>
+              <button
+                type="button"
+                onClick={handleDeleteCustomerProfile}
+                className="px-3 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-lg text-xs font-bold transition-colors flex items-center gap-1 cursor-pointer"
+                title="Permanently delete this customer"
+              >
+                <UserX className="w-3.5 h-3.5" />
+                <span>Delete</span>
+              </button>
           </div>
         </div>
 

@@ -13,7 +13,27 @@ export interface CascadeDeleteTarget {
 /**
  * Normalizes phone numbers to digits only for reliable matching
  */
-const cleanDigits = (p?: string): string => (p || '').replace(/\D/g, '');
+export const cleanDigits = (p?: string): string => (p || '').replace(/\D/g, '');
+
+/**
+ * Normalizes ticket numbers (e.g., '#01', '01', 'Ticket #1', '##03', '3' -> '1', '3')
+ */
+export const cleanTicket = (t: any): string => {
+  if (t === null || t === undefined) return '';
+  const str = String(t).trim();
+  const digits = str.replace(/[^0-9]/g, '').replace(/^0+/, '');
+  return digits || str.toLowerCase();
+};
+
+/**
+ * Compares two ticket numbers reliably regardless of leading zeros or '#' prefix
+ */
+export const isSameTicket = (t1: any, t2: any): boolean => {
+  const c1 = cleanTicket(t1);
+  const c2 = cleanTicket(t2);
+  if (!c1 || !c2) return false;
+  return c1 === c2;
+};
 
 /**
  * Permanently deletes a customer and ALL of their associated records everywhere:

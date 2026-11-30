@@ -53,7 +53,7 @@ import {
 import { purgeMockData, isMockGroup, isMockCustomer, isDeletedGroup } from '../../utils/cleanMockData';
 import { CurrencyInput } from '../../components/common/CurrencyInput';
 import { addSystemNotification } from '../../utils/notificationsData';
-import { cascadeDeleteGroup, isGroupDeleted, isCustomerOrLeadDeleted } from '../../utils/cascadeDelete';
+import { cascadeDeleteGroup, isGroupDeleted, isCustomerOrLeadDeleted, isSameTicket } from '../../utils/cascadeDelete';
 import {
   getStoredBankAccounts,
   resolveBankForPayment
@@ -3636,6 +3636,7 @@ export const AdminDashboard = () => {
     const targetGroupId = cust.groupId;
     const targetGroupName = cust.groupName;
     const targetTicketNo = cust.ticketNumber;
+    const targetScheme = cust.scheme ? String(cust.scheme).toLowerCase().trim() : '';
 
     // 1. Remove only this specific chit belonging to this scheme or group from mockCustomers
     const diskCusts = JSON.parse(localStorage.getItem('mockCustomers') || '[]');
@@ -3647,8 +3648,10 @@ export const AdminDashboard = () => {
         const remainingChits = Array.isArray(c.chits)
           ? c.chits.filter((ch: any) => {
             const matchesGrp = (targetGroupId && ch.groupId === targetGroupId) || (targetGroupName && (ch.groupName === targetGroupName || ch.groupId === targetGroupName));
-            const matchesTicket = targetTicketNo && ch.ticketNumber ? String(ch.ticketNumber) === String(targetTicketNo) : true;
-            if (matchesGrp && matchesTicket) return false;
+            const hasTicket = targetTicketNo && targetTicketNo !== '—' && ch.ticketNumber && ch.ticketNumber !== '—';
+            const matchesTicket = hasTicket ? isSameTicket(ch.ticketNumber, targetTicketNo) : true;
+            const matchesScheme = targetScheme && ch.scheme ? String(ch.scheme).toLowerCase().trim() === targetScheme : true;
+            if (matchesGrp && matchesTicket && matchesScheme) return false;
             return true;
           })
           : [];
@@ -3675,8 +3678,10 @@ export const AdminDashboard = () => {
           const mId = m.customerId || m.id;
           const mPhone = (m.mobile || m.phone || '').replace(/\D/g, '');
           const isSameCust = mId === targetId || (targetPhone && mPhone === targetPhone);
-          const isSameTicket = targetTicketNo && m.ticketNumber ? String(m.ticketNumber) === String(targetTicketNo) : true;
-          return !(isSameCust && isSameTicket);
+          const hasTicket = targetTicketNo && targetTicketNo !== '—' && m.ticketNumber && m.ticketNumber !== '—';
+          const isSameTick = hasTicket ? isSameTicket(m.ticketNumber, targetTicketNo) : true;
+          const isSameScheme = targetScheme && m.scheme ? String(m.scheme).toLowerCase().trim() === targetScheme : true;
+          return !(isSameCust && isSameTick && isSameScheme);
         });
         return {
           ...g,
@@ -3696,8 +3701,10 @@ export const AdminDashboard = () => {
         const mPhone = (m.mobile || m.phone || '').replace(/\D/g, '');
         const isSameCust = mId === targetId || (targetPhone && mPhone === targetPhone);
         const matchesGrp = (targetGroupId && m.groupId === targetGroupId) || (targetGroupName && m.groupName === targetGroupName);
-        const matchesTicket = targetTicketNo && m.ticketNumber ? String(m.ticketNumber) === String(targetTicketNo) : true;
-        return !(isSameCust && matchesGrp && matchesTicket);
+        const hasTicket = targetTicketNo && targetTicketNo !== '—' && m.ticketNumber && m.ticketNumber !== '—';
+        const isSameTick = hasTicket ? isSameTicket(m.ticketNumber, targetTicketNo) : true;
+        const isSameScheme = targetScheme && m.scheme ? String(m.scheme).toLowerCase().trim() === targetScheme : true;
+        return !(isSameCust && matchesGrp && isSameTick && isSameScheme);
       });
       localStorage.setItem('chitGroupMemberships', JSON.stringify(filteredMemberships));
     } catch {}

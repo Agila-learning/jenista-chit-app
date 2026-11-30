@@ -11,11 +11,13 @@ import {
   Printer, 
   ExternalLink,
   Receipt,
+  Trash2,
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { formatCurrency, formatDate } from '../../utils/format';
 import { fetchClient } from '../../api/client';
 import { isMockCustomer } from '../../utils/cleanMockData';
+import { cascadeDeleteCustomer } from '../../utils/cascadeDelete';
 
 interface Customer360ModalProps {
   isOpen: boolean;
@@ -549,6 +551,27 @@ export const Customer360Modal: React.FC<Customer360ModalProps> = ({
                   >
                     <Receipt className="w-3.5 h-3.5" />
                     <span>Record Payment</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const cName = customer360.customer.name || customer360.customer.fullName || 'this customer';
+                      if (!window.confirm(`Are you sure you want to permanently delete customer ${cName}? This will remove all their records, chits, and enrollments.`)) return;
+                      await cascadeDeleteCustomer({
+                        customerId: customer360.customer.id,
+                        mongoId: customer360.customer.mongoId,
+                        phone: customer360.customer.mobile || customer360.customer.phone,
+                        name: customer360.customer.name || customer360.customer.fullName
+                      });
+                      setCustomer(null);
+                      setMobileQuery('');
+                      onClose();
+                    }}
+                    className="px-3 py-2 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-bold text-xs rounded-xl transition shadow-2xs flex items-center gap-1.5 cursor-pointer"
+                    title="Permanently delete this customer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Delete</span>
                   </button>
                 </div>
               </div>

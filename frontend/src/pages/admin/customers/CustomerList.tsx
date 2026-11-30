@@ -17,7 +17,7 @@ import { Link } from 'react-router-dom';
 import { fetchClient } from '../../../api/client';
 import { isMockCustomer, isMockGroup, isDeletedGroup } from '../../../utils/cleanMockData';
 import { addSystemNotification } from '../../../utils/notificationsData';
-import { cascadeDeleteCustomer, isCustomerOrLeadDeleted } from '../../../utils/cascadeDelete';
+import { cascadeDeleteCustomer, isCustomerOrLeadDeleted, isSameTicket } from '../../../utils/cascadeDelete';
 
 export const CustomerList = () => {
   const [searchName, setSearchName] = useState('');
@@ -105,14 +105,29 @@ export const CustomerList = () => {
           };
         });
 
-        const deletedIds = new Set<string>(JSON.parse(localStorage.getItem('deletedCustomerIds') || '[]'));
+        const rawDeleted = JSON.parse(localStorage.getItem('deletedCustomerIds') || '[]');
+        const deletedIds = new Set<string>(rawDeleted);
+
+        // Self-heal: If an ID in deletedCustomerIds matches an active lead in websiteLeads (e.g. Agila G), un-blacklist it!
+        const activeLeads = storedLeads.filter((l: any) => l.status !== 'REJECTED');
+        let unblockedAny = false;
+        activeLeads.forEach((l: any) => {
+          const lPhone = (l.phone || '').replace(/\D/g, '');
+          if (l.id && deletedIds.has(l.id)) { deletedIds.delete(l.id); unblockedAny = true; }
+          if (l.convertedCustomerId && deletedIds.has(l.convertedCustomerId)) { deletedIds.delete(l.convertedCustomerId); unblockedAny = true; }
+          if (lPhone && deletedIds.has(lPhone)) { deletedIds.delete(lPhone); unblockedAny = true; }
+        });
+        if (unblockedAny) {
+          localStorage.setItem('deletedCustomerIds', JSON.stringify(Array.from(deletedIds)));
+        }
+
         const cleanMapped = mapped.filter((c: any) => !isMockCustomer(c) && !isCustomerOrLeadDeleted(c.id, c.mobile, c.name) && !deletedIds.has(c.id) && (!c.mongoId || !deletedIds.has(c.mongoId)));
 
         const localOnly = localSaved.filter((lc: any) => {
           if (isMockCustomer(lc) || isCustomerOrLeadDeleted(lc.id, lc.mobile, lc.name)) return false;
           if (deletedIds.has(lc.id) || (lc.mongoId && deletedIds.has(lc.mongoId))) return false;
-          // If customer has a mongoId but is missing from backend MongoDB list, it was deleted!
-          if (lc.mongoId && !mongoList.some((item: any) => item._id === lc.mongoId)) return false;
+          // Only check missing from MongoDB IF backend actually returned records (never delete local when backend is offline/empty)
+          if (mongoList.length > 0 && lc.mongoId && !mongoList.some((item: any) => item._id === lc.mongoId)) return false;
           return !mongoList.some((item: any) =>
             (item._id && lc.mongoId === item._id) ||
             (item.customerCode && lc.id === item.customerCode) ||
@@ -122,13 +137,8 @@ export const CustomerList = () => {
 
         const combined = [...cleanMapped, ...localOnly];
 
-        // Self-heal with websiteLeads (ensuring all leads including Agila G are discovered)
-        storedLeads.filter((l: any) =>
-          l.status !== 'REJECTED' &&
-          !deletedIds.has(l.id) &&
-          !deletedIds.has(l.convertedCustomerId) &&
-          !isCustomerOrLeadDeleted(l.id, l.phone, l.fullName)
-        ).forEach((lead: any) => {
+        // Self-heal with websiteLeads (ensuring all leads including Agila G are fully restored & visible)
+        activeLeads.forEach((lead: any) => {
           const leadPhone = (lead.phone || '').replace(/\D/g, '');
           const leadName = (lead.fullName || '').trim().toLowerCase();
 
@@ -429,14 +439,17 @@ export const CustomerList = () => {
 
     const targetGId = String(chitToRemove.groupId || '').trim().toLowerCase();
     const targetGName = String(chitToRemove.groupName || '').trim().toLowerCase();
+    const targetScheme = chitToRemove.scheme ? String(chitToRemove.scheme).trim().toLowerCase() : '';
 
     // 1. Filter out only this chit from customer's chits
     const remainingChits = (editingCustomer.chits || []).filter((ch: any) => {
+      if (chitToRemove.id && ch.id && ch.id === chitToRemove.id) return false;
       const cGId = String(ch.groupId || '').trim().toLowerCase();
       const cGName = String(ch.groupName || '').trim().toLowerCase();
       const isThisGrp = cGId === targetGId || cGName === targetGName;
-      const isThisTicket = String(ch.ticketNumber) === String(ticketNo);
-      return !(isThisGrp && isThisTicket);
+      const isThisTicket = isSameTicket(ch.ticketNumber, ticketNo);
+      const isThisScheme = !targetScheme || !ch.scheme || String(ch.scheme).trim().toLowerCase() === targetScheme;
+      return !(isThisGrp && isThisTicket && isThisScheme);
     });
 
     const updatedCusts = allCustomers.map((c: any) => {
@@ -463,11 +476,12 @@ export const CustomerList = () => {
       if (gId === targetGId || gNameStr === targetGName) {
         const enrolled = Array.isArray(g.enrolledMembers) ? g.enrolledMembers : [];
         const nextEnrolled = enrolled.filter((mem: any) => {
-          const isSameTicket = String(mem.ticketNumber) === String(ticketNo);
+          const isSameTick = isSameTicket(mem.ticketNumber, ticketNo);
           const mPhone = (mem.mobile || mem.phone || '').replace(/\D/g, '');
           const cPhone = (editingCustomer.phone || editingCustomer.mobile || '').replace(/\D/g, '');
           const isSameCust = mem.customerId === editingCustomer.id || (cPhone && mPhone === cPhone);
-          return !(isSameTicket && isSameCust);
+          const isSameSch = !targetScheme || !mem.scheme || String(mem.scheme).trim().toLowerCase() === targetScheme;
+          return !(isSameTick && isSameCust && isSameSch);
         });
         return {
           ...g,
@@ -486,11 +500,12 @@ export const CustomerList = () => {
         const mGId = String(m.groupId || '').trim().toLowerCase();
         const mGName = String(m.groupName || '').trim().toLowerCase();
         const isThisGrp = mGId === targetGId || mGName === targetGName;
-        const isThisTicket = String(m.ticketNumber) === String(ticketNo);
+        const isThisTicket = isSameTicket(m.ticketNumber, ticketNo);
         const mPhone = (m.phone || m.mobile || '').replace(/\D/g, '');
         const cPhone = (editingCustomer.phone || editingCustomer.mobile || '').replace(/\D/g, '');
         const isSameCust = m.customerId === editingCustomer.id || (cPhone && mPhone === cPhone);
-        return !(isThisGrp && isThisTicket && isSameCust);
+        const isSameSch = !targetScheme || !m.scheme || String(m.scheme).trim().toLowerCase() === targetScheme;
+        return !(isThisGrp && isThisTicket && isSameCust && isSameSch);
       });
       localStorage.setItem('chitGroupMemberships', JSON.stringify(filtered));
     } catch {}
