@@ -53,7 +53,7 @@ import {
 import { purgeMockData, isMockGroup, isMockCustomer, isDeletedGroup } from '../../utils/cleanMockData';
 import { CurrencyInput } from '../../components/common/CurrencyInput';
 import { addSystemNotification } from '../../utils/notificationsData';
-import { cascadeDeleteCustomer, cascadeDeleteGroup, isGroupDeleted, isCustomerOrLeadDeleted } from '../../utils/cascadeDelete';
+import { cascadeDeleteGroup, isGroupDeleted, isCustomerOrLeadDeleted } from '../../utils/cascadeDelete';
 import {
   getStoredBankAccounts,
   resolveBankForPayment
@@ -229,7 +229,7 @@ export const AdminDashboard = () => {
         if (!isNaN(p.getTime())) {
           paymentStartsMonth = p.toLocaleDateString('en-IN', { month: 'short', year: 'numeric' });
         }
-      } catch {}
+      } catch { }
     }
     if (!paymentStartsMonth) {
       paymentStartsMonth = now.toLocaleDateString('en-IN', { month: 'short', year: 'numeric' });
@@ -1442,7 +1442,7 @@ export const AdminDashboard = () => {
             if (!isNaN(p.getTime())) {
               paymentStartsFrom = `${p.toLocaleDateString('en-IN', { month: 'short', year: 'numeric' })} (Month 1)`;
             }
-          } catch {}
+          } catch { }
         }
         if (!paymentStartsFrom) {
           paymentStartsFrom = !isNaN(joinDateObj.getTime()) ? `${joinDateObj.toLocaleDateString('en-IN', { month: 'short', year: 'numeric' })} (Month 1)` : '—';
@@ -2115,7 +2115,7 @@ export const AdminDashboard = () => {
                             if (!isNaN(p.getTime())) {
                               paymentStartsFrom = p.toLocaleDateString('en-IN', { month: 'short', year: 'numeric' });
                             }
-                          } catch {}
+                          } catch { }
                         }
                         if (!paymentStartsFrom) {
                           paymentStartsFrom = !isNaN(joinDateObj.getTime()) ? joinDateObj.toLocaleDateString('en-IN', { month: 'short', year: 'numeric' }) : '—';
@@ -3627,64 +3627,82 @@ export const AdminDashboard = () => {
   const handleDeleteSchemeEnrollment = (cust: any) => {
     const custName = cust.name || 'this member';
     const schemeName = cust.scheme || selectedSchemeFilter || 'this scheme';
-    const confirmMsg = `Are you sure you want to remove ${custName} (${cust.id}) from ${schemeName} enrollments?\n\nThis will remove their enrollment, clean all group seat allocations, and update dashboard group counts immediately.`;
+    const targetTicket = cust.ticketNumber ? ` (Ticket #${cust.ticketNumber})` : '';
+    const confirmMsg = `Are you sure you want to remove ${custName}${targetTicket} from ${schemeName} enrollments?\n\nThis will only remove their seat in this specific group without affecting any of their other groups or account details.`;
     if (!window.confirm(confirmMsg)) return;
 
     const targetId = cust.id || cust.customerCode || cust.mongoId;
     const targetPhone = (cust.mobile || cust.phone || '').replace(/\D/g, '');
     const targetGroupId = cust.groupId;
     const targetGroupName = cust.groupName;
+    const targetTicketNo = cust.ticketNumber;
 
-    // 1. Record in deletedCustomerIds to prevent zombie resurrection
-    const deletedIds: string[] = JSON.parse(localStorage.getItem('deletedCustomerIds') || '[]');
-    if (targetId && !deletedIds.includes(targetId)) deletedIds.push(targetId);
-    if (cust.mongoId && !deletedIds.includes(cust.mongoId)) deletedIds.push(cust.mongoId);
-    if (targetPhone && !deletedIds.includes(targetPhone)) deletedIds.push(targetPhone);
-    if (cust.mobile && !deletedIds.includes(cust.mobile)) deletedIds.push(cust.mobile);
-    localStorage.setItem('deletedCustomerIds', JSON.stringify(deletedIds));
-
-    // 2. Remove or unenroll from mockCustomers
+    // 1. Remove only this specific chit belonging to this scheme or group from mockCustomers
     const diskCusts = JSON.parse(localStorage.getItem('mockCustomers') || '[]');
-    const updatedCusts = diskCusts
-      .map((c: any) => {
-        const cId = c.id || c.customerCode || c.mongoId;
-        const cPhone = (c.mobile || c.phone || '').replace(/\D/g, '');
-        const matches = cId === targetId || (cust.mongoId && c.mongoId === cust.mongoId) || (targetPhone && cPhone === targetPhone);
-        if (matches) {
-          // Filter out the chit belonging to this scheme or group
-          const schemePrefix = (cust.scheme || selectedSchemeFilter || '').toUpperCase().slice(0, 3);
-          const remainingChits = Array.isArray(c.chits)
-            ? c.chits.filter((ch: any) => {
-              const s = (ch.scheme || c.scheme || '').toUpperCase();
-              const matchesScheme = schemePrefix ? s.includes(schemePrefix) : false;
-              const matchesGrp = (targetGroupId && ch.groupId === targetGroupId) || (targetGroupName && (ch.groupName === targetGroupName || ch.groupId === targetGroupName));
-              return !(matchesScheme || matchesGrp);
-            })
-            : [];
+    const updatedCusts = diskCusts.map((c: any) => {
+      const cId = c.id || c.customerCode || c.mongoId;
+      const cPhone = (c.mobile || c.phone || '').replace(/\D/g, '');
+      const matches = cId === targetId || (cust.mongoId && c.mongoId === cust.mongoId) || (targetPhone && cPhone === targetPhone);
+      if (matches) {
+        const remainingChits = Array.isArray(c.chits)
+          ? c.chits.filter((ch: any) => {
+            const matchesGrp = (targetGroupId && ch.groupId === targetGroupId) || (targetGroupName && (ch.groupName === targetGroupName || ch.groupId === targetGroupName));
+            const matchesTicket = targetTicketNo && ch.ticketNumber ? String(ch.ticketNumber) === String(targetTicketNo) : true;
+            if (matchesGrp && matchesTicket) return false;
+            return true;
+          })
+          : [];
 
-          const removeCompletely = remainingChits.length === 0;
-          return {
-            ...c,
-            chits: remainingChits,
-            activeChits: remainingChits.length,
-            scheme: remainingChits[0]?.scheme || undefined,
-            _removeCompletely: removeCompletely
-          };
-        }
-        return c;
-      })
-      .filter((c: any) => !c._removeCompletely);
+        return {
+          ...c,
+          chits: remainingChits,
+          activeChits: remainingChits.length,
+          scheme: remainingChits[0]?.scheme || c.scheme
+        };
+      }
+      return c;
+    });
 
     localStorage.setItem('mockCustomers', JSON.stringify(updatedCusts));
     setCustomers(updatedCusts.filter((c: any) => !isMockCustomer(c)));
 
-    // 3. Cascade Delete all customer records everywhere (payments, receipts, claims, ledgers, memberships, backend)
-    cascadeDeleteCustomer({
-      customerId: targetId,
-      mongoId: cust.mongoId,
-      phone: cust.mobile || cust.phone,
-      name: cust.name || cust.fullName
+    // 2. Remove member from mockChitGroups for this group only
+    const diskGroups = JSON.parse(localStorage.getItem('mockChitGroups') || '[]');
+    const updatedGroups = diskGroups.map((g: any) => {
+      const matchesGrp = (targetGroupId && g.id === targetGroupId) || (targetGroupName && g.name === targetGroupName);
+      if (matchesGrp && Array.isArray(g.enrolledMembers)) {
+        const remainingMembers = g.enrolledMembers.filter((m: any) => {
+          const mId = m.customerId || m.id;
+          const mPhone = (m.mobile || m.phone || '').replace(/\D/g, '');
+          const isSameCust = mId === targetId || (targetPhone && mPhone === targetPhone);
+          const isSameTicket = targetTicketNo && m.ticketNumber ? String(m.ticketNumber) === String(targetTicketNo) : true;
+          return !(isSameCust && isSameTicket);
+        });
+        return {
+          ...g,
+          enrolledMembers: remainingMembers,
+          filled: remainingMembers.length
+        };
+      }
+      return g;
     });
+    localStorage.setItem('mockChitGroups', JSON.stringify(updatedGroups));
+
+    // 3. Remove only this specific membership from chitGroupMemberships
+    try {
+      const memberships = JSON.parse(localStorage.getItem('chitGroupMemberships') || '[]');
+      const filteredMemberships = memberships.filter((m: any) => {
+        const mId = m.customerId || m.id;
+        const mPhone = (m.mobile || m.phone || '').replace(/\D/g, '');
+        const isSameCust = mId === targetId || (targetPhone && mPhone === targetPhone);
+        const matchesGrp = (targetGroupId && m.groupId === targetGroupId) || (targetGroupName && m.groupName === targetGroupName);
+        const matchesTicket = targetTicketNo && m.ticketNumber ? String(m.ticketNumber) === String(targetTicketNo) : true;
+        return !(isSameCust && matchesGrp && matchesTicket);
+      });
+      localStorage.setItem('chitGroupMemberships', JSON.stringify(filteredMemberships));
+    } catch {}
+
+    window.dispatchEvent(new Event('storage'));
   };
 
   // ==========================================

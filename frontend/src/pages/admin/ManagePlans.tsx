@@ -16,10 +16,11 @@ interface CategoryItem {
 }
 
 const defaultFixedCategories: CategoryItem[] = [
-  { id: 1, value: 100000 },
-  { id: 2, value: 200000 },
-  { id: 3, value: 500000 },
-  { id: 4, value: 1000000 },
+  { id: 1, value: 100000, duration: 20 },
+  { id: 2, value: 200000, duration: 20 },
+  { id: 3, value: 500000, duration: 20 },
+  { id: 4, value: 1000000, duration: 20 },
+  { id: 5, value: 1500000, duration: 25 },
 ];
 
 const defaultAuctionCategories: CategoryItem[] = [
@@ -597,7 +598,7 @@ export const ManagePlans = () => {
                     {formatCurrency(activeFixedDetails.maxPayout)}
                   </td>
                   <td className="py-3 px-4 text-emerald-900 text-xs font-bold">
-                    15.65% Total Savings
+                    +{((activeFixedDetails.maxPayout / selectedCategoryValue - 1) * 100).toFixed(0)}% Return ({selectedCatDuration}M)
                   </td>
                 </tr>
               </tbody>

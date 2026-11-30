@@ -344,22 +344,20 @@ export const isGroupDeleted = (id?: string, name?: string): boolean => {
 /**
  * Checks whether a customer or lead has been deleted
  */
-export const isCustomerOrLeadDeleted = (id?: string, phone?: string, name?: string): boolean => {
-  if (!id && !phone && !name) return false;
+/**
+ * Checks whether a customer or lead has been deleted.
+ * Strictly matches unique IDs (customerId, mongoId, leadId).
+ * Does not match purely by name so active leads or newly registered customers are never blocked.
+ */
+export const isCustomerOrLeadDeleted = (id?: string, _phone?: string, _name?: string): boolean => {
+  if (!id) return false;
   try {
     const raw = localStorage.getItem('deletedCustomerIds');
     if (!raw) return false;
     const list: string[] = JSON.parse(raw);
     if (!Array.isArray(list) || list.length === 0) return false;
     const set = new Set(list.map(s => String(s).toLowerCase().trim()));
-    const pSet = new Set(list.map(s => cleanDigits(s)).filter(Boolean));
-
-    if (id && set.has(String(id).toLowerCase().trim())) return true;
-    if (phone) {
-      const p = cleanDigits(phone);
-      if (p && (pSet.has(p) || set.has(p))) return true;
-    }
-    if (name && set.has(String(name).toLowerCase().trim())) return true;
+    return set.has(String(id).toLowerCase().trim());
   } catch {}
   return false;
 };

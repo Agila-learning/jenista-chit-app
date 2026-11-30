@@ -719,13 +719,17 @@ export const ChitGroupDetail = () => {
 
     // 2. Remove only this specific chit/ticket from customer chits in mockCustomers
     const storedCusts = JSON.parse(localStorage.getItem('mockCustomers') || '[]');
+    const mPhone = (m.mobile || m.phone || '').replace(/\D/g, '');
     const updatedCusts = storedCusts.map((c: any) => {
-      if (c.id === m.customerId || c.customerCode === m.customerId || c.mongoId === m.customerId) {
+      const cId = c.id || c.customerCode || c.mongoId;
+      const cPhone = (c.mobile || c.phone || '').replace(/\D/g, '');
+      const isTargetCust = cId === m.customerId || c.customerCode === m.customerId || c.mongoId === m.customerId || (mPhone && cPhone === mPhone);
+      if (isTargetCust) {
         const oldChits = Array.isArray(c.chits) ? c.chits : [];
         const filteredChits = oldChits.filter((ch: any) => {
           const cGId = String(ch.groupId || '').trim().toLowerCase();
           const cGName = String(ch.groupName || '').trim().toLowerCase();
-          const isThisGroup = cGId === targetGId || cGName === targetGName;
+          const isThisGroup = cGId === targetGId || cGName === targetGName || (targetGId && cGId.includes(targetGId));
           const isThisTicket = String(ch.ticketNumber) === String(ticketNo);
           return !(isThisGroup && isThisTicket);
         });
@@ -739,12 +743,17 @@ export const ChitGroupDetail = () => {
     });
     localStorage.setItem('mockCustomers', JSON.stringify(updatedCusts));
 
-    // 3. Update mockChitGroups - isolate by ticketNumber
+    // 3. Update mockChitGroups - isolate by ticketNumber and customer
     const storedGroups = JSON.parse(localStorage.getItem('mockChitGroups') || '[]');
     const updatedGroups = storedGroups.map((g: any) => {
       if (g.id === group.id || g.name === group.name || g.code === group.id) {
         const enrolled = Array.isArray(g.enrolledMembers) ? g.enrolledMembers : [];
-        const nextEnrolled = enrolled.filter((mem: any) => String(mem.ticketNumber) !== String(ticketNo));
+        const nextEnrolled = enrolled.filter((mem: any) => {
+          const isSameTicket = String(mem.ticketNumber) === String(ticketNo);
+          const memPhone = (mem.mobile || mem.phone || '').replace(/\D/g, '');
+          const isSameCust = mem.customerId === m.customerId || (mPhone && memPhone === mPhone);
+          return !(isSameTicket && isSameCust);
+        });
         return {
           ...g,
           filled: nextEnrolled.length,

@@ -671,10 +671,16 @@ export const CustomerChitScheduleScreen = () => {
   const isCustomerView = !isOnAdminRoute && user?.role === 'CUSTOMER';
 
   const handleBackNavigation = () => {
-    if (window.history.length > 1) {
+    if (window.history.state && window.history.state.idx > 0) {
       navigate(-1);
+    } else if (window.history.length > 1) {
+      navigate(-1);
+    } else if (scheduleData?.customerId) {
+      navigate(`/admin/customers/${encodeURIComponent(scheduleData.customerId)}`);
+    } else if (scheduleData?.groupId && scheduleData.groupId !== 'PENDING') {
+      navigate(`/admin/chit-groups/${encodeURIComponent(scheduleData.groupId)}`);
     } else if (isAdminOrStaff || isOnAdminRoute) {
-      navigate('/admin/dashboard');
+      navigate('/admin/chit-groups');
     } else {
       navigate('/customer/dashboard');
     }
@@ -691,10 +697,10 @@ export const CustomerChitScheduleScreen = () => {
               <button
                 onClick={handleBackNavigation}
                 className="p-2 text-primary-900 hover:bg-neutral-100 rounded-xl transition-colors flex items-center gap-1.5 font-bold text-xs border border-neutral-200 shadow-2xs cursor-pointer"
-                title="Return to Dashboard"
+                title="Back to Previous Page"
               >
                 <ArrowLeft className="w-4 h-4" />
-                <span>{isAdminOrStaff ? 'Admin Dashboard' : 'My Dashboard'}</span>
+                <span>Back</span>
               </button>
               <img src="/assets/Chit logo.jpg.jpeg" alt="Jenista Chits Logo" className="h-9 w-9 object-contain rounded-lg shadow-2xs" />
               <div>
@@ -725,7 +731,7 @@ export const CustomerChitScheduleScreen = () => {
           <button
             onClick={handleBackNavigation}
             className="p-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl transition-colors shrink-0 cursor-pointer"
-            title="Go back to Dashboard"
+            title="Back to Previous Page"
           >
             <ArrowLeft className="w-5 h-5" />
           </button>

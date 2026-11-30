@@ -33,22 +33,44 @@ export const LeadsManagement: React.FC = () => {
   const [convertingLeadId, setConvertingLeadId] = useState<string | null>(null);
 
   const loadData = () => {
-    let storedLeads = getStoredLeads();
+    let rawLeads = getStoredLeads();
 
-    // Auto-discover and merge any customers from mockCustomers who registered / inquired:
+    // 1. Initial deduplication of stored leads by clean phone, name or ID
+    const seenMap = new Map<string, WebsiteLead>();
+    rawLeads.forEach((l: any) => {
+      const cleanPhone = (l.phone || '').replace(/\D/g, '');
+      const cleanName = (l.fullName || '').trim().toLowerCase();
+      const dedupKey = cleanPhone ? `p_${cleanPhone}` : cleanName ? `n_${cleanName}` : `id_${l.id}`;
+      if (!seenMap.has(dedupKey)) {
+        seenMap.set(dedupKey, l);
+      } else {
+        const existing = seenMap.get(dedupKey)!;
+        // Merge so converted status and customer ID are retained
+        if (l.status === 'CONVERTED' || l.convertedCustomerId) {
+          seenMap.set(dedupKey, {
+            ...existing,
+            ...l,
+            status: 'CONVERTED',
+            convertedCustomerId: l.convertedCustomerId || existing.convertedCustomerId
+          });
+        }
+      }
+    });
+    let storedLeads = Array.from(seenMap.values());
+
+    // 2. Auto-discover and merge any customers from mockCustomers who registered / inquired:
     try {
       const customers = JSON.parse(localStorage.getItem('mockCustomers') || '[]');
       const deletedIds = new Set<string>(JSON.parse(localStorage.getItem('deletedCustomerIds') || '[]'));
-      let leadsUpdated = false;
 
       customers.forEach((c: any) => {
         const cPhone = (c.mobile || c.phone || '').replace(/\D/g, '');
         const cName = (c.name || c.fullName || '').trim();
         const cId = c.id || c.customerCode;
         if (!cPhone && !cName) return;
-        if (deletedIds.has(cId) || (c.mongoId && deletedIds.has(c.mongoId)) || (cPhone && deletedIds.has(cPhone))) return;
+        if (deletedIds.has(cId) || (c.mongoId && deletedIds.has(c.mongoId))) return;
 
-        // If this customer phone already in leads, sync their status and convertedCustomerId
+        // If this customer phone/name already in leads, sync their status and convertedCustomerId
         const matchedLeadIndex = storedLeads.findIndex((l: any) => {
           const lPhone = (l.phone || '').replace(/\D/g, '');
           const lName = (l.fullName || '').trim().toLowerCase();
@@ -66,7 +88,6 @@ export const LeadsManagement: React.FC = () => {
               status: newStatus,
               convertedCustomerId: isApproved ? cId : l.convertedCustomerId
             };
-            leadsUpdated = true;
           }
         } else {
           // Customer is in mockCustomers but was not in websiteLeads: auto-register into leads list
@@ -89,13 +110,24 @@ export const LeadsManagement: React.FC = () => {
             convertedCustomerId: isApproved ? cId : undefined
           };
           storedLeads.push(newLead);
-          leadsUpdated = true;
         }
       });
 
-      if (leadsUpdated) {
-        localStorage.setItem('websiteLeads', JSON.stringify(storedLeads));
-      }
+      // Final deduplication before saving
+      const finalDedup = new Map<string, WebsiteLead>();
+      storedLeads.forEach(l => {
+        const cleanP = (l.phone || '').replace(/\D/g, '');
+        const cleanN = (l.fullName || '').trim().toLowerCase();
+        const key = cleanP ? `p_${cleanP}` : cleanN ? `n_${cleanN}` : `id_${l.id}`;
+        if (!finalDedup.has(key)) {
+          finalDedup.set(key, l);
+        } else if (l.status === 'CONVERTED') {
+          finalDedup.set(key, l);
+        }
+      });
+      storedLeads = Array.from(finalDedup.values());
+
+      localStorage.setItem('websiteLeads', JSON.stringify(storedLeads));
     } catch (e) {
       console.warn('Error syncing mockCustomers into websiteLeads:', e);
     }
