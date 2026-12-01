@@ -341,13 +341,18 @@ export const ChitGroupList = () => {
   }, [groups]);
 
   const getGroupBreakdown = (g: ChitGroup) => {
-    const gId = String(g.id || '').toLowerCase().trim();
-    const gName = String(g.name || '').toLowerCase().trim();
-    const matched = memberships.filter((m: any) => {
-      const mGId = String(m.groupId || '').toLowerCase().trim();
-      const mGName = String(m.groupName || '').toLowerCase().trim();
-      return (gId && mGId === gId) || (gName && mGName === gName) || (gId && mGId.includes(gId)) || (gName && mGName.includes(gName));
-    });
+    const backendMembers = Array.isArray((g as any).enrolledMembers) ? (g as any).enrolledMembers : [];
+    const matched = (g as any).syncedToMongo
+      ? backendMembers
+      : (() => {
+          const gId = String(g.id || '').toLowerCase().trim();
+          const gName = String(g.name || '').toLowerCase().trim();
+          return memberships.filter((m: any) => {
+            const mGId = String(m.groupId || '').toLowerCase().trim();
+            const mGName = String(m.groupName || '').toLowerCase().trim();
+            return (gId && mGId === gId) || (gName && mGName === gName);
+          });
+        })();
     const reg = matched.filter((m: any) => {
       const s = (m.scheme || 'Regular').toLowerCase();
       return s.includes('reg') || (!s.includes('fix') && !s.includes('auc'));
@@ -986,19 +991,43 @@ export const ChitGroupList = () => {
                       </td>
                       <td className="px-6 py-4 text-center text-slate-600 font-medium">{g.duration} Months</td>
                       <td className="px-6 py-4 text-center">
-                        <div className="flex flex-col items-center">
-                          <span className="text-xs font-bold text-slate-700">{g.currentMonth} / {g.duration}</span>
-                          <div className="w-full bg-slate-100 rounded-full h-1.5 mt-1.5 max-w-[80px]">
-                            <div className="bg-indigo-600 h-1.5 rounded-full" style={{ width: `${(g.currentMonth / g.duration) * 100}%` }}></div>
-                          </div>
-                        </div>
+                        {(() => {
+                          const curMonth = Math.max(0, Number(g.currentMonth ?? (g as any).currentCycle ?? 0));
+                          const dur = Math.max(1, Number(g.duration || 20));
+                          const pct = Math.min(100, Math.round((curMonth / dur) * 100));
+                          return (
+                            <div className="flex flex-col items-center">
+                              <span className="text-xs font-bold text-slate-700">{curMonth} / {dur}</span>
+                              <div className="w-full bg-slate-100 rounded-full h-1.5 mt-1.5 max-w-[80px] overflow-hidden">
+                                <div className="bg-indigo-600 h-1.5 rounded-full transition-all" style={{ width: `${pct}%` }}></div>
+                              </div>
+                            </div>
+                          );
+                        })()}
                       </td>
                       <td className="px-6 py-4">
-                        <div className="flex items-center space-x-2">
-                          <span className="text-xs font-bold text-slate-800 bg-slate-100 px-2 py-0.5 rounded-full border border-slate-200">
-                            {g.filled} Enrolled
-                          </span>
-                        </div>
+                        {(() => {
+                          const cap = Math.max(1, Number(g.members || (g as any).memberCount || 20));
+                          const enrolledList = Array.isArray((g as any).enrolledMembers) ? (g as any).enrolledMembers : [];
+                          const occ = (g as any).syncedToMongo
+                            ? Math.max(0, Number(g.filled ?? enrolledList.length))
+                            : Math.max(0, Number(g.filled ?? enrolledList.length ?? 0));
+                          const rem = Math.max(0, cap - occ);
+                          return (
+                            <div className="flex flex-col gap-0.5">
+                              <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold border w-fit ${
+                                rem === 0
+                                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                  : 'bg-[#fef5e6] text-[#8c601c] border-[#edd7b6]'
+                              }`}>
+                                {occ} / {cap} Enrolled
+                              </span>
+                              <span className="text-[11px] font-semibold text-slate-500 pl-0.5">
+                                {rem > 0 ? `${rem} Remaining` : '✓ Full Capacity'}
+                              </span>
+                            </div>
+                          );
+                        })()}
                       </td>
                       <td className="px-6 py-4">
                         <span className={`inline-flex items-center px-2.5 py-1 rounded-full text-[10px] font-black uppercase tracking-wider ${g.status === 'ACTIVE' ? 'bg-green-100 text-green-700 border border-green-200' :

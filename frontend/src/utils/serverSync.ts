@@ -109,6 +109,9 @@ export const normalizeBackendGroup = (bg: any) => {
   const val = Number(bg.chitValue ?? bg.value ?? 0);
   const dur = Number(bg.durationMonths ?? bg.duration ?? 20);
   const mems = Number(bg.memberCount ?? bg.members ?? 20);
+  const enrolledList = Array.isArray(bg.enrolledMembers) ? bg.enrolledMembers : [];
+  const filled = bg.filled !== undefined ? Number(bg.filled) : (bg.enrolledCount !== undefined ? Number(bg.enrolledCount) : enrolledList.length);
+  const currentMonth = Number(bg.currentMonth ?? bg.currentCycle ?? 0);
   return {
     id: bg.groupCode || bg.id || bg._id,
     mongoId: bg._id || bg.mongoId,
@@ -120,14 +123,17 @@ export const normalizeBackendGroup = (bg: any) => {
     chitValue: val,
     duration: dur,
     durationMonths: dur,
+    currentMonth,
     members: mems,
     memberCount: mems,
     customerChitAmount: Number(bg.monthlyInstallment || (dur > 0 && val > 0 ? Math.round(val / dur) : 0)),
     startMonth,
     firstDueDate: bg.firstDueDate || (startMonth ? `${startMonth}-15` : undefined),
     startDate: bg.startDate,
-    filled: Number(bg.filled || 0),
-    enrolledMembers: Array.isArray(bg.enrolledMembers) ? bg.enrolledMembers : [],
+    filled,
+    enrolledCount: filled,
+    remaining: bg.remaining !== undefined ? Number(bg.remaining) : Math.max(0, mems - filled),
+    enrolledMembers: enrolledList,
     status: bg.status || 'Active',
     syncedToMongo: true
   };
@@ -167,13 +173,9 @@ export const syncGroupsWithBackend = (mongoGroupsRaw: any[], localGroupsRaw: any
     );
 
     if (matchedInMongo) {
-      // Preserve richer local metadata (like startMonth/enrolledMembers cache) on the matched group
+      // Preserve missing schedule startMonth/firstDueDate metadata only; trust MongoDB authoritative occupancy & enrolledMembers
       if (!matchedInMongo.startMonth && lg.startMonth) matchedInMongo.startMonth = lg.startMonth;
       if (!matchedInMongo.firstDueDate && lg.firstDueDate) matchedInMongo.firstDueDate = lg.firstDueDate;
-      if (Array.isArray(lg.enrolledMembers) && lg.enrolledMembers.length > 0 && matchedInMongo.enrolledMembers.length === 0) {
-        matchedInMongo.enrolledMembers = lg.enrolledMembers;
-        matchedInMongo.filled = lg.enrolledMembers.length;
-      }
       return;
     }
 

@@ -512,52 +512,67 @@ export const AdminDashboard = () => {
         }
       });
 
-      // 4. Accurately resolve and sync enrolled members for each unique group (unlimited capacity & multi-plan support)
+      // 4. Accurately resolve and sync enrolled members for each unique group
+      // When syncedToMongo is true, MongoDB is the authoritative baseline so all browsers match.
+      const normalizeTicketStr = (t: any) => String(t || '1').replace(/[^0-9]/g, '').replace(/^0+/, '') || String(t || '1').trim().toLowerCase();
+      const canonicalSeatKey = (chitIdVal: any, custIdOrPhone: any, ticketVal: any, schemeVal: any) => {
+        const cleanChit = String(chitIdVal || '').trim();
+        if (cleanChit && !cleanChit.startsWith('MEM-')) return `ID:${cleanChit}`;
+        const cKey = String(custIdOrPhone || 'MEM').trim().toLowerCase();
+        const tKey = normalizeTicketStr(ticketVal);
+        const sKey = String(schemeVal || 'regular').trim().toLowerCase();
+        return `${cKey}::t${tKey}::${sKey}`;
+      };
+
       const finalGroups = uniqueGroups.map((g: any) => {
         const enrolledMap = new Map<string, any>();
 
-        // From existing enrolledMembers on group
+        // 1. Existing enrolledMembers (authoritative from MongoDB when syncedToMongo is true)
         if (Array.isArray(g.enrolledMembers)) {
-          g.enrolledMembers.forEach((m: any, mIdx: number) => {
+          g.enrolledMembers.forEach((m: any) => {
             if (!isMockCustomer(m)) {
               const cleanMPhone = (m.mobile || m.phone || '').replace(/\D/g, '');
-              const seatKey = m.id || `${m.customerId || cleanMPhone || 'MEM'}_t${m.ticketNumber || mIdx + 1}_${m.scheme || ''}_${mIdx}`;
+              const seatKey = canonicalSeatKey(m.chitId || m.id, m.customerId || cleanMPhone, m.ticketNumber, m.scheme || g.scheme);
               enrolledMap.set(seatKey, m);
             }
           });
         }
 
-        // From memberships table
-        memberships.forEach((m: any, memIdx: number) => {
-          if (!isMockCustomer({ id: m.customerId, name: m.customerName })) {
-            const matches =
-              m.groupId === g.id ||
-              m.groupName === g.name ||
-              m.groupId === g.name ||
-              m.groupName === g.id;
-            if (matches) {
-              const cleanMPhone = (m.mobile || m.phone || '').replace(/\D/g, '');
-              const seatKey = m.id || `${m.customerId || cleanMPhone}_t${m.ticketNumber || memIdx + 1}_${m.scheme || ''}_${memIdx}`;
-              if (!enrolledMap.has(seatKey)) {
-                enrolledMap.set(seatKey, {
-                  id: m.id || seatKey,
-                  customerId: m.customerId,
-                  customerName: m.customerName,
-                  mobile: m.mobile || m.phone,
-                  ticketNumber: m.ticketNumber || String(enrolledMap.size + 1),
-                  scheme: m.scheme || g.scheme || 'Regular',
-                  chitValue: m.chitValue || g.value,
-                  monthlyInstallment: m.monthlyInstallment || g.customerChitAmount,
-                  duration: m.duration || m.months || g.duration || 20,
-                  paymentStatus: m.paymentStatus || 'DUE'
-                });
+        // 2. Local memberships & customers: only merge genuinely offline/unsynced records (when syncedToMongo is false or item is unsynced)
+        if (!g.syncedToMongo) {
+          memberships.forEach((m: any) => {
+            if (!isMockCustomer({ id: m.customerId, name: m.customerName })) {
+              const matches =
+                m.groupId === g.id ||
+                m.groupName === g.name ||
+                m.groupId === g.name ||
+                m.groupName === g.id;
+              if (matches) {
+                const cleanMPhone = (m.mobile || m.phone || '').replace(/\D/g, '');
+                const seatKey = canonicalSeatKey(m.chitId, m.customerId || cleanMPhone, m.ticketNumber, m.scheme || g.scheme);
+                if (!enrolledMap.has(seatKey)) {
+                  enrolledMap.set(seatKey, {
+                    id: m.chitId || m.id || seatKey,
+                    chitId: m.chitId,
+                    customerId: m.customerId,
+                    customerName: m.customerName,
+                    mobile: m.mobile || m.phone,
+                    ticketNumber: m.ticketNumber || String(enrolledMap.size + 1),
+                    scheme: m.scheme || g.scheme || 'Regular',
+                    chitValue: m.chitValue || g.value,
+                    monthlyInstallment: m.monthlyInstallment || g.customerChitAmount,
+                    duration: m.duration || m.months || g.duration || 20,
+                    paymentStatus: m.paymentStatus || 'DUE'
+                  });
+                }
               }
             }
-          }
-        });
+          });
+        }
 
-        // From customers' chits (filter ALL chits enrolled in this group, not just the first one)
+        // 3. Merge customer chits only if offline OR genuinely unsynced local customer/chit
         allCustomerSources.forEach((c: any) => {
+          if (g.syncedToMongo && c.syncedToMongo) return;
           if (Array.isArray(c.chits)) {
             const matchingChits = c.chits.filter((ch: any) =>
               ch.groupId === g.id ||
@@ -565,12 +580,13 @@ export const AdminDashboard = () => {
               ch.groupId === g.name ||
               ch.groupName === g.id
             );
-            matchingChits.forEach((matchedChit: any, chIdx: number) => {
+            matchingChits.forEach((matchedChit: any) => {
               const cleanCPhone = (c.mobile || c.phone || '').replace(/\D/g, '');
-              const seatKey = matchedChit.id || `${c.id || cleanCPhone}_t${matchedChit.ticketNumber || chIdx + 1}_${matchedChit.scheme || ''}_${chIdx}`;
+              const seatKey = canonicalSeatKey(matchedChit.chitId || matchedChit.id, c.id || cleanCPhone, matchedChit.ticketNumber, matchedChit.scheme || g.scheme);
               if (!enrolledMap.has(seatKey)) {
                 enrolledMap.set(seatKey, {
-                  id: matchedChit.id || seatKey,
+                  id: matchedChit.chitId || matchedChit.id || seatKey,
+                  chitId: matchedChit.chitId || matchedChit.id,
                   customerId: c.id,
                   customerName: c.name || c.fullName,
                   mobile: c.mobile || c.phone,
@@ -587,10 +603,14 @@ export const AdminDashboard = () => {
         });
 
         const enrolledList = Array.from(enrolledMap.values());
+        const cap = Math.max(1, Number(g.members || g.memberCount || 20));
+        const resolvedFilled = g.syncedToMongo ? Math.max(Number(g.filled ?? 0), enrolledList.length) : enrolledList.length;
         return {
           ...g,
           enrolledMembers: enrolledList,
-          filled: enrolledList.length
+          filled: resolvedFilled,
+          remaining: Math.max(0, cap - resolvedFilled),
+          currentMonth: Number(g.currentMonth ?? g.currentCycle ?? 0)
         };
       });
 
@@ -3567,8 +3587,11 @@ export const AdminDashboard = () => {
               <tbody className="bg-white divide-y divide-slate-100 whitespace-nowrap">
                 {visibleGroups.length > 0 ? (
                   visibleGroups.map((g, idx) => {
-                    const enrolledCount = Array.isArray(g.enrolledMembers) ? g.enrolledMembers.length : (g.filled || 0);
-                    const totalCap = Number(g.members || 20);
+                    const enrolledCount = g.syncedToMongo
+                      ? Math.max(0, Number(g.filled ?? (Array.isArray(g.enrolledMembers) ? g.enrolledMembers.length : 0)))
+                      : (Array.isArray(g.enrolledMembers) ? g.enrolledMembers.length : Number(g.filled || 0));
+                    const totalCap = Math.max(1, Number(g.members || g.memberCount || 20));
+                    const remainingSeats = Math.max(0, totalCap - enrolledCount);
                     const groupVal = Number(g.value || (g.customerChitAmount && g.members ? g.customerChitAmount * g.members : 100000));
                     const dur = Number(g.duration || g.months || 20);
 
@@ -3597,12 +3620,17 @@ export const AdminDashboard = () => {
                           <strong className="text-xs font-black text-slate-900">{formatCurrency(groupVal)}</strong>
                         </td>
                         <td className="px-5 py-4 text-center">
-                          <span className={`inline-flex items-center px-3 py-1 rounded-lg font-bold text-xs border ${enrolledCount >= totalCap
-                            ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                            : 'bg-[#fef5e6] text-[#8c601c] border-[#edd7b6]'
-                            }`}>
-                            {enrolledCount} / {totalCap} Enrolled {enrolledCount >= totalCap ? '✓ Full' : ''}
-                          </span>
+                          <div className="flex flex-col items-center gap-0.5">
+                            <span className={`inline-flex items-center px-3 py-1 rounded-lg font-bold text-xs border ${remainingSeats === 0
+                              ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                              : 'bg-[#fef5e6] text-[#8c601c] border-[#edd7b6]'
+                              }`}>
+                              {enrolledCount} / {totalCap} Enrolled {remainingSeats === 0 ? '✓ Full' : ''}
+                            </span>
+                            <span className="text-[10px] font-semibold text-slate-500">
+                              {remainingSeats > 0 ? `${remainingSeats} Remaining` : '0 Remaining'}
+                            </span>
+                          </div>
                         </td>
                         <td className="px-5 py-4 text-center">
                           <div className="flex items-center justify-center gap-2" onClick={(e) => e.stopPropagation()}>

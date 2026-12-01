@@ -4,10 +4,49 @@ import { ChitPlan } from '../chit-plans/chit-plan.model';
 import { ApiError } from '../../common/ApiError';
 import { AuthRequest } from '../../middleware/authenticate';
 import { AuditService } from '../audit/audit.service';
+import { ChitSubscription } from '../chit-subscriptions/chit-subscription.model';
+import { Customer } from '../customers/customer.model';
 
-const normalizeGroup = (doc: any) => {
+const cleanPhoneDigits = (p: any) => String(p || '').replace(/\D/g, '');
+const normalizeTicketKey = (t: any) => String(t || '1').replace(/[^0-9]/g, '').replace(/^0+/, '') || String(t || '1').trim().toLowerCase();
+
+const computeCurrentMonth = (g: any, dur: number): number => {
+  const explicitCycle = Number(g.currentCycle || 0);
+  if (explicitCycle > 0) return Math.min(dur, explicitCycle);
+  const startRaw = g.startMonth || g.firstDueDate || g.startDate;
+  if (!startRaw) return 0;
+  try {
+    const startStr = String(startRaw);
+    let sy = 0;
+    let sm = 0;
+    const ymMatch = startStr.match(/^(\d{4})-(\d{2})/);
+    if (ymMatch) {
+      sy = parseInt(ymMatch[1], 10);
+      sm = parseInt(ymMatch[2], 10);
+    } else {
+      const d = new Date(startRaw);
+      if (!isNaN(d.getTime())) {
+        sy = d.getFullYear();
+        sm = d.getMonth() + 1;
+      }
+    }
+    if (sy > 0 && sm > 0) {
+      const now = new Date();
+      const monthsElapsed = (now.getFullYear() - sy) * 12 + ((now.getMonth() + 1) - sm) + 1;
+      if (monthsElapsed <= 0) return 0;
+      return Math.min(dur, monthsElapsed);
+    }
+  } catch {}
+  return 0;
+};
+
+const normalizeGroup = (doc: any, enrolledMembers: any[] = []) => {
   const g = doc?.toObject ? doc.toObject() : doc;
   if (!g) return g;
+  const duration = Number(g.durationMonths || 20);
+  const members = Number(g.memberCount || 20);
+  const filled = enrolledMembers.length;
+  const currentMonth = computeCurrentMonth(g, duration);
   return {
     ...g,
     id: g.groupCode || String(g._id),
@@ -17,11 +56,119 @@ const normalizeGroup = (doc: any) => {
     type: g.planType || 'Mixed Schemes',
     scheme: g.planType || 'Mixed Schemes',
     value: Number(g.chitValue || 0),
-    duration: Number(g.durationMonths || 20),
-    members: Number(g.memberCount || 20),
+    duration,
+    currentMonth,
+    members,
+    memberCount: members,
+    filled,
+    enrolledCount: filled,
+    remaining: Math.max(0, members - filled),
+    enrolledMembers,
     syncedToMongo: true,
   };
 };
+
+async function enrichGroupsWithOccupancy(groups: any[]) {
+  const [subs, customers, deletedChitIds] = await Promise.all([
+    ChitSubscription.find({ isDeleted: { $ne: true } }).lean(),
+    Customer.find({}, { _id: 1, customerCode: 1, fullName: 1, phone: 1, status: 1, chits: 1 }).lean(),
+    AuditService.getDeletedIds('CHIT_SUBSCRIPTION'),
+  ]);
+
+  const custById = new Map<string, any>();
+  customers.forEach((c: any) => {
+    custById.set(String(c._id), c);
+    if (c.customerCode) custById.set(String(c.customerCode).toLowerCase(), c);
+    const p = cleanPhoneDigits(c.phone);
+    if (p) custById.set(p, c);
+  });
+
+  return groups.map((gDoc: any) => {
+    const g = gDoc?.toObject ? gDoc.toObject() : gDoc;
+    const gMongoId = String(g._id || '');
+    const gCodeLower = String(g.groupCode || '').trim().toLowerCase();
+    const gNameLower = String(g.groupName || '').trim().toLowerCase();
+
+    const matchesThisGroup = (itemGroupMongoId: any, itemGroupId: any, itemGroupName: any) => {
+      if (itemGroupMongoId && String(itemGroupMongoId) === gMongoId) return true;
+      const cId = String(itemGroupId || '').trim().toLowerCase();
+      const cName = String(itemGroupName || '').trim().toLowerCase();
+      return Boolean(
+        (cId && ((gCodeLower && cId === gCodeLower) || (gNameLower && cId === gNameLower) || cId === gMongoId.toLowerCase())) ||
+        (cName && ((gNameLower && cName === gNameLower) || (gCodeLower && cName === gCodeLower)))
+      );
+    };
+
+    const seatMap = new Map<string, any>();
+
+    // 1. Authoritative ChitSubscription records
+    subs.forEach((s: any) => {
+      if (deletedChitIds.has(String(s.chitId || '').toLowerCase())) return;
+      if (!matchesThisGroup(s.chitGroupId, s.groupId, s.groupName)) return;
+      const cust = custById.get(String(s.customerId || '')) || custById.get(String(s.customerCode || '').toLowerCase());
+      const custKey = s.customerCode || cleanPhoneDigits(cust?.phone) || String(s.customerId || s.customerName || '');
+      const schKey = String(s.scheme || g.planType || 'Regular').trim().toLowerCase();
+      const seatKey = s.chitId ? `ID:${s.chitId}` : `${custKey}::t${normalizeTicketKey(s.ticketNumber)}::${schKey}`;
+      seatMap.set(seatKey, {
+        id: s.chitId,
+        chitId: s.chitId,
+        customerId: s.customerCode || String(s.customerId || ''),
+        customerName: s.customerName || cust?.fullName || 'Customer',
+        mobile: cust?.phone || '',
+        phone: cust?.phone || '',
+        ticketNumber: String(s.ticketNumber || '1'),
+        scheme: s.scheme || g.planType || 'Regular',
+        chitValue: Number(s.chitValue || g.chitValue || 0),
+        monthlyInstallment: Number(s.monthlyInstallment || g.monthlyInstallment || 0),
+        duration: Number(s.durationMonths || g.durationMonths || 20),
+        paymentStatus: s.paymentStatus || 'DUE',
+        joiningDate: s.joiningDate || s.createdAt,
+        status: s.status || 'ACTIVE',
+      });
+    });
+
+    // 2. Fallback scan of Customer.chits for any seat not yet indexed in ChitSubscription
+    customers.forEach((c: any) => {
+      if (!Array.isArray(c.chits)) return;
+      const cPhone = cleanPhoneDigits(c.phone);
+      const custKey = c.customerCode || cPhone || String(c._id);
+      c.chits.forEach((ch: any) => {
+        const chId = String(ch.chitId || ch.id || '').trim();
+        if (chId && deletedChitIds.has(chId.toLowerCase())) return;
+        if (!matchesThisGroup(null, ch.groupId, ch.groupName)) return;
+        const schKey = String(ch.scheme || g.planType || 'Regular').trim().toLowerCase();
+        const fallbackKey = `${custKey}::t${normalizeTicketKey(ch.ticketNumber)}::${schKey}`;
+        const hasIdMatch = chId && seatMap.has(`ID:${chId}`);
+        const hasFallbackMatch = Array.from(seatMap.values()).some((existing) =>
+          (existing.customerId === custKey || (cPhone && cleanPhoneDigits(existing.mobile) === cPhone)) &&
+          normalizeTicketKey(existing.ticketNumber) === normalizeTicketKey(ch.ticketNumber) &&
+          String(existing.scheme || '').trim().toLowerCase() === schKey
+        );
+        if (!hasIdMatch && !hasFallbackMatch && !seatMap.has(fallbackKey)) {
+          const seatKey = chId ? `ID:${chId}` : fallbackKey;
+          seatMap.set(seatKey, {
+            id: chId || seatKey,
+            chitId: chId || undefined,
+            customerId: c.customerCode || String(c._id),
+            customerName: c.fullName || 'Customer',
+            mobile: c.phone || '',
+            phone: c.phone || '',
+            ticketNumber: String(ch.ticketNumber || '1'),
+            scheme: ch.scheme || g.planType || 'Regular',
+            chitValue: Number(ch.chitValue || g.chitValue || 0),
+            monthlyInstallment: Number(ch.monthlyInstallment || g.monthlyInstallment || 0),
+            duration: Number(ch.duration || ch.months || g.durationMonths || 20),
+            paymentStatus: ch.paymentStatus || 'DUE',
+            joiningDate: ch.joiningDate || c.createdAt,
+            status: ch.status || 'ACTIVE',
+          });
+        }
+      });
+    });
+
+    return normalizeGroup(g, Array.from(seatMap.values()));
+  });
+}
 
 export class ChitGroupController {
   static async createGroup(req: Request, res: Response, next: NextFunction) {
@@ -100,7 +247,8 @@ export class ChitGroupController {
         .populate('planId', 'planName planCode')
         .populate('branchId', 'branchName')
         .sort({ createdAt: -1 });
-      res.status(200).json({ success: true, data: groups.map(normalizeGroup) });
+      const enriched = await enrichGroupsWithOccupancy(groups);
+      res.status(200).json({ success: true, data: enriched });
     } catch (error) {
       next(error);
     }
@@ -116,7 +264,8 @@ export class ChitGroupController {
       if (!group) {
         throw new ApiError(404, 'Chit Group not found', 'NOT_FOUND');
       }
-      res.status(200).json({ success: true, data: normalizeGroup(group) });
+      const [enriched] = await enrichGroupsWithOccupancy([group]);
+      res.status(200).json({ success: true, data: enriched });
     } catch (error) {
       next(error);
     }

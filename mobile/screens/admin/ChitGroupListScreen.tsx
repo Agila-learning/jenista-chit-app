@@ -226,7 +226,7 @@ export const ChitGroupListScreen: React.FC<{ navigation: any }> = ({ navigation 
               </Text>
             </View>
             <Text style={[styles.capacityPercent, { color: accentColor }]}>
-              {percent}% {filledMembers >= maxMembers ? 'Full' : 'Enrolled'}
+              {filledMembers >= maxMembers ? '100% Full' : `${Math.max(0, maxMembers - filledMembers)} Remaining`}
             </Text>
           </View>
 
@@ -235,7 +235,7 @@ export const ChitGroupListScreen: React.FC<{ navigation: any }> = ({ navigation 
             <View
               style={[
                 styles.progressBarFill,
-                { width: `${Math.max(5, percent)}%`, backgroundColor: accentColor },
+                { width: `${percent}%`, backgroundColor: accentColor },
               ]}
             />
           </View>

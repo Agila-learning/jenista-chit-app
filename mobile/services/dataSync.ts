@@ -558,7 +558,11 @@ export const DataSyncManager = {
                 type: bg.planType,
                 value: Number(bg.value ?? bg.chitValue ?? 100000),
                 duration: Number(bg.duration ?? bg.durationMonths ?? 20),
+                currentMonth: Number(bg.currentMonth ?? bg.currentCycle ?? 0),
                 members: Number(bg.members ?? bg.memberCount ?? 20),
+                filled: Number(bg.filled ?? bg.enrolledCount ?? (Array.isArray(bg.enrolledMembers) ? bg.enrolledMembers.length : 0)),
+                remaining: bg.remaining !== undefined ? Number(bg.remaining) : Math.max(0, Number(bg.members ?? bg.memberCount ?? 20) - Number(bg.filled ?? bg.enrolledCount ?? 0)),
+                enrolledMembers: Array.isArray(bg.enrolledMembers) ? bg.enrolledMembers : [],
                 status: bg.status || 'ACTIVE',
                 ...(bg._id ? { mongoId: bg._id, syncedToMongo: true } : {}),
               } as any);
@@ -633,43 +637,58 @@ export const DataSyncManager = {
       return true;
     });
 
-    // Accurately compute filled count for each group by counting unique enrolled members
+    // Accurately compute filled count for each group using canonical seat keys (matching backend MongoDB)
     finalGroups.forEach((grp) => {
       const normGName = normalizeGroupName(grp.name);
       const normGId = normalizeGroupName(grp.id);
       const enrolledSet = new Set<string>();
+      const normTick = (t: any) => String(t || '1').replace(/[^0-9]/g, '').replace(/^0+/, '') || String(t || '1').trim().toLowerCase();
+      const seatKeyFor = (chitId: any, custId: any, tick: any, scheme: any) => {
+        const cleanC = String(chitId || '').trim();
+        if (cleanC && !cleanC.startsWith('MEM-')) return `ID:${cleanC}`;
+        return `${String(custId || 'CUST').toLowerCase()}::t${normTick(tick)}::${String(scheme || 'regular').trim().toLowerCase()}`;
+      };
 
-      // From customer chits
-      customers.forEach((c) => {
-        const cId = c.id || c.mongoId || c.phone || 'CUST';
-        if (Array.isArray(c.chits)) {
-          c.chits.forEach((ch: any, idx: number) => {
-            const normChName = normalizeGroupName(ch.groupName);
-            const normChId = normalizeGroupName(ch.groupId);
-            if (
-              (normGName && (normChName === normGName || normChId === normGName)) ||
-              (normGId && (normChId === normGId || normChName === normGId))
-            ) {
-              enrolledSet.add(`${cId}_t_${ch.ticketNumber || idx}`);
-            }
-          });
-        }
+      const backendMembers = Array.isArray((grp as any).enrolledMembers) ? (grp as any).enrolledMembers : [];
+      backendMembers.forEach((m: any) => {
+        enrolledSet.add(seatKeyFor(m.chitId || m.id, m.customerId || m.mobile, m.ticketNumber, m.scheme || grp.type));
       });
 
-      // From storedMemberships
-      storedMemberships.forEach((m: any, idx: number) => {
-        const normMName = normalizeGroupName(m.groupName);
-        const normMId = normalizeGroupName(m.groupId);
-        if (
-          (normGName && (normMName === normGName || normMId === normGName)) ||
-          (normGId && (normMId === normGId || normMName === normGId))
-        ) {
-          const mCustId = m.customerId || m.id || m.mobile || 'MEM';
-          enrolledSet.add(`${mCustId}_t_${m.ticketNumber || idx}`);
-        }
-      });
+      if (!(grp as any).syncedToMongo) {
+        // Offline / unsynced local merge
+        customers.forEach((c) => {
+          const cId = c.id || c.mongoId || c.phone || 'CUST';
+          if (Array.isArray(c.chits)) {
+            c.chits.forEach((ch: any) => {
+              const normChName = normalizeGroupName(ch.groupName);
+              const normChId = normalizeGroupName(ch.groupId);
+              if (
+                (normGName && (normChName === normGName || normChId === normGName)) ||
+                (normGId && (normChId === normGId || normChName === normGId))
+              ) {
+                enrolledSet.add(seatKeyFor(ch.chitId || ch.id, cId, ch.ticketNumber, ch.scheme || grp.type));
+              }
+            });
+          }
+        });
 
-      grp.filled = enrolledSet.size;
+        storedMemberships.forEach((m: any) => {
+          const normMName = normalizeGroupName(m.groupName);
+          const normMId = normalizeGroupName(m.groupId);
+          if (
+            (normGName && (normMName === normGName || normMId === normGName)) ||
+            (normGId && (normMId === normGId || normMName === normGId))
+          ) {
+            const mCustId = m.customerId || m.id || m.mobile || 'MEM';
+            enrolledSet.add(seatKeyFor(m.chitId, mCustId, m.ticketNumber, m.scheme || grp.type));
+          }
+        });
+      }
+
+      const cap = Math.max(1, Number(grp.members || 20));
+      const computed = (grp as any).syncedToMongo ? Math.max(Number(grp.filled ?? 0), enrolledSet.size) : enrolledSet.size;
+      grp.filled = computed;
+      (grp as any).remaining = Math.max(0, cap - computed);
     });
 
     return finalGroups;

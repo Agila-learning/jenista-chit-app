@@ -222,8 +222,10 @@ export const CustomerDashboardScreen: React.FC<{ navigation: any }> = ({ navigat
     });
     const totalMembers = Number(g?.totalMembers || g?.members || g?.duration || 20);
     const directEnrolled = Array.isArray(g?.enrolledMembers) ? g.enrolledMembers.length : 0;
-    const enrolledCount = Math.max(directEnrolled, Number(g?.filled || 0)) || totalMembers;
-    return { group: g, totalMembers, enrolledCount };
+    const enrolledCount = g?.syncedToMongo
+      ? Math.max(directEnrolled, Number(g?.filled ?? 0))
+      : (Math.max(directEnrolled, Number(g?.filled ?? 0)) || (g ? 0 : totalMembers));
+    return { group: g, totalMembers, enrolledCount, remaining: Math.max(0, totalMembers - enrolledCount) };
   };
 
   useEffect(() => {

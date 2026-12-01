@@ -416,12 +416,13 @@ export const CustomerDashboard = () => {
     });
     const totalMembers = Number(g?.totalMembers || g?.members || g?.duration || g?.months || 20);
     const directEnrolled = Array.isArray(g?.enrolledMembers) ? g.enrolledMembers.length : 0;
-    const filledCount = Number(g?.filled || directEnrolled || 0);
-    const enrolledCount = Math.max(directEnrolled, filledCount);
+    const filledCount = Number(g?.filled ?? directEnrolled ?? 0);
+    const enrolledCount = g?.syncedToMongo ? Math.max(directEnrolled, filledCount) : (Math.max(directEnrolled, filledCount) || (g ? 0 : totalMembers));
     return {
       group: g,
       totalMembers,
-      enrolledCount: enrolledCount > 0 ? enrolledCount : totalMembers,
+      enrolledCount,
+      remaining: Math.max(0, totalMembers - enrolledCount),
       scheme: g?.scheme || g?.type || 'Chit Plan'
     };
   };
