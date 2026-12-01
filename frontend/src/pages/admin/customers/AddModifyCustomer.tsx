@@ -8,6 +8,7 @@ import { fetchClient } from '../../../api/client';
 import { useAuth } from '../../../store/AuthContext';
 import { isMockCustomer, isMockGroup, isDeletedGroup } from '../../../utils/cleanMockData';
 import { addSystemNotification, saveWebsiteLead } from '../../../utils/notificationsData';
+import { mergeCustomerChitsSafely, syncLocalCustomersToBackend } from '../../../utils/serverSync';
 import { useSmartEnterNavigation } from '../../../utils/smartEnter';
 import { formatCurrency } from '../../../utils/format';
 
@@ -51,15 +52,22 @@ export const AddModifyCustomer = () => {
         if (res && res.data && Array.isArray(res.data)) {
           const localSaved = JSON.parse(localStorage.getItem('mockCustomers') || '[]');
           const mapped = res.data.map((c: any) => {
-            const local = localSaved.find((lc: any) => 
-              lc.id === (c.customerCode || c._id) || 
-              lc.mongoId === c._id || 
-              (lc.mobile && (lc.mobile === c.phone || lc.mobile === c.mobile))
-            );
-            const chits = (c.chits && c.chits.length > 0) ? c.chits : (local?.chits || []);
+            const cPhone = (c.phone || c.mobile || '').replace(/\D/g, '');
+            const local = localSaved.find((lc: any) => {
+              const lPhone = (lc.mobile || lc.phone || '').replace(/\D/g, '');
+              return lc.id === (c.customerCode || c._id) ||
+                lc.mongoId === c._id ||
+                (cPhone && lPhone && lPhone === cPhone);
+            });
+            const targetSyncId = c._id || c.customerCode || c.phone;
+            const chits = mergeCustomerChitsSafely(c.chits, local?.chits, targetSyncId, {
+              id: c.customerCode || c._id,
+              mobile: c.phone || c.mobile
+            });
             return {
               id: c.customerCode || c._id,
               mongoId: c._id,
+              syncedToMongo: true,
               name: c.fullName || c.name,
               mobile: c.phone || c.mobile,
               phone: c.phone || c.mobile,
@@ -67,16 +75,21 @@ export const AddModifyCustomer = () => {
               dob: c.dateOfBirth || local?.dob || '',
               gender: c.gender || local?.gender || '',
               pending: c.pending ?? local?.pending ?? 0,
-              totalPaid: c.totalPaid ?? local?.totalPaid ?? 0,
+              totalPaid: Math.max(Number(c.totalPaid || 0), Number(local?.totalPaid || 0)),
               chits: chits,
               status: c.status || 'ACTIVE'
             };
           });
           const cleanMapped = mapped.filter((c: any) => !isMockCustomer(c));
           const existingLocal = JSON.parse(localStorage.getItem('mockCustomers') || '[]');
-          const localOnly = existingLocal.filter((loc: any) => 
-            !cleanMapped.some((m: any) => m.id === loc.id || (loc.mongoId && m.mongoId === loc.mongoId) || (loc.customerCode && m.customerCode === loc.customerCode))
-          );
+          const localOnly = existingLocal.filter((loc: any) => {
+            if (isMockCustomer(loc)) return false;
+            if ((loc.mongoId || loc.syncedToMongo) && (!loc.mongoId || !res.data.some((m: any) => m._id === loc.mongoId))) return false;
+            return !cleanMapped.some((m: any) => m.id === loc.id || (loc.mongoId && m.mongoId === loc.mongoId) || (loc.customerCode && m.customerCode === loc.customerCode));
+          });
+          if (localOnly.length > 0 && res.data.length > 0) {
+            syncLocalCustomersToBackend(localOnly).catch(() => {});
+          }
           const merged = [...cleanMapped, ...localOnly];
           setMockCustomers(merged);
           localStorage.setItem('mockCustomers', JSON.stringify(merged));
@@ -766,13 +779,18 @@ export const AddModifyCustomer = () => {
               gender: newCustomer.gender ? newCustomer.gender.toUpperCase() : undefined,
               status: 'PENDING_APPROVAL',
               scheme: schemeVal,
-              interestedPlan: `${schemeVal} Scheme`,
+              interestedPlan: newCustomer.interestedPlan,
+              chits: assignedChits,
+              activeChits: assignedChits.length,
+              requestedGroupId: targetGroup?.id,
+              requestedGroupName: targetGroup?.name,
               referredBy: newCustomer.referredBy,
             })
           });
           if (res && res.data) {
             newCustomer.id = res.data.customerCode || newCustomer.id;
             newCustomer.mongoId = res.data._id;
+            newCustomer.syncedToMongo = true;
           }
         } catch (err: any) {
           const msg = err.message || '';

@@ -12,6 +12,8 @@ export class ReceiptController {
         customerName,
         chitGroup,
         groupName,
+        ticketNumber,
+        scheme,
         amount,
         paymentMode,
         paymentMethod,
@@ -56,10 +58,17 @@ export class ReceiptController {
           customer.totalPaid = (Number(customer.totalPaid) || 0) + rAmount;
           customer.pending = Math.max(0, (Number(customer.pending) || 0) - rAmount);
           if (Array.isArray(customer.chits) && (chitGroup || groupName)) {
+            const normTicket = (t: any) => String(t || '').replace(/[^0-9]/g, '').replace(/^0+/, '') || String(t || '').trim().toLowerCase();
+            const targetTick = ticketNumber ? normTicket(ticketNumber) : '';
+            const targetSch = scheme ? String(scheme).trim().toLowerCase() : '';
             customer.chits.forEach((ch: any) => {
-              if (ch.groupId === chitGroup || ch.groupName === chitGroup || ch.groupName === groupName) {
+              const matchesGrp = ch.groupId === chitGroup || ch.groupName === chitGroup || ch.groupName === groupName || ch.groupId === groupName;
+              const matchesTick = !targetTick || !ch.ticketNumber || normTicket(ch.ticketNumber) === targetTick;
+              const matchesSch = !targetSch || !ch.scheme || String(ch.scheme).trim().toLowerCase() === targetSch;
+              if (matchesGrp && matchesTick && matchesSch) {
                 ch.paymentStatus = 'PAID';
                 ch.totalPaid = (Number(ch.totalPaid) || 0) + rAmount;
+                ch.installmentsPaid = (Number(ch.installmentsPaid) || 0) + 1;
               }
             });
             customer.markModified('chits');

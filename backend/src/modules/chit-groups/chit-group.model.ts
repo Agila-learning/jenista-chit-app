@@ -11,6 +11,8 @@ export interface IChitGroup extends Document {
   monthlyInstallment: number;
   startDate?: Date;
   endDate?: Date;
+  startMonth?: string;
+  firstDueDate?: string;
   currentCycle: number;
   branchId?: mongoose.Types.ObjectId;
   status: string;
@@ -32,6 +34,8 @@ const ChitGroupSchema: Schema = new Schema(
     monthlyInstallment: { type: Number, required: false, default: 5000 },
     startDate: { type: Date },
     endDate: { type: Date },
+    startMonth: { type: String },
+    firstDueDate: { type: String },
     currentCycle: { type: Number, default: 0 },
     branchId: { type: Schema.Types.ObjectId, ref: 'Branch', required: false },
     status: {

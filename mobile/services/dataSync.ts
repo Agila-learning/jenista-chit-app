@@ -211,13 +211,17 @@ export const DataSyncManager = {
    */
   async getCustomers(): Promise<Customer[]> {
     let mongoCustomers: any[] = [];
+    let mongoFetchOk = false;
     try {
       const baseUrl = await getActiveBaseUrl();
-      const res = await fetch(`${baseUrl}/customers`);
+      const res = await fetch(`${baseUrl}/customers`, {
+        headers: { 'Cache-Control': 'no-cache', Pragma: 'no-cache' },
+      });
       if (res.ok) {
         const json = await res.json();
         if (json && Array.isArray(json.data)) {
           mongoCustomers = json.data;
+          mongoFetchOk = true;
         }
       }
     } catch (e) {
@@ -248,10 +252,23 @@ export const DataSyncManager = {
 
     // Map MongoDB records
     const mappedMongo: Customer[] = mongoCustomers.map((c) => {
-      const existing = localSaved.find(
-        (l) => l.id === (c.customerCode || c._id) || l.mongoId === c._id
-      );
-      const chits = c.chits && c.chits.length > 0 ? c.chits : existing?.chits || [];
+      const cPhone = String(c.phone || c.mobile || '').replace(/\D/g, '');
+      const existing = localSaved.find((l) => {
+        const lPhone = String(l.phone || l.mobile || '').replace(/\D/g, '');
+        return l.id === (c.customerCode || c._id) || l.mongoId === c._id || (cPhone && lPhone && cPhone === lPhone);
+      });
+      const mongoChits = Array.isArray(c.chits) ? c.chits.map((ch: any) => ({ ...ch, syncedToMongo: true })) : [];
+      const localChits = Array.isArray(existing?.chits) ? existing.chits : [];
+      const mergedChits = [...mongoChits];
+      localChits.forEach((lCh: any) => {
+        if (lCh.syncedToMongo) return;
+        const dup = mergedChits.some((mCh: any) =>
+          (lCh.id && mCh.id && String(lCh.id) === String(mCh.id)) ||
+          (lCh.groupId && mCh.groupId === lCh.groupId && String(lCh.ticketNumber || '') === String(mCh.ticketNumber || ''))
+        );
+        if (!dup) mergedChits.push(lCh);
+      });
+      const chits = mergedChits;
 
       // Calculate total paid & pending from actual chits
       const chitPendingTotal = chits.reduce((acc: number, ch: any) => {
@@ -302,11 +319,16 @@ export const DataSyncManager = {
 
     // Merge any locally added customers that haven't reached mongo yet
     const unmergedLocal = localSaved.filter((loc) => {
-      // If customer has a mongoId and we got live MongoDB data, but mongoId is missing, it was deleted!
-      if (loc.mongoId && mongoCustomers.length > 0 && !mongoCustomers.some((m) => m._id === loc.mongoId)) {
+      // If customer has a mongoId or syncedToMongo and we got live MongoDB data, but mongoId is missing, it was deleted!
+      if ((loc.mongoId || loc.syncedToMongo) && mongoFetchOk && (!loc.mongoId || !mongoCustomers.some((m) => m._id === loc.mongoId))) {
         return false;
       }
-      return !mappedMongo.some((m) => m.id === loc.id || (loc.mongoId && m.mongoId === loc.mongoId));
+      const locPhone = String(loc.phone || loc.mobile || '').replace(/\D/g, '');
+      return !mappedMongo.some((m) =>
+        m.id === loc.id ||
+        (loc.mongoId && m.mongoId === loc.mongoId) ||
+        (locPhone && String(m.phone || m.mobile || '').replace(/\D/g, '') === locPhone)
+      );
     });
 
     const deletedCustomerIds = await getDeletedCustomerIds();
@@ -513,25 +535,33 @@ export const DataSyncManager = {
     });
 
     // 2. Fetch live groups from MongoDB backend if available
+    const mongoGroupKeySet = new Set<string>();
+    let backendGroupsFetched = false;
     try {
       const baseUrl = await getActiveBaseUrl();
-      const res = await fetch(`${baseUrl}/chit-groups`);
+      const res = await fetch(`${baseUrl}/chit-groups`, {
+        headers: { 'Cache-Control': 'no-cache', Pragma: 'no-cache' },
+      });
       if (res.ok) {
         const json = await res.json();
         if (json && Array.isArray(json.data)) {
+          backendGroupsFetched = true;
           json.data.forEach((bg: any) => {
             const gId = String(bg.groupCode || bg._id || '').trim();
             const gName = String(bg.groupName || gId).trim();
+            if (gId) mongoGroupKeySet.add(normalizeGroupName(gId));
+            if (gName) mongoGroupKeySet.add(normalizeGroupName(gName));
             if (gId && !isMockGroup({ id: gId, name: gName })) {
               registerOrMergeGroup({
                 id: gId,
                 name: gName,
                 type: bg.planType,
-                value: Number(bg.value || bg.chitValue || 100000),
-                duration: Number(bg.duration || bg.durationMonths || 20),
-                members: Number(bg.members || bg.memberCount || 20),
+                value: Number(bg.value ?? bg.chitValue ?? 100000),
+                duration: Number(bg.duration ?? bg.durationMonths ?? 20),
+                members: Number(bg.members ?? bg.memberCount ?? 20),
                 status: bg.status || 'ACTIVE',
-              });
+                ...(bg._id ? { mongoId: bg._id, syncedToMongo: true } : {}),
+              } as any);
             }
           });
         }
@@ -540,7 +570,7 @@ export const DataSyncManager = {
       console.warn('Backend fetch chit-groups error:', e);
     }
 
-    // 3. Add saved custom groups from local storage
+    // 3. Add saved custom groups from local storage (prune groups deleted on MongoDB)
     const groupSources = [
       await secureStorage.getItem('mockChitGroups'),
       await secureStorage.getItem('custom_chit_groups'),
@@ -548,9 +578,14 @@ export const DataSyncManager = {
     for (const src of groupSources) {
       if (src) {
         try {
-          const customGroups: ChitGroup[] = JSON.parse(src);
+          const customGroups: any[] = JSON.parse(src);
           if (Array.isArray(customGroups)) {
             customGroups.forEach((cg) => {
+              if (backendGroupsFetched && (cg.mongoId || cg.syncedToMongo)) {
+                const nId = normalizeGroupName(cg.id);
+                const nName = normalizeGroupName(cg.name);
+                if (!mongoGroupKeySet.has(nId) && !mongoGroupKeySet.has(nName)) return;
+              }
               registerOrMergeGroup(cg);
             });
           }

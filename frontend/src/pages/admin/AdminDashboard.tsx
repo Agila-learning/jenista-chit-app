@@ -54,6 +54,7 @@ import { purgeMockData, isMockGroup, isMockCustomer, isDeletedGroup } from '../.
 import { CurrencyInput } from '../../components/common/CurrencyInput';
 import { addSystemNotification } from '../../utils/notificationsData';
 import { cascadeDeleteGroup, isGroupDeleted, isCustomerOrLeadDeleted, isSameTicket } from '../../utils/cascadeDelete';
+import { mergeCustomerChitsSafely, syncGroupsWithBackend, syncLocalCustomersToBackend } from '../../utils/serverSync';
 import {
   getStoredBankAccounts,
   resolveBankForPayment
@@ -306,8 +307,9 @@ export const AdminDashboard = () => {
       }
     }
 
+    let approvedChitsPayload: any[] | null = null;
     const updated = diskCusts.map((c: any) => {
-      if (c.id === cust.id || c.mongoId === cust.mongoId) {
+      if (c.id === cust.id || c.mongoId === cust.mongoId || (cust.mobile && c.mobile && c.mobile.replace(/\D/g, '') === cust.mobile.replace(/\D/g, ''))) {
         const chits = (Array.isArray(c.chits) && c.chits.length > 0 && c.chits[0].groupId !== 'PENDING')
           ? c.chits
           : targetGroup ? [{
@@ -328,6 +330,7 @@ export const AdminDashboard = () => {
             installmentsPaid: 0
           }] : [];
 
+        approvedChitsPayload = chits;
         return {
           ...c,
           status: 'ACTIVE',
@@ -338,6 +341,17 @@ export const AdminDashboard = () => {
       }
       return c;
     });
+
+    if (approvedChitsPayload && (cust.mongoId || cust.id || cust.customerCode || cust.mobile)) {
+      const targetId = cust.mongoId || cust.id || cust.customerCode || cust.mobile;
+      fetchClient(`/customers/${encodeURIComponent(targetId)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          status: 'ACTIVE',
+          chits: approvedChitsPayload
+        })
+      }).catch(() => { });
+    }
 
     localStorage.setItem('mockCustomers', JSON.stringify(updated));
     setCustomers(updated);
@@ -628,21 +642,38 @@ export const AdminDashboard = () => {
     window.addEventListener('groupSync', handleStorageChange);
     window.addEventListener('paymentSync', handleStorageChange);
 
-    // Fetch live prize withdrawals from MongoDB backend
+    // Fetch live prize withdrawals from MongoDB backend and sync any unsynced local claims upward
     fetchClient('/payments/withdrawals')
-      .then((res: any) => {
+      .then(async (res: any) => {
         if (res && res.data && Array.isArray(res.data)) {
           const localSaved = JSON.parse(localStorage.getItem('withdrawalRequests') || '[]');
-          const map = new Map();
-          localSaved.forEach((w: any) => {
-            if (!isCustomerOrLeadDeleted(w.customerId, w.mobile, w.customerName) && !isGroupDeleted(w.groupId, w.groupName)) {
-              map.set(w.id || `${w.customerId}_${w.groupId}`, w);
+          const backendList = res.data;
+
+          // Push any valid local-only withdrawal claims to MongoDB so all browsers see them
+          for (const lw of localSaved) {
+            if (isCustomerOrLeadDeleted(lw.customerId, lw.mobile, lw.customerName) || isGroupDeleted(lw.groupId, lw.groupName)) continue;
+            const inBackend = backendList.some((bw: any) => bw.id === lw.id || bw._id === lw.id);
+            if (!inBackend && !lw.syncedToMongo) {
+              try {
+                await fetchClient('/payments/withdrawals', {
+                  method: 'POST',
+                  body: JSON.stringify(lw)
+                });
+              } catch {}
             }
-          });
-          res.data.forEach((w: any) => {
+          }
+
+          const map = new Map();
+          backendList.forEach((w: any) => {
             if (!isCustomerOrLeadDeleted(w.customerId, w.mobile, w.customerName) && !isGroupDeleted(w.groupId, w.groupName)) {
               const k = w.id || w._id || `${w.customerId}_${w.groupId}`;
-              if (!map.has(k)) map.set(k, w);
+              map.set(k, { ...w, syncedToMongo: true });
+            }
+          });
+          localSaved.forEach((w: any) => {
+            if (!isCustomerOrLeadDeleted(w.customerId, w.mobile, w.customerName) && !isGroupDeleted(w.groupId, w.groupName)) {
+              const k = w.id || w._id || `${w.customerId}_${w.groupId}`;
+              if (!map.has(k) && !w.syncedToMongo) map.set(k, { ...w, syncedToMongo: true });
             }
           });
           const merged = Array.from(map.values());
@@ -655,57 +686,37 @@ export const AdminDashboard = () => {
     // Fetch live groups from MongoDB backend if available
     fetchClient('/chit-groups')
       .then((res: any) => {
-        if (res && res.data && Array.isArray(res.data) && res.data.length > 0) {
-          const currentSaved = (JSON.parse(localStorage.getItem('mockChitGroups') || '[]')).filter((cg: any) => !isDeletedGroup(cg) && !isMockGroup(cg));
-          const merged = [...currentSaved];
-          res.data.forEach((bg: any) => {
-            if (isDeletedGroup(bg) || isMockGroup(bg)) {
-              // Proactively clean deleted group from backend
-              fetchClient(`/chit-groups/${encodeURIComponent(bg._id || bg.groupCode || bg.groupName)}`, { method: 'DELETE' }).catch(() => { });
-              return;
-            }
-            const exists = merged.some((cg: any) =>
-              cg.id === bg._id ||
-              cg.id === bg.groupCode ||
-              cg.name === bg.groupName
-            );
-            if (!exists) {
-              merged.push({
-                id: bg.groupCode || bg._id,
-                mongoId: bg._id,
-                name: bg.groupName,
-                type: bg.planType || 'Mixed Schemes',
-                scheme: bg.planType || 'Mixed Schemes',
-                value: bg.value || 0,
-                duration: bg.duration || 20,
-                members: bg.members || 20,
-                filled: 0,
-                enrolledMembers: [],
-                status: bg.status || 'Active'
-              });
-            }
-          });
+        if (res && res.data && Array.isArray(res.data)) {
+          const currentSaved = (JSON.parse(localStorage.getItem('mockChitGroups') || '[]')).filter((cg: any) => !isMockGroup(cg));
+          const merged = syncGroupsWithBackend(res.data, currentSaved);
           localStorage.setItem('mockChitGroups', JSON.stringify(merged));
           syncAndLoadAllGroups();
         }
       })
       .catch(() => { });
 
-    // Fetch live customers from MongoDB safely without overwriting local customers
+    // Fetch live customers from MongoDB safely without overwriting unsynced local chits
     fetchClient('/customers')
       .then((res: any) => {
         if (res && res.data && Array.isArray(res.data)) {
           const localSaved = JSON.parse(localStorage.getItem('mockCustomers') || '[]');
           const mapped = res.data.map((item: any) => {
-            const local = localSaved.find((lc: any) =>
-              lc.id === (item.customerCode || item._id) ||
-              lc.mongoId === item._id ||
-              (lc.mobile && (lc.mobile === item.phone || lc.mobile === item.mobile))
-            );
-            const chits = (item.chits && item.chits.length > 0) ? item.chits : (local?.chits || []);
+            const itemPhone = (item.phone || item.mobile || '').replace(/\D/g, '');
+            const local = localSaved.find((lc: any) => {
+              const lPhone = (lc.mobile || lc.phone || '').replace(/\D/g, '');
+              return lc.id === (item.customerCode || item._id) ||
+                lc.mongoId === item._id ||
+                (itemPhone && lPhone && lPhone === itemPhone);
+            });
+            const targetSyncId = item._id || item.customerCode || item.phone;
+            const chits = mergeCustomerChitsSafely(item.chits, local?.chits, targetSyncId, {
+              id: item.customerCode || item._id,
+              mobile: item.phone || item.mobile
+            });
             return {
               id: item.customerCode || item._id,
               mongoId: item._id,
+              syncedToMongo: true,
               name: item.fullName || item.name,
               mobile: item.phone || item.mobile,
               phone: item.phone || item.mobile,
@@ -713,11 +724,11 @@ export const AdminDashboard = () => {
               branch: item.branchId?.branchName || 'Head Office',
               status: item.status || 'ACTIVE',
               activeChits: chits.length,
-              totalPaid: item.totalPaid || local?.totalPaid || 0,
-              pending: item.pending || local?.pending || 0,
+              totalPaid: Math.max(Number(item.totalPaid || 0), Number(local?.totalPaid || 0)),
+              pending: item.pending ?? local?.pending ?? 0,
               chits: chits,
-              scheme: local?.scheme || item.scheme || (local?.interestedPlan?.includes('Fix') ? 'Fixed' : local?.interestedPlan?.includes('Auc') ? 'Auction' : local?.interestedPlan?.includes('Reg') ? 'Regular' : undefined) || 'Regular',
-              interestedPlan: local?.interestedPlan || item.interestedPlan,
+              scheme: item.scheme || chits[0]?.scheme || local?.scheme || (local?.interestedPlan?.includes('Fix') ? 'Fixed' : local?.interestedPlan?.includes('Auc') ? 'Auction' : local?.interestedPlan?.includes('Reg') ? 'Regular' : undefined) || 'Regular',
+              interestedPlan: item.interestedPlan || local?.interestedPlan,
               months: local?.months || item.months || 20,
               referredBy: item.referredBy || local?.referredBy
             };
@@ -761,20 +772,28 @@ export const AdminDashboard = () => {
           // Merge local-only customers that are not yet in backend MongoDB
           const deletedIds = new Set<string>(JSON.parse(localStorage.getItem('deletedCustomerIds') || '[]'));
           const backendPhoneSet = new Set(res.data.map((i: any) => (i.phone || i.mobile || '').replace(/\D/g, '')));
-          const backendIdSet = new Set(res.data.map((i: any) => i._id || i.customerCode));
+          const backendIdSet = new Set<string>();
+          res.data.forEach((i: any) => {
+            if (i._id) backendIdSet.add(String(i._id));
+            if (i.customerCode) backendIdSet.add(String(i.customerCode));
+          });
 
           const cleanMapped = mapped.filter((c: any) => !deletedIds.has(c.id) && (!c.mongoId || !deletedIds.has(c.mongoId)));
 
           const localOnly = localSaved.filter((lc: any) => {
             if (isMockCustomer(lc)) return false;
             if (deletedIds.has(lc.id) || (lc.mongoId && deletedIds.has(lc.mongoId)) || (lc.mobile && deletedIds.has(lc.mobile))) return false;
-            // If customer was synced from MongoDB (has mongoId) but is missing from MongoDB, it was deleted in MongoDB!
-            if (lc.mongoId && !backendIdSet.has(lc.mongoId)) return false;
+            // If customer was synced from MongoDB (has mongoId or syncedToMongo) but is missing from MongoDB, it was deleted in MongoDB!
+            if ((lc.mongoId || lc.syncedToMongo) && (!lc.mongoId || !backendIdSet.has(String(lc.mongoId)))) return false;
             const normPhone = (lc.mobile || lc.phone || '').replace(/\D/g, '');
             if (normPhone && backendPhoneSet.has(normPhone)) return false;
             if (lc.id && backendIdSet.has(lc.id)) return false;
             return true;
           });
+
+          if (localOnly.length > 0) {
+            syncLocalCustomersToBackend(localOnly).catch(() => {});
+          }
 
           const combined = [...cleanMapped, ...localOnly];
 
@@ -886,8 +905,10 @@ export const AdminDashboard = () => {
     }
 
     const trimmedName = newGroupName.trim();
-    const newGroup = {
-      id: trimmedName.replace(/\s+/g, '-').toUpperCase() + '-' + Date.now().toString().slice(-4),
+    const groupCode = trimmedName.replace(/\s+/g, '-').toUpperCase() + '-' + Date.now().toString().slice(-4);
+    const newGroup: any = {
+      id: groupCode,
+      code: groupCode,
       name: trimmedName,
       type: 'Mixed Schemes',
       scheme: 'Mixed Schemes',
@@ -897,12 +918,35 @@ export const AdminDashboard = () => {
       members: 0,
       filled: 0,
       enrolledMembers: [],
-      status: 'Active'
+      status: 'Active',
+      syncedToMongo: true
     };
 
     const updatedGroups = [...chitGroups, newGroup];
     setChitGroups(updatedGroups);
     localStorage.setItem('mockChitGroups', JSON.stringify(updatedGroups));
+
+    // Persist new group to MongoDB so all browsers & devices see it
+    fetchClient('/chit-groups', {
+      method: 'POST',
+      body: JSON.stringify({
+        groupCode,
+        groupName: trimmedName,
+        planType: 'Mixed Schemes',
+        chitValue: 0,
+        durationMonths: 20,
+        memberCount: 20,
+        monthlyInstallment: 0,
+        status: 'Active'
+      })
+    }).then((res: any) => {
+      if (res?.data?._id) {
+        const current = JSON.parse(localStorage.getItem('mockChitGroups') || '[]');
+        const withId = current.map((g: any) => g.id === groupCode ? { ...g, mongoId: res.data._id, syncedToMongo: true } : g);
+        localStorage.setItem('mockChitGroups', JSON.stringify(withId));
+      }
+    }).catch(() => {});
+
     window.dispatchEvent(new Event('storage'));
     setIsAddGroupModalOpen(false);
     setNewGroupName('');
@@ -1153,7 +1197,7 @@ export const AdminDashboard = () => {
     // 4. Record new Chit in MongoDB backend so it reflects across all devices
     const targetLookupId = foundCustomer.mongoId || foundCustomer._id || foundCustomer.customerCode || foundCustomer.id || cleanMobile;
     if (targetLookupId) {
-      fetchClient(`/customers/`, {
+      fetchClient(`/customers/${encodeURIComponent(targetLookupId)}`, {
         method: 'PATCH',
         body: JSON.stringify({
           scheme: memberScheme,
@@ -1161,9 +1205,9 @@ export const AdminDashboard = () => {
         })
       }).catch(err => console.warn('Could not sync customer scheme to MongoDB:', err));
 
-      fetchClient(`/customers//chits`, {
+      fetchClient(`/customers/${encodeURIComponent(targetLookupId)}/chits`, {
         method: 'POST',
-        body: JSON.stringify(newChit),
+        body: JSON.stringify({ ...newChit, syncedToMongo: true }),
       }).catch(err => console.warn('Could not sync chit to MongoDB:', err));
     }
 
@@ -1757,7 +1801,7 @@ export const AdminDashboard = () => {
                 (targetGroupName && (ch.groupName === targetGroupName || ch.groupId === targetGroupName));
               if (!matchesGroup) return true;
               if (targetTicket && ch.ticketNumber) {
-                return String(ch.ticketNumber) !== String(targetTicket);
+                return !isSameTicket(ch.ticketNumber, targetTicket);
               }
               if (targetChitId && ch.id) {
                 return ch.id !== targetChitId;
@@ -1784,14 +1828,15 @@ export const AdminDashboard = () => {
         if (matchesGroup) {
           const remainingMembers = Array.isArray(g.enrolledMembers)
             ? g.enrolledMembers.filter((m: any) => {
-              const mTicket = m.ticketNumber;
-              if (targetTicket && mTicket) {
-                return String(mTicket) !== String(targetTicket);
-              }
               const mId = m.customerId || m.id;
               const mPhone = (m.mobile || m.phone || '').replace(/\D/g, '');
               const targetPhone = (cust.mobile || cust.phone || '').replace(/\D/g, '');
-              return mId !== targetId && !(mPhone && targetPhone && mPhone === targetPhone);
+              const isSameCust = mId === targetId || (mPhone && targetPhone && mPhone === targetPhone);
+              if (!isSameCust) return true;
+              if (targetTicket && m.ticketNumber) {
+                return !isSameTicket(m.ticketNumber, targetTicket);
+              }
+              return false;
             })
             : [];
           const newFilled = Array.isArray(g.enrolledMembers)
@@ -1814,13 +1859,32 @@ export const AdminDashboard = () => {
       const updatedMemberships = diskMemberships.filter((m: any) => {
         const matchesGroup = (targetGroupId && m.groupId === targetGroupId) || (targetGroupCode && m.groupId === targetGroupCode) || (targetGroupName && (m.groupName === targetGroupName || m.groupId === targetGroupName));
         if (!matchesGroup) return true;
-        if (targetTicket && m.ticketNumber) {
-          return String(m.ticketNumber) !== String(targetTicket);
-        }
         const mId = m.customerId || m.id;
-        return mId !== targetId;
+        const mPhone = (m.mobile || m.phone || '').replace(/\D/g, '');
+        const targetPhone = (cust.mobile || cust.phone || '').replace(/\D/g, '');
+        const isSameCust = mId === targetId || (mPhone && targetPhone && mPhone === targetPhone);
+        if (!isSameCust) return true;
+        if (targetTicket && m.ticketNumber) {
+          return !isSameTicket(m.ticketNumber, targetTicket);
+        }
+        return false;
       });
       localStorage.setItem('chitGroupMemberships', JSON.stringify(updatedMemberships));
+
+      // 3b. Record seat in deletedMemberSeats blacklist
+      try {
+        const seats = JSON.parse(localStorage.getItem('deletedMemberSeats') || '[]');
+        const newSeatEntry = {
+          groupId: String(targetGroupId || targetGroupCode || '').toLowerCase(),
+          groupName: String(targetGroupName || '').toLowerCase(),
+          customerId: String(targetId || ''),
+          mobile: String(cust.mobile || cust.phone || '').replace(/\D/g, ''),
+          ticketNumber: String(targetTicket || ''),
+          scheme: String(_chit?.scheme || cust?.scheme || '').toLowerCase().trim(),
+          deletedAt: new Date().toISOString()
+        };
+        localStorage.setItem('deletedMemberSeats', JSON.stringify([...seats, newSeatEntry]));
+      } catch {}
 
       // Keep activeGroup / selectedGroup updated in state
       const refreshedActive = updatedGroups.find((g: any) =>
@@ -1830,13 +1894,13 @@ export const AdminDashboard = () => {
         setSelectedGroup(refreshedActive);
       }
 
-      // 4. Update backend if customer exists
-      fetchClient(`/customers/${targetId}`, {
-        method: 'PATCH',
-        body: JSON.stringify({
-          chits: updatedCusts.find((c: any) => (c.id || c.customerCode) === targetId)?.chits || []
-        })
-      }).catch(() => { });
+      // 4. Delete only this specific ticket from MongoDB customer chits
+      const custParam = cust.mongoId || targetId || (cust.mobile || cust.phone || '').replace(/\D/g, '');
+      if (custParam) {
+        fetchClient(`/customers/${encodeURIComponent(custParam)}/chits?groupId=${encodeURIComponent(targetGroupId || targetGroupName || '')}&ticketNumber=${encodeURIComponent(String(targetTicket || ''))}&scheme=${encodeURIComponent(_chit?.scheme || cust?.scheme || '')}`, {
+          method: 'DELETE'
+        }).catch(() => { });
+      }
 
       window.dispatchEvent(new Event('storage'));
     };

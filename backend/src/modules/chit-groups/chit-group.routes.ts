@@ -14,6 +14,7 @@ router.get('/', ChitGroupController.getGroups);
 router.get('/:id', ChitGroupController.getGroupById);
 router.post('/', ChitGroupController.createGroup);
 router.put('/:id', ChitGroupController.createGroup);
+router.patch('/:id', ChitGroupController.createGroup);
 router.delete('/:id', ChitGroupController.deleteGroup);
 
 // Nested routes (with auth)

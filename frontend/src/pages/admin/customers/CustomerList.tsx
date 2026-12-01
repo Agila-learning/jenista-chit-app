@@ -18,6 +18,7 @@ import { fetchClient } from '../../../api/client';
 import { isMockCustomer, isMockGroup, isDeletedGroup } from '../../../utils/cleanMockData';
 import { addSystemNotification } from '../../../utils/notificationsData';
 import { cascadeDeleteCustomer, isCustomerOrLeadDeleted, isSameTicket } from '../../../utils/cascadeDelete';
+import { mergeCustomerChitsSafely, syncLocalCustomersToBackend } from '../../../utils/serverSync';
 
 export const CustomerList = () => {
   const [searchName, setSearchName] = useState('');
@@ -78,17 +79,24 @@ export const CustomerList = () => {
         }
 
         const mapped = mongoList.map((c: any) => {
-          const local = localSaved.find((lc: any) =>
-            lc.id === (c.customerCode || c._id) ||
-            lc.mongoId === c._id ||
-            (lc.phone && (lc.phone === c.phone || lc.mobile === c.phone))
-          );
-          const chits = (c.chits && c.chits.length > 0) ? c.chits : (local?.chits || []);
-          const chosenScheme = c.scheme || c.chits?.[0]?.scheme || local?.scheme || local?.chits?.[0]?.scheme || (local?.interestedPlan?.includes('Fix') ? 'Fixed' : local?.interestedPlan?.includes('Auc') ? 'Auction' : local?.interestedPlan?.includes('Reg') ? 'Regular' : undefined) || 'Regular';
+          const cPhone = (c.phone || c.mobile || '').replace(/\D/g, '');
+          const local = localSaved.find((lc: any) => {
+            const lPhone = (lc.phone || lc.mobile || '').replace(/\D/g, '');
+            return lc.id === (c.customerCode || c._id) ||
+              lc.mongoId === c._id ||
+              (cPhone && lPhone && lPhone === cPhone);
+          });
+          const targetSyncId = c._id || c.customerCode || c.phone;
+          const chits = mergeCustomerChitsSafely(c.chits, local?.chits, targetSyncId, {
+            id: c.customerCode || c._id,
+            mobile: c.phone || c.mobile
+          });
+          const chosenScheme = c.scheme || chits?.[0]?.scheme || local?.scheme || local?.chits?.[0]?.scheme || (local?.interestedPlan?.includes('Fix') ? 'Fixed' : local?.interestedPlan?.includes('Auc') ? 'Auction' : local?.interestedPlan?.includes('Reg') ? 'Regular' : undefined) || 'Regular';
 
           return {
             id: c.customerCode || c._id,
             mongoId: c._id,
+            syncedToMongo: true,
             name: c.fullName || c.name,
             phone: c.phone || c.mobile,
             mobile: c.phone || c.mobile,
@@ -97,6 +105,7 @@ export const CustomerList = () => {
             branch: c.branchId?.branchName || c.branch || 'Head Office',
             agent: c.assignedAgentId?.name || c.agent || 'System Admin',
             pending: c.pending ?? local?.pending ?? 0,
+            totalPaid: Math.max(Number(c.totalPaid || 0), Number(local?.totalPaid || 0)),
             activeChits: chits.length,
             chits: chits,
             scheme: chosenScheme,
@@ -127,13 +136,17 @@ export const CustomerList = () => {
           if (isMockCustomer(lc) || isCustomerOrLeadDeleted(lc.id, lc.mobile, lc.name)) return false;
           if (deletedIds.has(lc.id) || (lc.mongoId && deletedIds.has(lc.mongoId))) return false;
           // Only check missing from MongoDB IF backend actually returned records (never delete local when backend is offline/empty)
-          if (mongoList.length > 0 && lc.mongoId && !mongoList.some((item: any) => item._id === lc.mongoId)) return false;
+          if (mongoList.length > 0 && (lc.mongoId || lc.syncedToMongo) && (!lc.mongoId || !mongoList.some((item: any) => item._id === lc.mongoId))) return false;
           return !mongoList.some((item: any) =>
             (item._id && lc.mongoId === item._id) ||
             (item.customerCode && lc.id === item.customerCode) ||
             (item.phone && (lc.mobile === item.phone || lc.phone === item.phone))
           );
         });
+
+        if (localOnly.length > 0 && mongoList.length > 0) {
+          syncLocalCustomersToBackend(localOnly).catch(() => {});
+        }
 
         const combined = [...cleanMapped, ...localOnly];
 
@@ -423,6 +436,21 @@ export const CustomerList = () => {
       localStorage.setItem('chitGroupMemberships', JSON.stringify([...diskMemberships, newMembership]));
     } catch { }
 
+    // 4. Sync enrollment to MongoDB backend so all browsers & devices see it
+    const targetLookupId = editingCustomer.mongoId || editingCustomer._id || editingCustomer.customerCode || editingCustomer.id || editingCustomer.phone || editingCustomer.mobile;
+    if (targetLookupId) {
+      fetchClient(`/customers/${encodeURIComponent(targetLookupId)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          fullName: finalCustName,
+          name: finalCustName,
+          scheme: assignScheme,
+          status: 'ACTIVE',
+          chits: nextChits
+        })
+      }).catch(err => console.warn('Could not sync group enrollment to MongoDB:', err));
+    }
+
     window.dispatchEvent(new Event('storage'));
     setSaveSuccessMsg(`Enrolled in ${effectiveGroupName} (Ticket ${ticketNo}) successfully!`);
     setTimeout(() => setSaveSuccessMsg(null), 3000);
@@ -672,13 +700,17 @@ export const CustomerList = () => {
     localStorage.setItem('mockCustomers', JSON.stringify(updatedCustomers));
     window.dispatchEvent(new Event('storage'));
 
-    // Sync status to MongoDB backend
+    // Sync status and auto-enrolled chits to MongoDB backend
     const targetId = customer.mongoId || customer.id || customer.customerCode || customer.phone || customer.mobile;
     if (targetId) {
       try {
-        await fetchClient(`/customers/${encodeURIComponent(targetId)}/status`, {
+        const updatedCustObj = updatedCustomers.find((c: any) => c.id === customer.id || (customer.mongoId && c.mongoId === customer.mongoId));
+        await fetchClient(`/customers/${encodeURIComponent(targetId)}`, {
           method: 'PATCH',
-          body: JSON.stringify({ status: 'ACTIVE' })
+          body: JSON.stringify({
+            status: 'ACTIVE',
+            ...(Array.isArray(updatedCustObj?.chits) && updatedCustObj.chits.length > 0 ? { chits: updatedCustObj.chits } : {})
+          })
         });
       } catch (err) {
         console.warn('Backend approval sync fallback:', err);

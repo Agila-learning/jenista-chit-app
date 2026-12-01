@@ -7,9 +7,14 @@ import { Search, Filter, Layers, MoreVertical, X, Pencil, Trash2 } from 'lucide-
 import { formatCurrency } from '../../../utils/format';
 import { isMockGroup, isDeletedGroup } from '../../../utils/cleanMockData';
 import { cascadeDeleteGroup } from '../../../utils/cascadeDelete';
+import { fetchClient } from '../../../api/client';
+import { syncGroupsWithBackend } from '../../../utils/serverSync';
 
 interface ChitGroup {
   id: string;
+  mongoId?: string;
+  code?: string;
+  syncedToMongo?: boolean;
   name: string;
   type: string;
   value: number;
@@ -171,6 +176,19 @@ export const ChitGroupList = () => {
     };
 
     syncGroups();
+
+    // Sync live groups from MongoDB backend
+    fetchClient('/chit-groups')
+      .then((res: any) => {
+        if (res && res.data && Array.isArray(res.data)) {
+          const currentSaved = (JSON.parse(localStorage.getItem('mockChitGroups') || '[]')).filter((cg: any) => !isMockGroup(cg));
+          const merged = syncGroupsWithBackend(res.data, currentSaved);
+          localStorage.setItem('mockChitGroups', JSON.stringify(merged));
+          setGroups(merged);
+        }
+      })
+      .catch(() => { });
+
     window.addEventListener('storage', syncGroups);
     return () => window.removeEventListener('storage', syncGroups);
   }, []);
@@ -183,25 +201,56 @@ export const ChitGroupList = () => {
     }
 
     const chosenStartMonth = formData.startMonth || new Date().toISOString().slice(0, 7);
+    const val = parseInt(String(formData.value).replace(/\D/g, '')) || 0;
+    const dur = parseInt(formData.duration) || 20;
+    const memCount = parseInt(formData.members) || 0;
+    const groupCode = `CG-${Math.floor(Math.random() * 900) + 100}-${formData.type.charAt(0)}`;
     const newGroup: ChitGroup = {
-      id: `CG-${Math.floor(Math.random() * 900) + 100}-${formData.type.charAt(0)}`,
+      id: groupCode,
+      code: groupCode,
       name: formData.name.trim(),
       type: formData.type || 'Mixed Schemes',
-      value: parseInt(String(formData.value).replace(/\D/g, '')) || 0,
-      duration: parseInt(formData.duration) || 20,
-      members: parseInt(formData.members) || 0,
+      value: val,
+      duration: dur,
+      members: memCount,
       currentMonth: 0,
       filled: 0,
       status: 'FORMATION',
       startMonth: chosenStartMonth,
       startDate: `${chosenStartMonth}-15`,
-      firstDueDate: `${chosenStartMonth}-15`
+      firstDueDate: `${chosenStartMonth}-15`,
+      syncedToMongo: true
     };
 
     const updatedGroups = [newGroup, ...groups];
     setGroups(updatedGroups);
     localStorage.setItem('mockChitGroups', JSON.stringify(updatedGroups));
 
+    // Persist to MongoDB backend
+    fetchClient('/chit-groups', {
+      method: 'POST',
+      body: JSON.stringify({
+        groupCode,
+        groupName: newGroup.name,
+        planType: newGroup.type,
+        chitValue: val,
+        durationMonths: dur,
+        memberCount: memCount || 20,
+        monthlyInstallment: dur > 0 && val > 0 ? Math.round(val / dur) : 0,
+        startMonth: chosenStartMonth,
+        firstDueDate: `${chosenStartMonth}-15`,
+        status: 'FORMATION'
+      })
+    }).then((res: any) => {
+      if (res?.data?._id) {
+        const cur = JSON.parse(localStorage.getItem('mockChitGroups') || '[]');
+        const next = cur.map((g: any) => g.id === groupCode ? { ...g, mongoId: res.data._id, syncedToMongo: true } : g);
+        localStorage.setItem('mockChitGroups', JSON.stringify(next));
+        setGroups(next);
+      }
+    }).catch(() => {});
+
+    window.dispatchEvent(new Event('storage'));
     setIsModalOpen(false);
     setFormData({ name: '', type: 'MULTI', value: '', duration: '', members: '', startMonth: new Date().toISOString().slice(0, 7) });
   };
@@ -225,23 +274,46 @@ export const ChitGroupList = () => {
     e.preventDefault();
     if (!editingGroup) return;
     const chosenStartMonth = editFormData.startMonth || new Date().toISOString().slice(0, 7);
+    const val = parseInt(String(editFormData.value).replace(/\D/g, '')) || 0;
+    const dur = parseInt(editFormData.duration) || 0;
+    const memCount = parseInt(editFormData.members) || 0;
     const updated = groups.map(g =>
       g.id === editingGroup.id
         ? {
           ...g,
           name: editFormData.name,
           type: editFormData.type,
-          value: parseInt(String(editFormData.value).replace(/\D/g, '')) || 0,
-          duration: parseInt(editFormData.duration) || 0,
-          members: parseInt(editFormData.members) || 0,
+          value: val,
+          duration: dur,
+          members: memCount,
           startMonth: chosenStartMonth,
           startDate: `${chosenStartMonth}-15`,
-          firstDueDate: `${chosenStartMonth}-15`
+          firstDueDate: `${chosenStartMonth}-15`,
+          syncedToMongo: true
         }
         : g
     );
     setGroups(updated);
     localStorage.setItem('mockChitGroups', JSON.stringify(updated));
+
+    // Persist edit to MongoDB backend
+    const targetId = editingGroup.mongoId || editingGroup.id || editingGroup.code || editingGroup.name;
+    fetchClient(`/chit-groups/${encodeURIComponent(targetId)}`, {
+      method: 'PUT',
+      body: JSON.stringify({
+        groupCode: editingGroup.code || editingGroup.id,
+        groupName: editFormData.name.trim(),
+        planType: editFormData.type,
+        chitValue: val,
+        durationMonths: dur || 20,
+        memberCount: memCount || 20,
+        monthlyInstallment: dur > 0 && val > 0 ? Math.round(val / dur) : 0,
+        startMonth: chosenStartMonth,
+        firstDueDate: `${chosenStartMonth}-15`
+      })
+    }).catch(() => {});
+
+    window.dispatchEvent(new Event('storage'));
     setIsEditModalOpen(false);
     setEditingGroup(null);
   };

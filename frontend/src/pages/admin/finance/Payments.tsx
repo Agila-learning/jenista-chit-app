@@ -32,6 +32,7 @@ import {
 import { addSystemNotification } from '../../../utils/notificationsData';
 import { calculateFixedPlanSchedule } from '../../../utils/chitCalculations';
 import { resolveBankForPayment } from '../../../utils/bankAccountsData';
+import { mergeCustomerChitsSafely, syncLocalCustomersToBackend } from '../../../utils/serverSync';
 
 type TabType = 'VERIFICATION' | 'WITHDRAWALS';
 
@@ -149,15 +150,22 @@ export const Payments = () => {
         if (res && res.data && Array.isArray(res.data)) {
           const localSaved = JSON.parse(localStorage.getItem('mockCustomers') || '[]');
           const mapped = res.data.map((item: any) => {
-            const local = localSaved.find((lc: any) => 
-              lc.id === (item.customerCode || item._id) || 
-              lc.mongoId === item._id || 
-              (lc.mobile && (lc.mobile === item.phone || lc.mobile === item.mobile))
-            );
-            const chits = (item.chits && item.chits.length > 0) ? item.chits : (local?.chits || []);
+            const itemPhone = (item.phone || item.mobile || '').replace(/\D/g, '');
+            const local = localSaved.find((lc: any) => {
+              const lPhone = (lc.mobile || lc.phone || '').replace(/\D/g, '');
+              return lc.id === (item.customerCode || item._id) ||
+                lc.mongoId === item._id ||
+                (itemPhone && lPhone && lPhone === itemPhone);
+            });
+            const targetSyncId = item._id || item.customerCode || item.phone;
+            const chits = mergeCustomerChitsSafely(item.chits, local?.chits, targetSyncId, {
+              id: item.customerCode || item._id,
+              mobile: item.phone || item.mobile
+            });
             return {
               id: item.customerCode || item._id,
               mongoId: item._id,
+              syncedToMongo: true,
               name: item.fullName || item.name,
               mobile: item.phone || item.mobile,
               phone: item.phone || item.mobile,
@@ -167,11 +175,20 @@ export const Payments = () => {
             };
           });
           const cleanMapped = mapped.filter((item: any) => !isMockCustomer(item) && !isCustomerOrLeadDeleted(item.id, item.mobile, item.name));
+          const backendIdSet = new Set<string>();
+          res.data.forEach((i: any) => {
+            if (i._id) backendIdSet.add(String(i._id));
+            if (i.customerCode) backendIdSet.add(String(i.customerCode));
+          });
           const existingLocal = JSON.parse(localStorage.getItem('mockCustomers') || '[]');
-          const localOnly = existingLocal.filter((loc: any) => 
-            !isCustomerOrLeadDeleted(loc.id, loc.mobile, loc.name) &&
-            !cleanMapped.some((m: any) => m.id === loc.id || (loc.mongoId && m.mongoId === loc.mongoId) || (loc.customerCode && m.customerCode === loc.customerCode))
-          );
+          const localOnly = existingLocal.filter((loc: any) => {
+            if (isMockCustomer(loc) || isCustomerOrLeadDeleted(loc.id, loc.mobile, loc.name)) return false;
+            if ((loc.mongoId || loc.syncedToMongo) && (!loc.mongoId || !backendIdSet.has(String(loc.mongoId)))) return false;
+            return !cleanMapped.some((m: any) => m.id === loc.id || (loc.mongoId && m.mongoId === loc.mongoId) || (loc.customerCode && m.customerCode === loc.customerCode));
+          });
+          if (localOnly.length > 0) {
+            syncLocalCustomersToBackend(localOnly).catch(() => {});
+          }
           localStorage.setItem('mockCustomers', JSON.stringify([...cleanMapped, ...localOnly]));
         }
       })

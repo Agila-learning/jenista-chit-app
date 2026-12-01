@@ -283,11 +283,18 @@ export const CustomerProfile = () => {
       console.warn('Could not update websiteLeads status on approval:', e);
     }
 
-    // 2. Sync to MongoDB backend
+    // 2. Sync to MongoDB backend (including auto-enrolled chits if any)
     try {
-      await fetchClient(`/customers/${encodeURIComponent(customer.mongoId || targetId)}/status`, {
+      const updatedCustObj = updatedCustomers.find((c: any) => {
+        const cPhone = (c.mobile || c.phone || '').replace(/\D/g, '');
+        return c.id === targetId || c.mongoId === targetId || c.customerCode === targetId || (phone && cPhone === phone);
+      });
+      await fetchClient(`/customers/${encodeURIComponent(customer.mongoId || targetId)}`, {
         method: 'PATCH',
-        body: JSON.stringify({ status: 'ACTIVE' })
+        body: JSON.stringify({
+          status: 'ACTIVE',
+          ...(Array.isArray(updatedCustObj?.chits) && updatedCustObj.chits.length > 0 ? { chits: updatedCustObj.chits } : {})
+        })
       });
     } catch (err) {
       console.warn('Backend approval sync fallback in profile:', err);

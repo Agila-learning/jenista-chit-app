@@ -64,6 +64,10 @@ export class CustomerController {
 
       const customerCode = req.body.customerCode || `TC-${Math.floor(Math.random() * 90000) + 10000}`;
 
+      const incomingChits = Array.isArray(req.body.chits)
+        ? req.body.chits.map((ch: any) => ({ ...ch, syncedToMongo: true }))
+        : [];
+
       const customer = await Customer.create({
         ...req.body,
         customerCode,
@@ -75,7 +79,9 @@ export class CustomerController {
         email: cleanEmail || undefined,
         passwordHash,
         status: req.body.status || 'PENDING_APPROVAL',
-        kycStatus: 'PENDING',
+        kycStatus: req.body.status === 'ACTIVE' ? 'VERIFIED' : 'PENDING',
+        chits: incomingChits,
+        activeChits: incomingChits.length,
         referredBy: req.body.referredBy ? req.body.referredBy.toString().trim() : undefined,
         registeredBy: req.body.registeredBy ? req.body.registeredBy.toString().trim() : 'Self Registered',
         createdBy: req.user?.userId,
@@ -121,7 +127,8 @@ export class CustomerController {
         
       const enriched = customers.map((doc: any) => {
         const c = doc.toObject();
-        const chits = Array.isArray(c.chits) ? c.chits : [];
+        const chits = Array.isArray(c.chits) ? c.chits.map((ch: any) => ({ ...ch, syncedToMongo: true })) : [];
+        c.chits = chits;
         let computedPending = 0;
         let computedPaid = 0;
         chits.forEach((ch: any) => {
@@ -229,14 +236,10 @@ export class CustomerController {
       if (address) customer.address = address;
       if (req.body.scheme) customer.scheme = req.body.scheme;
       if (req.body.interestedPlan) customer.interestedPlan = req.body.interestedPlan;
-      if (req.body.chits) {
-        customer.chits = req.body.chits;
-        customer.markModified('chits');
-      } else if (req.body.scheme && Array.isArray(customer.chits) && customer.chits.length > 0) {
-        customer.chits[0].scheme = req.body.scheme;
-        if (req.body.interestedPlan) {
-          customer.chits[0].groupName = req.body.interestedPlan;
-        }
+      if (Array.isArray(req.body.chits)) {
+        const sanitizedChits = req.body.chits.map((ch: any) => ({ ...ch, syncedToMongo: true }));
+        customer.chits = sanitizedChits;
+        customer.activeChits = sanitizedChits.length;
         customer.markModified('chits');
       }
       if (req.body.pending !== undefined) customer.pending = req.body.pending;
@@ -615,19 +618,31 @@ export class CustomerController {
       }
 
       const existingChits = Array.isArray(customer.chits) ? customer.chits : [];
-      // Match only exact same chit ID or exact same group AND ticket number
-      let foundIndex = existingChits.findIndex((c: any) => 
-        (chit.id && c.id && String(c.id) === String(chit.id)) ||
-        (chit.groupId && c.groupId === chit.groupId && chit.ticketNumber && String(c.ticketNumber) === String(chit.ticketNumber)) ||
-        (c.groupId === 'PENDING' && existingChits.length === 1)
-      );
+      const normTicket = (t: any) => String(t || '').replace(/[^0-9]/g, '').replace(/^0+/, '') || String(t || '').trim().toLowerCase();
+      const incomingTicket = normTicket(chit.ticketNumber);
+      const incomingGroup = String(chit.groupId || chit.groupName || '').trim().toLowerCase();
+      const incomingScheme = String(chit.scheme || '').trim().toLowerCase();
+      const incomingChitWithSync = { ...chit, syncedToMongo: true };
+
+      // Match only exact same chit ID or exact same group + ticket + scheme
+      let foundIndex = existingChits.findIndex((c: any) => {
+        if (chit.id && c.id && String(c.id) === String(chit.id)) return true;
+        if (c.groupId === 'PENDING' && existingChits.length === 1) return true;
+        const cGroup = String(c.groupId || c.groupName || '').trim().toLowerCase();
+        const cTicket = normTicket(c.ticketNumber);
+        const cScheme = String(c.scheme || '').trim().toLowerCase();
+        const sameGrp = incomingGroup && (cGroup === incomingGroup || (chit.groupName && String(c.groupName || '').trim().toLowerCase() === String(chit.groupName).trim().toLowerCase()));
+        const sameTick = incomingTicket && cTicket && incomingTicket === cTicket;
+        const sameSch = !incomingScheme || !cScheme || incomingScheme === cScheme;
+        return Boolean(sameGrp && sameTick && sameSch);
+      });
 
       if (foundIndex >= 0 && foundIndex < existingChits.length) {
-        existingChits[foundIndex] = { ...existingChits[foundIndex], ...chit };
+        existingChits[foundIndex] = { ...existingChits[foundIndex], ...incomingChitWithSync };
         customer.chits = existingChits;
       } else {
         // Keep all existing chits and add the new plan/ticket for this customer
-        customer.chits = [chit, ...existingChits];
+        customer.chits = [...existingChits, incomingChitWithSync];
       }
 
       if (chit.monthlyInstallment && (!existingChits.length || foundIndex === -1)) {

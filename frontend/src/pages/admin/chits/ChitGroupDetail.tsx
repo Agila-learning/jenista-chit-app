@@ -21,6 +21,7 @@ import {
 import { resolveBankForPayment } from '../../../utils/bankAccountsData';
 import { isMockGroup, isDeletedGroup, isMockCustomer } from '../../../utils/cleanMockData';
 import { isSameTicket, cleanDigits } from '../../../utils/cascadeDelete';
+import { mergeCustomerChitsSafely, normalizeBackendGroup } from '../../../utils/serverSync';
 import { notifyPaymentSync } from '../../../utils/paymentRequestsData';
 import { useAuth } from '../../../store/AuthContext';
 import { fetchClient } from '../../../api/client';
@@ -160,6 +161,18 @@ export const ChitGroupDetail = () => {
 
     loadGroup();
 
+    // Also verify/fetch group from MongoDB backend if not cached locally on this browser
+    if (id) {
+      fetchClient(`/chit-groups/${encodeURIComponent(id)}`)
+        .then((res: any) => {
+          if (res?.data && !isMockGroup(res.data) && !isDeletedGroup(res.data)) {
+            const norm = normalizeBackendGroup(res.data);
+            setGroup((prev: any) => prev ? { ...norm, ...prev, mongoId: norm.mongoId || prev.mongoId } : norm);
+          }
+        })
+        .catch(() => {});
+    }
+
     const handleStorage = () => {
       loadGroup();
       setGroupRefreshTrigger(prev => prev + 1);
@@ -246,19 +259,26 @@ export const ChitGroupDetail = () => {
 
       mongoCustomers.forEach((mc: any) => {
         if (!isMockCustomer(mc)) {
+          const cPhone = cleanDigits(mc.phone || mc.mobile);
           const matchIdx = combined.findIndex(c => 
             c.id === (mc.customerCode || mc._id) || 
             c.mongoId === mc._id || 
-            (c.mobile && (cleanDigits(c.mobile) === cleanDigits(mc.phone || mc.mobile)))
+            (cPhone && (cleanDigits(c.mobile || c.phone) === cPhone))
           );
+          const localMatch = matchIdx !== -1 ? combined[matchIdx] : null;
+          const mergedChits = mergeCustomerChitsSafely(mc.chits, localMatch?.chits, mc._id || mc.customerCode || cPhone, {
+            id: mc.customerCode || mc._id,
+            mobile: mc.phone || mc.mobile
+          });
           const mapped = {
+            ...mc,
             id: mc.customerCode || mc._id,
             mongoId: mc._id,
+            syncedToMongo: true,
             name: mc.fullName || mc.name,
             phone: mc.phone || mc.mobile,
             mobile: mc.phone || mc.mobile,
-            chits: mc.chits || [],
-            ...mc
+            chits: mergedChits
           };
           if (matchIdx === -1) {
             combined.push(mapped);
@@ -776,7 +796,7 @@ export const ChitGroupDetail = () => {
         console.warn('Could not update mockChitGroups on collection:', err);
       }
 
-      // Sync payment to backend MongoDB customer chits so other laptops & devices see the update
+      // Sync payment & receipt to backend MongoDB so other laptops & devices see the update
       const targetMongoId = custId || collectMember.mongoId || collectMember.id;
       if (targetMongoId) {
         const targetCustObj = updatedCusts.find((c: any) => c.id === custId || c.customerCode === custId || c.mongoId === custId);
@@ -791,6 +811,23 @@ export const ChitGroupDetail = () => {
           }).catch(() => {});
         }
       }
+
+      fetchClient('/receipts', {
+        method: 'POST',
+        body: JSON.stringify({
+          receiptNo,
+          customerId: custId,
+          customerName: custName,
+          chitGroup: group.name,
+          groupName: group.name,
+          ticketNumber: String(ticketNum || ''),
+          scheme: collectMember.scheme || group.type || 'Regular',
+          amount: amt,
+          paymentMode: collectMode,
+          referenceNo: collectReference,
+          executive: user?.name || 'Administrator'
+        })
+      }).catch(() => {});
 
       notifyPaymentSync();
       window.dispatchEvent(new Event('storage'));
