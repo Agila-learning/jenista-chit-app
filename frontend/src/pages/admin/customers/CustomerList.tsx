@@ -150,13 +150,17 @@ export const CustomerList = () => {
 
         const combined = [...cleanMapped, ...localOnly];
 
-        // Self-heal with websiteLeads (ensuring all leads including Agila G are fully restored & visible)
+        // Self-heal with websiteLeads using normalized last-10 digits to prevent duplicate customer/lead rows
+        const norm10 = (p: any) => {
+          const d = String(p || '').replace(/\D/g, '');
+          return d.length >= 10 ? d.slice(-10) : d;
+        };
         activeLeads.forEach((lead: any) => {
-          const leadPhone = (lead.phone || '').replace(/\D/g, '');
+          const leadPhone = norm10(lead.phone);
           const leadName = (lead.fullName || '').trim().toLowerCase();
 
           const existingCust = combined.find((c: any) => {
-            const cPhone = (c.mobile || c.phone || '').replace(/\D/g, '');
+            const cPhone = norm10(c.mobile || c.phone);
             const cName = (c.name || c.fullName || '').trim().toLowerCase();
             return (leadPhone && cPhone && leadPhone === cPhone) || (leadName && cName && leadName === cName) || (lead.convertedCustomerId && c.id === lead.convertedCustomerId);
           });
@@ -171,15 +175,15 @@ export const CustomerList = () => {
             existingCust.interestedPlan = existingCust.interestedPlan || lead.interestedPlan || `${dScheme} Scheme`;
           } else {
             // Restore lead directly to Customer Records so admin can view, approve, and assign groups
-            const newCode = lead.convertedCustomerId || `TC-${Math.floor(10000 + Math.random() * 90000)}`;
+            const newCode = lead.convertedCustomerId || leadPhone || `TC-${Math.floor(10000 + Math.random() * 90000)}`;
             lead.convertedCustomerId = newCode;
             combined.unshift({
               id: newCode,
               customerCode: newCode,
               name: lead.fullName,
               fullName: lead.fullName,
-              phone: lead.phone,
-              mobile: lead.phone,
+              phone: leadPhone || lead.phone,
+              mobile: leadPhone || lead.phone,
               aadhar: '—',
               pan: '—',
               branch: lead.preferredBranch || 'Head Office',
@@ -194,8 +198,20 @@ export const CustomerList = () => {
           }
         });
 
-        setAllCustomers(combined);
-        localStorage.setItem('mockCustomers', JSON.stringify(combined));
+        // Final deduplication by normalized 10-digit phone or mongoId/customerCode
+        const dedupedCombinedMap = new Map<string, any>();
+        combined.forEach((c: any) => {
+          const cP = norm10(c.mobile || c.phone);
+          const dKey = cP.length >= 10 ? `p_${cP}` : (c.mongoId ? `m_${c.mongoId}` : `id_${c.id}`);
+          const prev = dedupedCombinedMap.get(dKey);
+          if (!prev || (!prev.mongoId && c.mongoId) || ((c.chits?.length || 0) > (prev.chits?.length || 0))) {
+            dedupedCombinedMap.set(dKey, c);
+          }
+        });
+        const finalCombined = Array.from(dedupedCombinedMap.values());
+
+        setAllCustomers(finalCombined);
+        localStorage.setItem('mockCustomers', JSON.stringify(finalCombined));
       } catch (err) {
         console.warn('Could not fetch customers from backend:', err);
       }
@@ -1087,7 +1103,7 @@ export const CustomerList = () => {
                     <tr key={c.id} className="hover:bg-neutral-50/70 transition-colors">
                       {/* Customer */}
                       <td className="px-4 py-3">
-                        <Link to={`/admin/customers/${c.id}`} className="font-bold text-primary-900 hover:text-primary-600 hover:underline transition-colors block text-sm">
+                        <Link to={`/admin/customers/${c.id}?returnTo=${encodeURIComponent('/admin/customers')}`} className="font-bold text-primary-900 hover:text-primary-600 hover:underline transition-colors block text-sm">
                           {c.name}
                         </Link>
                         <div className="text-[11px] text-neutral-400 font-mono mt-0.5">{c.id}</div>
@@ -1196,7 +1212,7 @@ export const CustomerList = () => {
                             <Users className="w-3 h-3 text-primary-700" />
                             <span>Groups</span>
                           </button>
-                          <Link to={`/admin/customers/${c.id}`} className="p-1 text-neutral-400 hover:text-primary-900 transition-colors" title="View Profile">
+                          <Link to={`/admin/customers/${c.id}?returnTo=${encodeURIComponent('/admin/customers')}`} className="p-1 text-neutral-400 hover:text-primary-900 transition-colors" title="View Profile">
                             <Eye className="w-3.5 h-3.5" />
                           </Link>
                           <button onClick={() => handleDeleteCustomer(c.id)} className="p-1 text-neutral-400 hover:text-danger transition-colors" title="Delete Customer">

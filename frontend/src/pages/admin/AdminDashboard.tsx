@@ -64,14 +64,37 @@ export const AdminDashboard = () => {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const { user } = useAuth();
-  const [chitGroups, setChitGroups] = useState<any[]>([]);
+  const [chitGroups, setChitGroups] = useState<any[]>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem('mockChitGroups') || '[]');
+      return Array.isArray(saved) ? saved.filter((g: any) => !isMockGroup(g) && !isDeletedGroup(g)) : [];
+    } catch {
+      return [];
+    }
+  });
   const [customers, setCustomers] = useState<any[]>([]);
 
   // Add Group Modal State
   const [isAddGroupModalOpen, setIsAddGroupModalOpen] = useState(false);
   const [newGroupName, setNewGroupName] = useState('');
 
-  const [selectedGroup, setSelectedGroup] = useState<any | null>(null);
+  const [selectedGroup, setSelectedGroup] = useState<any | null>(() => {
+    const groupParam = searchParams.get('group');
+    if (!groupParam) return null;
+    try {
+      const saved = JSON.parse(localStorage.getItem('mockChitGroups') || '[]');
+      const cleanParam = groupParam.trim().toLowerCase();
+      return Array.isArray(saved)
+        ? saved.find((g: any) =>
+            String(g.code || '').trim().toLowerCase() === cleanParam ||
+            String(g.id || '').trim().toLowerCase() === cleanParam ||
+            String(g.name || '').trim().toLowerCase() === cleanParam
+          ) || null
+        : null;
+    } catch {
+      return null;
+    }
+  });
 
   // Add Customer modal states
   const [isAddCustomerModalOpen, setIsAddCustomerModalOpen] = useState(false);
@@ -853,10 +876,12 @@ export const AdminDashboard = () => {
               !isCustomerOrLeadDeleted(l.convertedCustomerId, l.phone, l.fullName) &&
               (l.status === 'CONVERTED' || (l.fullName && l.fullName.toLowerCase().includes('agila')))
             ).forEach((lead: any) => {
-              const leadPhone = (lead.phone || '').replace(/\D/g, '');
+              const leadPhoneRaw = (lead.phone || '').replace(/\D/g, '');
+              const leadPhone = leadPhoneRaw.length >= 10 ? leadPhoneRaw.slice(-10) : leadPhoneRaw;
               const leadName = (lead.fullName || '').trim().toLowerCase();
               const alreadyExists = combined.some((c: any) => {
-                const cPhone = (c.mobile || c.phone || '').replace(/\D/g, '');
+                const cPhoneRaw = (c.mobile || c.phone || '').replace(/\D/g, '');
+                const cPhone = cPhoneRaw.length >= 10 ? cPhoneRaw.slice(-10) : cPhoneRaw;
                 const cName = (c.name || c.fullName || '').trim().toLowerCase();
                 return (cPhone && leadPhone && cPhone === leadPhone) || (cName && leadName && cName === leadName);
               });
@@ -1154,11 +1179,12 @@ export const AdminDashboard = () => {
         .map((m: any) => Number(m.ticketNumber) || 0)
     ];
     const newTicketNum = (existingGroupTickets.length > 0 ? Math.max(...existingGroupTickets) : 0) + 1;
-    const memberUniqueId = `MEM-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
-    const chitUniqueId = `CHIT-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+    const grpTag = String(selectedGroup.code || selectedGroup.id || 'GRP').replace(/[^a-zA-Z0-9-]/g, '').slice(0, 12).toUpperCase();
+    const chitUniqueId = `CHIT-${grpTag}-T${newTicketNum}-${Math.random().toString(36).substring(2, 6).toUpperCase()}`;
 
     const newChit = {
       id: chitUniqueId,
+      chitId: chitUniqueId,
       groupId: selectedGroup.id,
       groupName: selectedGroup.name,
       chitValue: val,
@@ -1175,7 +1201,8 @@ export const AdminDashboard = () => {
     };
 
     const memberRecord = {
-      id: memberUniqueId,
+      id: chitUniqueId,
+      chitId: chitUniqueId,
       customerId: foundCustomer.id,
       customerName: foundCustomer.name,
       mobile: foundCustomer.mobile || foundCustomer.phone,
@@ -1270,7 +1297,8 @@ export const AdminDashboard = () => {
         String(m.ticketNumber) === String(memberRecord.ticketNumber)
       )),
       {
-        id: memberUniqueId,
+        id: chitUniqueId,
+        chitId: chitUniqueId,
         groupId: selectedGroup.id,
         groupName: selectedGroup.name,
         customerId: memberRecord.customerId,
@@ -1396,9 +1424,13 @@ export const AdminDashboard = () => {
       const tInstallment = Number(m.monthlyInstallment) || (tDuration > 0 ? Math.round(tChitValue / tDuration) : 5000);
       const resolvedScheme = m.scheme || fullCust?.scheme || 'Regular';
 
+      const resolvedChitId = (cleanChitId && !cleanChitId.startsWith('MEM-'))
+        ? cleanChitId
+        : `CHIT-${String(activeGroup.code || activeGroup.id || 'GRP').replace(/[^a-zA-Z0-9-]/g, '').slice(0, 12).toUpperCase()}-T${cleanTick}-${cId.slice(-4).toUpperCase()}`;
+
       ticketRosterMap.set(seatKey, {
         id: cId,
-        chitId: cleanChitId || undefined,
+        chitId: resolvedChitId,
         customerCode: fullCust?.customerCode || m.customerId,
         mongoId: fullCust?.mongoId || fullCust?._id,
         name: fullCust?.name || fullCust?.fullName || m.customerName || 'Customer',
@@ -2046,7 +2078,7 @@ export const AdminDashboard = () => {
             <button
               onClick={handleBackToGroups}
               className="p-2.5 bg-slate-50 border border-slate-200 hover:bg-slate-100 rounded-xl transition-colors shrink-0 shadow-2xs mt-0.5 sm:mt-0"
-              title="Back to Dashboard"
+              title={searchParams.get('view') === 'GROUPS' ? 'Back to All Groups' : 'Back to Dashboard'}
             >
               <ArrowLeft className="w-5 h-5 text-slate-700" />
             </button>
@@ -2302,8 +2334,9 @@ export const AdminDashboard = () => {
                           paymentStartsFrom = !isNaN(joinDateObj.getTime()) ? joinDateObj.toLocaleDateString('en-IN', { month: 'short', year: 'numeric' }) : '—';
                         }
 
-                        const scheduleUrl = `/admin/customers/${custTargetId}/schedule?group=${encodeURIComponent(groupIdentifier)}${cleanTkt ? `&ticket=${encodeURIComponent(cleanTkt)}` : ''}${rowChitId ? `&chitId=${encodeURIComponent(rowChitId)}` : ''}`;
-                        const profileUrl = `/admin/customers/${custTargetId}?group=${encodeURIComponent(groupIdentifier)}${cleanTkt ? `&ticket=${encodeURIComponent(cleanTkt)}` : ''}${rowChitId ? `&chitId=${encodeURIComponent(rowChitId)}` : ''}`;
+                        const currentGroupReturnUrl = `/admin/dashboard?view=GROUPS&group=${encodeURIComponent(String(activeGroup.code || activeGroup.id || activeGroup.name))}`;
+                        const scheduleUrl = `/admin/customers/${custTargetId}/schedule?group=${encodeURIComponent(groupIdentifier)}${cleanTkt ? `&ticket=${encodeURIComponent(cleanTkt)}` : ''}${rowChitId ? `&chitId=${encodeURIComponent(rowChitId)}` : ''}&returnTo=${encodeURIComponent(currentGroupReturnUrl)}`;
+                        const profileUrl = `/admin/customers/${custTargetId}?group=${encodeURIComponent(groupIdentifier)}${cleanTkt ? `&ticket=${encodeURIComponent(cleanTkt)}` : ''}${rowChitId ? `&chitId=${encodeURIComponent(rowChitId)}` : ''}&returnTo=${encodeURIComponent(currentGroupReturnUrl)}`;
 
                         return (
                           <tr key={rowChitId || `${c.id}_t${cleanTkt}_${chit?.scheme || ''}`} className="hover:bg-slate-50/70 transition-colors">
@@ -2316,7 +2349,14 @@ export const AdminDashboard = () => {
                                   <span className="font-mono text-slate-400">#{cleanTkt || '—'}</span>
                                   <span>{c.name}</span>
                                 </div>
-                                <div className="text-[10px] text-slate-400 font-mono">ID: {c.id}</div>
+                                <div className="text-[10px] text-slate-500 font-mono flex items-center gap-1.5 mt-0.5">
+                                  {rowChitId && (
+                                    <span className="font-bold text-slate-700 bg-slate-100 px-1.5 py-0.2 rounded border border-slate-200">
+                                      {rowChitId}
+                                    </span>
+                                  )}
+                                  <span>Cust: {c.id}</span>
+                                </div>
                               </button>
                             </td>
                             <td className="px-5 py-3 text-xs font-medium text-slate-700">
@@ -2597,29 +2637,38 @@ export const AdminDashboard = () => {
                           </td>
                           <td className="px-5 py-3 text-center">
                             <div className="flex items-center justify-center gap-1.5">
-                              {!m.isPaid ? (
-                                <button
-                                  onClick={() => navigate(`/admin/customers/${m.customerId}?group=${encodeURIComponent(groupIdentifier)}&payMonth=${selectedMonthForTracking}`)}
-                                  className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-lg shadow-2xs inline-flex items-center gap-1 transition-all active:scale-95"
-                                  title="Record payment for this customer"
-                                >
-                                  <CreditCard className="w-3 h-3" />
-                                  <span>Collect</span>
-                                </button>
-                              ) : (
-                                <button
-                                  onClick={() => navigate(`/admin/customers/${m.customerId}?group=${encodeURIComponent(groupIdentifier)}`)}
-                                  className="px-2.5 py-1 bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 text-xs font-medium rounded-lg shadow-2xs"
-                                >
-                                  Passbook
-                                </button>
-                              )}
-                              <button
-                                onClick={() => navigate(`/admin/customers/${m.customerId}/schedule?group=${encodeURIComponent(groupIdentifier)}`)}
-                                className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold rounded-lg transition-colors"
-                              >
-                                Chart &rarr;
-                              </button>
+                              {(() => {
+                                const tab2ReturnUrl = `/admin/dashboard?view=GROUPS&group=${encodeURIComponent(String(activeGroup.code || activeGroup.id || activeGroup.name))}`;
+                                const tab2CleanTkt = String(m.ticketNumber || '').replace(/^#+/, '');
+                                const tab2Qs = `group=${encodeURIComponent(groupIdentifier)}${tab2CleanTkt ? `&ticket=${encodeURIComponent(tab2CleanTkt)}` : ''}&returnTo=${encodeURIComponent(tab2ReturnUrl)}`;
+                                return (
+                                  <>
+                                    {!m.isPaid ? (
+                                      <button
+                                        onClick={() => navigate(`/admin/customers/${m.customerId}?${tab2Qs}&payMonth=${selectedMonthForTracking}`)}
+                                        className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-lg shadow-2xs inline-flex items-center gap-1 transition-all active:scale-95"
+                                        title="Record payment for this customer"
+                                      >
+                                        <CreditCard className="w-3 h-3" />
+                                        <span>Collect</span>
+                                      </button>
+                                    ) : (
+                                      <button
+                                        onClick={() => navigate(`/admin/customers/${m.customerId}?${tab2Qs}`)}
+                                        className="px-2.5 py-1 bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 text-xs font-medium rounded-lg shadow-2xs"
+                                      >
+                                        Passbook
+                                      </button>
+                                    )}
+                                    <button
+                                      onClick={() => navigate(`/admin/customers/${m.customerId}/schedule?${tab2Qs}`)}
+                                      className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold rounded-lg transition-colors"
+                                    >
+                                      Chart &rarr;
+                                    </button>
+                                  </>
+                                );
+                              })()}
                             </div>
                           </td>
                         </tr>

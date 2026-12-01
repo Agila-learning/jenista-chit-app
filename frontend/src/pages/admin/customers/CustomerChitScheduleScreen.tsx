@@ -684,6 +684,11 @@ export const CustomerChitScheduleScreen = () => {
   const isCustomerView = !isOnAdminRoute && user?.role === 'CUSTOMER';
 
   const handleBackNavigation = () => {
+    const returnTo = searchParams.get('returnTo');
+    if (returnTo) {
+      navigate(returnTo);
+      return;
+    }
     if (window.history.state && window.history.state.idx > 0) {
       navigate(-1);
     } else if (window.history.length > 1) {

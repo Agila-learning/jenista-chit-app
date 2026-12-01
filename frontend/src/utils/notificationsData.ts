@@ -532,6 +532,11 @@ export const deleteAnnouncement = async (id: string): Promise<void> => {
 
 // --- Website Leads Operations ---
 
+const normPhone10 = (p: any): string => {
+  const digits = String(p || '').replace(/\D/g, '');
+  return digits.length >= 10 ? digits.slice(-10) : digits;
+};
+
 export const getStoredLeads = (): WebsiteLead[] => {
   try {
     const raw = localStorage.getItem('websiteLeads');
@@ -573,23 +578,24 @@ export const getStoredLeads = (): WebsiteLead[] => {
       const dedupMap = new Map<string, WebsiteLead>();
       parsed
         .filter(l => {
-          const pDigits = String(l.phone || '').replace(/\D/g, '');
+          const pDigits = normPhone10(l.phone);
           if (deletedIds.has(l.id)) return false;
           if (l.convertedCustomerId && deletedIds.has(l.convertedCustomerId)) return false;
-          if (pDigits && deletedIds.has(pDigits)) return false;
+          if (pDigits && (deletedIds.has(pDigits) || deletedIds.has(`91${pDigits}`))) return false;
           return true;
         })
         .forEach(l => {
-          const pDigits = String(l.phone || '').replace(/\D/g, '');
+          const pDigits = normPhone10(l.phone);
           const cleanName = String(l.fullName || '').trim().toLowerCase();
           const key = pDigits.length >= 10 ? `p_${pDigits}` : (cleanName ? `n_${cleanName}` : `id_${l.id}`);
           const prev = dedupMap.get(key);
           if (!prev) {
-            dedupMap.set(key, l);
+            dedupMap.set(key, pDigits.length >= 10 ? { ...l, phone: pDigits } : l);
           } else {
             const winner = l.status === 'CONVERTED' || !prev.convertedCustomerId ? { ...prev, ...l } : { ...l, ...prev };
             if (prev.status === 'CONVERTED' || l.status === 'CONVERTED') winner.status = 'CONVERTED';
             winner.convertedCustomerId = prev.convertedCustomerId || l.convertedCustomerId;
+            if (pDigits.length >= 10) winner.phone = pDigits;
             dedupMap.set(key, winner);
           }
         });
@@ -607,12 +613,12 @@ export const getStoredLeads = (): WebsiteLead[] => {
 
 export const saveWebsiteLead = (lead: Omit<WebsiteLead, 'id' | 'submittedAt' | 'status'>): WebsiteLead => {
   const current = getStoredLeads();
-  const cleanPhone = String(lead.phone || '').replace(/\D/g, '');
+  const cleanPhone = normPhone10(lead.phone);
   const cleanName = String(lead.fullName || '').trim().toLowerCase();
 
   // Strictly deduplicate by 10-digit phone or normalized name so double-entry never creates duplicate leads
   const existingIdx = current.findIndex(existing => {
-    const ePhone = String(existing.phone || '').replace(/\D/g, '');
+    const ePhone = normPhone10(existing.phone);
     const eName = String(existing.fullName || '').trim().toLowerCase();
     if (cleanPhone.length >= 10 && ePhone.length >= 10) return ePhone === cleanPhone;
     return Boolean(cleanName && eName && cleanName === eName);
@@ -622,6 +628,7 @@ export const saveWebsiteLead = (lead: Omit<WebsiteLead, 'id' | 'submittedAt' | '
     const updatedLead: WebsiteLead = {
       ...current[existingIdx],
       ...lead,
+      phone: cleanPhone.length >= 10 ? cleanPhone : (lead.phone || current[existingIdx].phone),
       id: current[existingIdx].id,
       status: current[existingIdx].status,
       convertedCustomerId: current[existingIdx].convertedCustomerId,
@@ -636,6 +643,7 @@ export const saveWebsiteLead = (lead: Omit<WebsiteLead, 'id' | 'submittedAt' | '
 
   const newLead: WebsiteLead = {
     ...lead,
+    phone: cleanPhone.length >= 10 ? cleanPhone : lead.phone,
     id: `LEAD-${Date.now().toString().slice(-5)}-${Math.random().toString(36).substring(2, 5).toUpperCase()}`,
     submittedAt: new Date().toISOString(),
     status: 'NEW'

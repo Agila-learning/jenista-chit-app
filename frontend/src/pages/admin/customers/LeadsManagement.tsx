@@ -35,14 +35,18 @@ export const LeadsManagement: React.FC = () => {
   const loadData = () => {
     let rawLeads = getStoredLeads();
 
-    // 1. Initial deduplication of stored leads by clean phone, name or ID
+    // 1. Initial deduplication of stored leads by normalized last-10 phone, name or ID
+    const normPhone = (p: any) => {
+      const d = String(p || '').replace(/\D/g, '');
+      return d.length >= 10 ? d.slice(-10) : d;
+    };
     const seenMap = new Map<string, WebsiteLead>();
     rawLeads.forEach((l: any) => {
-      const cleanPhone = (l.phone || '').replace(/\D/g, '');
+      const cleanPhone = normPhone(l.phone);
       const cleanName = (l.fullName || '').trim().toLowerCase();
       const dedupKey = cleanPhone ? `p_${cleanPhone}` : cleanName ? `n_${cleanName}` : `id_${l.id}`;
       if (!seenMap.has(dedupKey)) {
-        seenMap.set(dedupKey, l);
+        seenMap.set(dedupKey, cleanPhone ? { ...l, phone: cleanPhone } : l);
       } else {
         const existing = seenMap.get(dedupKey)!;
         // Merge so converted status and customer ID are retained
@@ -50,6 +54,7 @@ export const LeadsManagement: React.FC = () => {
           seenMap.set(dedupKey, {
             ...existing,
             ...l,
+            phone: cleanPhone || existing.phone,
             status: 'CONVERTED',
             convertedCustomerId: l.convertedCustomerId || existing.convertedCustomerId
           });
@@ -64,15 +69,15 @@ export const LeadsManagement: React.FC = () => {
       const deletedIds = new Set<string>(JSON.parse(localStorage.getItem('deletedCustomerIds') || '[]'));
 
       customers.forEach((c: any) => {
-        const cPhone = (c.mobile || c.phone || '').replace(/\D/g, '');
+        const cPhone = normPhone(c.mobile || c.phone);
         const cName = (c.name || c.fullName || '').trim();
         const cId = c.id || c.customerCode;
         if (!cPhone && !cName) return;
-        if (deletedIds.has(cId) || (c.mongoId && deletedIds.has(c.mongoId))) return;
+        if (deletedIds.has(cId) || (c.mongoId && deletedIds.has(c.mongoId)) || (cPhone && deletedIds.has(cPhone))) return;
 
         // If this customer phone/name already in leads, sync their status and convertedCustomerId
         const matchedLeadIndex = storedLeads.findIndex((l: any) => {
-          const lPhone = (l.phone || '').replace(/\D/g, '');
+          const lPhone = normPhone(l.phone);
           const lName = (l.fullName || '').trim().toLowerCase();
           return (cPhone && lPhone && cPhone === lPhone) || (cName && lName && cName.toLowerCase() === lName) || (l.convertedCustomerId && l.convertedCustomerId === cId);
         });
@@ -116,13 +121,13 @@ export const LeadsManagement: React.FC = () => {
       // Final deduplication before saving
       const finalDedup = new Map<string, WebsiteLead>();
       storedLeads.forEach(l => {
-        const cleanP = (l.phone || '').replace(/\D/g, '');
+        const cleanP = normPhone(l.phone);
         const cleanN = (l.fullName || '').trim().toLowerCase();
         const key = cleanP ? `p_${cleanP}` : cleanN ? `n_${cleanN}` : `id_${l.id}`;
         if (!finalDedup.has(key)) {
-          finalDedup.set(key, l);
+          finalDedup.set(key, cleanP ? { ...l, phone: cleanP } : l);
         } else if (l.status === 'CONVERTED') {
-          finalDedup.set(key, l);
+          finalDedup.set(key, cleanP ? { ...l, phone: cleanP } : l);
         }
       });
       storedLeads = Array.from(finalDedup.values());

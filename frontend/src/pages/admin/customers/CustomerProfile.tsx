@@ -1830,8 +1830,14 @@ export const CustomerProfile = () => {
             <button
               type="button"
               onClick={() => {
-                if (window.history.length > 1) navigate(-1);
-                else navigate('/admin/customers');
+                const returnTo = searchParams.get('returnTo');
+                if (returnTo) {
+                  navigate(returnTo);
+                } else if (window.history.length > 1) {
+                  navigate(-1);
+                } else {
+                  navigate('/admin/customers');
+                }
               }}
               className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs border border-slate-200 transition-colors cursor-pointer mr-1"
               title="Back to previous page"
@@ -1967,7 +1973,7 @@ export const CustomerProfile = () => {
                     next.delete('chitGroup');
                     next.delete('groupId');
                     return next;
-                  });
+                  }, { replace: true });
                 }}
                 className={cn(
                   "px-3 py-1.5 rounded-lg text-xs font-bold transition-all border",
@@ -1992,7 +1998,7 @@ export const CustomerProfile = () => {
                         const next = new URLSearchParams(prev);
                         next.set('group', grpId);
                         return next;
-                      });
+                      }, { replace: true });
                     }}
                     className={cn(
                       "px-3 py-1.5 rounded-lg text-xs font-bold transition-all border flex items-center gap-1",
@@ -2236,7 +2242,7 @@ export const CustomerProfile = () => {
                       next.delete('chitGroup');
                       next.delete('groupId');
                       return next;
-                    });
+                    }, { replace: true });
                   }}
                   className="text-xs font-bold text-primary-700 hover:text-primary-900 bg-primary-50 px-3 py-1.5 rounded-lg border border-primary-200"
                 >
@@ -2432,7 +2438,7 @@ export const CustomerProfile = () => {
                         next.delete('chitGroup');
                         next.delete('groupId');
                         return next;
-                      });
+                      }, { replace: true });
                     }}
                     className="text-xs font-bold text-primary-700 hover:text-primary-900 bg-primary-50 px-3 py-1.5 rounded-lg border border-primary-200"
                   >

@@ -173,7 +173,23 @@ export const Topbar = ({ onMenuClick, onOpenQuickActions, onOpenShortcutGuide }:
   const adminName = user?.name || 'Santy Y';
   const adminInitials = adminName.slice(0, 2).toUpperCase();
 
-  const isNotRoot = location.pathname !== '/admin/dashboard' && location.pathname !== '/staff/dashboard';
+  const isNotRoot = (location.pathname !== '/admin/dashboard' && location.pathname !== '/staff/dashboard') || Boolean(location.search);
+
+  const handleTopbarBack = () => {
+    const params = new URLSearchParams(location.search);
+    const returnTo = params.get('returnTo');
+    if (returnTo) {
+      navigate(returnTo);
+      return;
+    }
+    if (location.pathname === '/admin/dashboard' && params.get('group')) {
+      params.delete('group');
+      const nextSearch = params.toString();
+      navigate(`/admin/dashboard${nextSearch ? `?${nextSearch}` : ''}`);
+      return;
+    }
+    navigate(-1);
+  };
 
   return (
     <header className="h-16 bg-white border-b border-slate-200/80 px-4 sm:px-6 flex items-center justify-between shrink-0 relative z-30 shadow-2xs">
@@ -183,7 +199,7 @@ export const Topbar = ({ onMenuClick, onOpenQuickActions, onOpenShortcutGuide }:
         {isNotRoot && (
           <button
             type="button"
-            onClick={() => navigate(-1)}
+            onClick={handleTopbarBack}
             className="p-2 rounded-xl text-slate-600 hover:text-slate-900 hover:bg-slate-100 transition-colors shrink-0 flex items-center gap-1 font-semibold text-xs border border-slate-200"
             title="Go Back"
           >

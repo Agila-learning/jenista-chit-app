@@ -1523,22 +1523,27 @@ export const ChitGroupDetail = () => {
                         const memberInstallment = Number(m.monthlyInstallment) || installmentPerMember;
 
                         return (
-                          <tr key={`${m.ticketNumber}_${idx}`} className="hover:bg-slate-50/70 transition-colors">
+                          <tr key={m.chitId || m.id || `${m.customerId}_${m.ticketNumber}_${idx}`} className="hover:bg-slate-50/70 transition-colors">
                             <td className="p-3.5 font-black text-slate-900 font-mono text-sm">
-                              #{m.ticketNumber}
+                              #{String(m.ticketNumber || '').replace(/^#+/, '')}
                             </td>
                             <td className="p-3.5">
                               <div className="flex items-center gap-3">
                                 <img src={m.customerImage} className="w-8 h-8 rounded-full border border-slate-200 shrink-0" alt="" />
                                 <div>
                                   <Link
-                                    to={`/admin/customers/${m.customerId}/schedule?group=${encodeURIComponent(group.name || group.id)}`}
+                                    to={`/admin/customers/${m.customerId}/schedule?group=${encodeURIComponent(group.name || group.id)}&ticket=${encodeURIComponent(String(m.ticketNumber || '').replace(/^#+/, ''))}&chitId=${encodeURIComponent(m.chitId || m.id || '')}&returnTo=${encodeURIComponent(`/admin/chit-groups/${group.id || group.code}`)}`}
                                     className="font-bold text-slate-900 hover:text-blue-700 hover:underline transition-colors block text-xs sm:text-sm"
                                   >
                                     {m.customerName}
                                   </Link>
-                                  <div className="text-[11px] text-slate-400 font-mono">
-                                    ID: {m.customerId} {m.mobile && `• 📞 ${m.mobile}`}
+                                  <div className="text-[11px] text-slate-500 font-mono flex flex-wrap items-center gap-1.5">
+                                    {(m.chitId || m.id) && (
+                                      <span className="font-bold text-slate-700 bg-slate-100 px-1.5 py-0.2 rounded border border-slate-200">
+                                        {m.chitId || m.id}
+                                      </span>
+                                    )}
+                                    <span>Cust ID: {m.customerId} {m.mobile && `• 📞 ${m.mobile}`}</span>
                                   </div>
                                 </div>
                               </div>
