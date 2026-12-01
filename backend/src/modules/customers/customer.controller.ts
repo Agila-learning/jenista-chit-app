@@ -833,9 +833,11 @@ export class CustomerController {
       const cleanTicketNumber = ticketNumber ? String(ticketNumber).replace(/[^0-9]/g, '').replace(/^0+/, '').trim() : '';
       const cleanGroupId = groupId ? String(groupId).trim().toLowerCase() : '';
       const cleanScheme = scheme ? String(scheme).trim().toLowerCase() : '';
-      const cleanChitId = chitId ? String(chitId).trim() : '';
+      const rawChitId = chitId ? String(chitId).trim() : '';
+      const isPhoneOrPlaceholder = !rawChitId || rawChitId.startsWith('MEM-') || /^\+?\d{10,13}$/.test(rawChitId);
+      const cleanChitId = isPhoneOrPlaceholder ? '' : rawChitId;
 
-      // Safety guard: NEVER allow deletion without a specific chitId OR (groupId + ticketNumber)
+      // Safety guard: NEVER allow deletion without a specific real chitId OR (groupId + ticketNumber)
       if (!cleanChitId && (!cleanGroupId || !cleanTicketNumber)) {
         return res.status(400).json({
           success: false,
@@ -863,16 +865,12 @@ export class CustomerController {
 
       const existingChits = Array.isArray(customer.chits) ? customer.chits : [];
       const removedChits: any[] = [];
+      const usableChitId = (cleanChitId && cleanChitId !== customer.customerCode && cleanChitId !== customer.phone && cleanChitId !== String(customer._id))
+        ? cleanChitId
+        : '';
 
-      const updatedChits = existingChits.filter((c: any) => {
-        if (cleanChitId) {
-          if (c.chitId === cleanChitId || c.id === cleanChitId || String(c._id || '') === cleanChitId) {
-            removedChits.push(c);
-            return false;
-          }
-          return true;
-        }
-
+      const matchesGroupTicketScheme = (c: any) => {
+        if (!cleanGroupId || !cleanTicketNumber) return false;
         const cGroupId = String(c.groupId || c.groupName || '').trim().toLowerCase();
         const cGroupName = String(c.groupName || '').trim().toLowerCase();
         const cTicket = String(c.ticketNumber || '').replace(/[^0-9]/g, '').replace(/^0+/, '').trim();
@@ -881,8 +879,26 @@ export class CustomerController {
         const matchGroup = cGroupId === cleanGroupId || cGroupName === cleanGroupId;
         const matchTicket = cTicket === cleanTicketNumber;
         const matchScheme = !cleanScheme || !cScheme || cScheme === cleanScheme;
+        return matchGroup && matchTicket && matchScheme;
+      };
 
-        if (matchGroup && matchTicket && matchScheme) {
+      // Try exact real chitId match first; if zero chits had that exact ID (legacy records lacking stored chitId), remove ONLY 1 matching (group+ticket+scheme)
+      const hasExactIdMatch = usableChitId
+        ? existingChits.some((c: any) => c.chitId === usableChitId || c.id === usableChitId || String(c._id || '') === usableChitId)
+        : false;
+
+      let removedOneFallback = false;
+      const updatedChits = existingChits.filter((c: any) => {
+        if (hasExactIdMatch) {
+          if (c.chitId === usableChitId || c.id === usableChitId || String(c._id || '') === usableChitId) {
+            removedChits.push(c);
+            return false;
+          }
+          return true;
+        }
+
+        if (!removedOneFallback && matchesGroupTicketScheme(c)) {
+          removedOneFallback = true;
           removedChits.push(c);
           return false;
         }

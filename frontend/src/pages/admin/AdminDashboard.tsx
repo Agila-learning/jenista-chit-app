@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Users,
@@ -55,6 +55,7 @@ import { CurrencyInput } from '../../components/common/CurrencyInput';
 import { addSystemNotification } from '../../utils/notificationsData';
 import { cascadeDeleteGroup, isGroupDeleted, isCustomerOrLeadDeleted, isSameTicket, isWithdrawalDeleted, cascadeDeleteWithdrawalRequest } from '../../utils/cascadeDelete';
 import { mergeCustomerChitsSafely, syncGroupsWithBackend, syncLocalCustomersToBackend } from '../../utils/serverSync';
+import { isRealChitId, buildSeatCompositeKey, normalizePhone10, doesTxnMatchSeat } from '../../utils/seatKey';
 import {
   getStoredBankAccounts,
   resolveBankForPayment
@@ -103,6 +104,8 @@ export const AdminDashboard = () => {
   const [verificationCustomer, setVerificationCustomer] = useState<any | null>(null);
   const [searchError, setSearchError] = useState<string | null>(null);
   const [isSearchingCustomer, setIsSearchingCustomer] = useState(false);
+  const [isEnrolling, setIsEnrolling] = useState(false);
+  const isEnrollingRef = useRef(false);
   const [customChitValue, setCustomChitValue] = useState('');
   const [customerEnrollScheme, setCustomerEnrollScheme] = useState('Regular');
   const [customerEnrollMonths, setCustomerEnrollMonths] = useState('20');
@@ -541,27 +544,41 @@ export const AdminDashboard = () => {
 
       // 4. Accurately resolve and sync enrolled members for each unique group
       // When syncedToMongo is true, MongoDB is the authoritative baseline so all browsers match.
-      const normalizeTicketStr = (t: any) => String(t || '1').replace(/[^0-9]/g, '').replace(/^0+/, '') || String(t || '1').trim().toLowerCase();
-      const canonicalSeatKey = (chitIdVal: any, custIdOrPhone: any, ticketVal: any, schemeVal: any) => {
-        const cleanChit = String(chitIdVal || '').trim();
-        if (cleanChit && !cleanChit.startsWith('MEM-')) return `ID:${cleanChit}`;
-        const cKey = String(custIdOrPhone || 'MEM').trim().toLowerCase();
-        const tKey = normalizeTicketStr(ticketVal);
-        const sKey = String(schemeVal || 'regular').trim().toLowerCase();
-        return `${cKey}::t${tKey}::${sKey}`;
-      };
-
       const finalGroups = uniqueGroups.map((g: any) => {
         const enrolledMap = new Map<string, any>();
+        const compositeToKey = new Map<string, string>();
+
+        const upsertEnrolled = (m: any) => {
+          const cleanMPhone = normalizePhone10(m.mobile || m.phone);
+          const custRef = m.customerId || cleanMPhone || m.mobile || m.phone;
+          const compKey = buildSeatCompositeKey(custRef, m.ticketNumber || '1', m.scheme || g.scheme);
+          const rawChitId = m.chitId || m.id;
+          const hasRealId = isRealChitId(rawChitId, m.customerId, m.mobile || m.phone);
+
+          if (hasRealId) {
+            const idKey = `ID:${String(rawChitId).trim()}`;
+            // If an earlier non-ID legacy entry exists for the exact same composite seat, upgrade it cleanly
+            const prevCompKey = compositeToKey.get(compKey);
+            if (prevCompKey && prevCompKey !== idKey && prevCompKey.startsWith('COMP:')) {
+              enrolledMap.delete(prevCompKey);
+            }
+            if (!enrolledMap.has(idKey)) {
+              enrolledMap.set(idKey, { ...m, id: String(rawChitId).trim(), chitId: String(rawChitId).trim() });
+            }
+            compositeToKey.set(compKey, idKey);
+          } else {
+            if (!compositeToKey.has(compKey)) {
+              const cMapKey = `COMP:${compKey}`;
+              enrolledMap.set(cMapKey, m);
+              compositeToKey.set(compKey, cMapKey);
+            }
+          }
+        };
 
         // 1. Existing enrolledMembers (authoritative from MongoDB when syncedToMongo is true)
         if (Array.isArray(g.enrolledMembers)) {
           g.enrolledMembers.forEach((m: any) => {
-            if (!isMockCustomer(m)) {
-              const cleanMPhone = (m.mobile || m.phone || '').replace(/\D/g, '');
-              const seatKey = canonicalSeatKey(m.chitId || m.id, m.customerId || cleanMPhone, m.ticketNumber, m.scheme || g.scheme);
-              enrolledMap.set(seatKey, m);
-            }
+            if (!isMockCustomer(m)) upsertEnrolled(m);
           });
         }
 
@@ -575,23 +592,19 @@ export const AdminDashboard = () => {
                 m.groupId === g.name ||
                 m.groupName === g.id;
               if (matches) {
-                const cleanMPhone = (m.mobile || m.phone || '').replace(/\D/g, '');
-                const seatKey = canonicalSeatKey(m.chitId, m.customerId || cleanMPhone, m.ticketNumber, m.scheme || g.scheme);
-                if (!enrolledMap.has(seatKey)) {
-                  enrolledMap.set(seatKey, {
-                    id: m.chitId || m.id || seatKey,
-                    chitId: m.chitId,
-                    customerId: m.customerId,
-                    customerName: m.customerName,
-                    mobile: m.mobile || m.phone,
-                    ticketNumber: m.ticketNumber || String(enrolledMap.size + 1),
-                    scheme: m.scheme || g.scheme || 'Regular',
-                    chitValue: m.chitValue || g.value,
-                    monthlyInstallment: m.monthlyInstallment || g.customerChitAmount,
-                    duration: m.duration || m.months || g.duration || 20,
-                    paymentStatus: m.paymentStatus || 'DUE'
-                  });
-                }
+                upsertEnrolled({
+                  id: m.chitId || m.id,
+                  chitId: m.chitId,
+                  customerId: m.customerId,
+                  customerName: m.customerName,
+                  mobile: m.mobile || m.phone,
+                  ticketNumber: m.ticketNumber || String(enrolledMap.size + 1),
+                  scheme: m.scheme || g.scheme || 'Regular',
+                  chitValue: m.chitValue || g.value,
+                  monthlyInstallment: m.monthlyInstallment || g.customerChitAmount,
+                  duration: m.duration || m.months || g.duration || 20,
+                  paymentStatus: m.paymentStatus || 'DUE'
+                });
               }
             }
           });
@@ -608,23 +621,19 @@ export const AdminDashboard = () => {
               ch.groupName === g.id
             );
             matchingChits.forEach((matchedChit: any) => {
-              const cleanCPhone = (c.mobile || c.phone || '').replace(/\D/g, '');
-              const seatKey = canonicalSeatKey(matchedChit.chitId || matchedChit.id, c.id || cleanCPhone, matchedChit.ticketNumber, matchedChit.scheme || g.scheme);
-              if (!enrolledMap.has(seatKey)) {
-                enrolledMap.set(seatKey, {
-                  id: matchedChit.chitId || matchedChit.id || seatKey,
-                  chitId: matchedChit.chitId || matchedChit.id,
-                  customerId: c.id,
-                  customerName: c.name || c.fullName,
-                  mobile: c.mobile || c.phone,
-                  ticketNumber: matchedChit.ticketNumber || String(enrolledMap.size + 1),
-                  scheme: matchedChit.scheme || g.scheme || 'Regular',
-                  chitValue: matchedChit.chitValue || g.value,
-                  monthlyInstallment: matchedChit.monthlyInstallment || g.customerChitAmount,
-                  duration: matchedChit.duration || matchedChit.months || g.duration || 20,
-                  paymentStatus: matchedChit.paymentStatus || c.paymentStatus || 'DUE'
-                });
-              }
+              upsertEnrolled({
+                id: matchedChit.chitId || matchedChit.id,
+                chitId: matchedChit.chitId || matchedChit.id,
+                customerId: c.id,
+                customerName: c.name || c.fullName,
+                mobile: c.mobile || c.phone,
+                ticketNumber: matchedChit.ticketNumber || String(enrolledMap.size + 1),
+                scheme: matchedChit.scheme || g.scheme || 'Regular',
+                chitValue: matchedChit.chitValue || g.value,
+                monthlyInstallment: matchedChit.monthlyInstallment || g.customerChitAmount,
+                duration: matchedChit.duration || matchedChit.months || g.duration || 20,
+                paymentStatus: matchedChit.paymentStatus || c.paymentStatus || 'DUE'
+              });
             });
           }
         });
@@ -1154,212 +1163,226 @@ export const AdminDashboard = () => {
   };
 
   const handleEnrollCustomer = () => {
+    if (isEnrollingRef.current) return;
     if (!foundCustomer) {
       alert('Please search and select a customer to enroll.');
       return;
     }
-    const val = Number(customChitValue) || Number(selectedGroup.customerChitAmount ? Number(selectedGroup.customerChitAmount) * Number(selectedGroup.members || 20) : selectedGroup.value) || 0;
-    const months = Number(customerEnrollMonths) || Number(selectedGroup.months) || 20;
-    const gStartMonth = selectedGroup.startMonth || selectedGroup.startingMonth;
-    const defaultFirstDue = gStartMonth ? `${gStartMonth}-15` : new Date().toISOString().split('T')[0];
-    const effectiveDueDate = dueDate || defaultFirstDue;
-    const installment = Number(customerEnrollInstallment) || (months > 0 && val > 0 ? Math.round(val / months) : 0);
-    const memberScheme = customerEnrollScheme || 'Regular';
+    isEnrollingRef.current = true;
+    setIsEnrolling(true);
+    try {
+      const val = Number(customChitValue) || Number(selectedGroup.customerChitAmount ? Number(selectedGroup.customerChitAmount) * Number(selectedGroup.members || 20) : selectedGroup.value) || 0;
+      const months = Number(customerEnrollMonths) || Number(selectedGroup.months) || 20;
+      const gStartMonth = selectedGroup.startMonth || selectedGroup.startingMonth;
+      const defaultFirstDue = gStartMonth ? `${gStartMonth}-15` : new Date().toISOString().split('T')[0];
+      const effectiveDueDate = dueDate || defaultFirstDue;
+      const installment = Number(customerEnrollInstallment) || (months > 0 && val > 0 ? Math.round(val / months) : 0);
+      const memberScheme = customerEnrollScheme || 'Regular';
 
-    // Load freshest group and calculate next ticket without capping
-    const allGroups = JSON.parse(localStorage.getItem('mockChitGroups') || '[]');
-    const currentGroup = allGroups.find((g: any) => g.id === selectedGroup.id || g.name === selectedGroup.name) || selectedGroup;
-    const currentEnrolled = Array.isArray(currentGroup.enrolledMembers) ? currentGroup.enrolledMembers : [];
-    const allMemberships = JSON.parse(localStorage.getItem('chitGroupMemberships') || '[]');
+      // Load freshest group and calculate next ticket across all sources
+      const allGroups = JSON.parse(localStorage.getItem('mockChitGroups') || '[]');
+      const currentGroup = allGroups.find((g: any) => g.id === selectedGroup.id || g.name === selectedGroup.name) || selectedGroup;
+      const currentEnrolled = Array.isArray(currentGroup.enrolledMembers) ? currentGroup.enrolledMembers : [];
+      const allMemberships = JSON.parse(localStorage.getItem('chitGroupMemberships') || '[]');
+      const localSaved = JSON.parse(localStorage.getItem('mockCustomers') || '[]');
 
-    const existingGroupTickets = [
-      ...currentEnrolled.map((m: any) => Number(m.ticketNumber) || 0),
-      ...allMemberships
-        .filter((m: any) => m.groupId === selectedGroup.id || m.groupName === selectedGroup.name || m.groupId === selectedGroup.name)
-        .map((m: any) => Number(m.ticketNumber) || 0)
-    ];
-    const newTicketNum = (existingGroupTickets.length > 0 ? Math.max(...existingGroupTickets) : 0) + 1;
-    const grpTag = String(selectedGroup.code || selectedGroup.id || 'GRP').replace(/[^a-zA-Z0-9-]/g, '').slice(0, 12).toUpperCase();
-    const chitUniqueId = `CHIT-${grpTag}-T${newTicketNum}-${Math.random().toString(36).substring(2, 6).toUpperCase()}`;
+      const existingGroupTickets = [
+        ...currentEnrolled.map((m: any) => Number(String(m.ticketNumber || '').replace(/[^0-9]/g, '')) || 0),
+        ...allMemberships
+          .filter((m: any) => m.groupId === selectedGroup.id || m.groupName === selectedGroup.name || m.groupId === selectedGroup.name)
+          .map((m: any) => Number(String(m.ticketNumber || '').replace(/[^0-9]/g, '')) || 0),
+        ...localSaved.flatMap((c: any) =>
+          (Array.isArray(c.chits) ? c.chits : [])
+            .filter((ch: any) => ch.groupId === selectedGroup.id || ch.groupName === selectedGroup.name || ch.groupId === selectedGroup.name)
+            .map((ch: any) => Number(String(ch.ticketNumber || '').replace(/[^0-9]/g, '')) || 0)
+        )
+      ];
+      const newTicketNum = (existingGroupTickets.length > 0 ? Math.max(...existingGroupTickets) : 0) + 1;
+      const grpTag = String(selectedGroup.code || selectedGroup.id || 'GRP').replace(/[^a-zA-Z0-9-]/g, '').slice(0, 12).toUpperCase();
+      const chitUniqueId = `CHIT-${grpTag}-T${newTicketNum}-${Math.random().toString(36).substring(2, 6).toUpperCase()}`;
 
-    const newChit = {
-      id: chitUniqueId,
-      chitId: chitUniqueId,
-      groupId: selectedGroup.id,
-      groupName: selectedGroup.name,
-      chitValue: val,
-      duration: months,
-      months: months,
-      monthlyInstallment: installment,
-      scheme: memberScheme,
-      ticketNumber: newTicketNum.toString(),
-      joinedDate: new Date().toISOString(),
-      dueDate: effectiveDueDate,
-      firstDueDate: effectiveDueDate,
-      startMonth: gStartMonth || effectiveDueDate.slice(0, 7),
-      paymentStatus: 'DUE'
-    };
-
-    const memberRecord = {
-      id: chitUniqueId,
-      chitId: chitUniqueId,
-      customerId: foundCustomer.id,
-      customerName: foundCustomer.name,
-      mobile: foundCustomer.mobile || foundCustomer.phone,
-      phone: foundCustomer.mobile || foundCustomer.phone,
-      scheme: memberScheme,
-      months: months,
-      duration: months,
-      chitValue: val,
-      monthlyInstallment: installment,
-      ticketNumber: newTicketNum.toString(),
-      dueDate: effectiveDueDate,
-      firstDueDate: effectiveDueDate,
-      startMonth: gStartMonth || effectiveDueDate.slice(0, 7),
-      paymentStatus: 'DUE',
-      joinedAt: new Date().toISOString()
-    };
-
-    const cleanMobile = (foundCustomer.mobile || foundCustomer.phone || '').replace(/\D/g, '');
-
-    // 1. Update localStorage mockCustomers reliably
-    const localSaved = JSON.parse(localStorage.getItem('mockCustomers') || '[]');
-    let foundInLocal = false;
-    const updatedLocal = localSaved.map((c: any) => {
-      const cMobile = (c.mobile || c.phone || '').replace(/\D/g, '');
-      const isMatch =
-        c.id === foundCustomer.id ||
-        c.mongoId === foundCustomer.id ||
-        (foundCustomer.mongoId && c.mongoId === foundCustomer.mongoId) ||
-        (cleanMobile && cMobile === cleanMobile);
-      if (isMatch) {
-        foundInLocal = true;
-        // Preserve all other plans/chits for this customer in this group:
-        const existingChits = Array.isArray(c.chits)
-          ? c.chits.filter((ch: any) => !(
-            (ch.groupId === selectedGroup.id || ch.groupName === selectedGroup.name) &&
-            String(ch.ticketNumber) === String(newTicketNum)
-          ))
-          : [];
-        return {
-          ...c,
-          scheme: memberScheme,
-          interestedPlan: selectedGroup.name,
-          pending: (Number(c.pending) || 0) + installment,
-          chits: [...existingChits, newChit],
-          activeChits: existingChits.length + 1
-        };
-      }
-      return c;
-    });
-    if (!foundInLocal) {
-      updatedLocal.push({
-        ...foundCustomer,
-        scheme: memberScheme,
-        interestedPlan: selectedGroup.name,
-        pending: installment,
-        chits: [newChit],
-        activeChits: 1
-      });
-    }
-    localStorage.setItem('mockCustomers', JSON.stringify(updatedLocal));
-    setCustomers(updatedLocal);
-
-    // 2. Update enrolledMembers directly on selectedGroup & chitGroups
-    // Preserve previous tickets of this customer in this group (e.g. 1 Lakh plan + 2 Lakh plan):
-    const updatedMembers = [
-      ...currentEnrolled.filter((m: any) => !(
-        (m.customerId === memberRecord.customerId || m.mobile === memberRecord.mobile) &&
-        String(m.ticketNumber) === String(memberRecord.ticketNumber)
-      )),
-      memberRecord
-    ];
-    const updatedGroup = {
-      ...currentGroup,
-      filled: updatedMembers.length,
-      enrolledMembers: updatedMembers
-    };
-    setSelectedGroup(updatedGroup);
-
-    const updatedGroups = allGroups.map((g: any) => (g.id === selectedGroup.id || g.name === selectedGroup.name) ? updatedGroup : g);
-    if (!allGroups.some((g: any) => g.id === selectedGroup.id || g.name === selectedGroup.name)) {
-      updatedGroups.push(updatedGroup);
-    }
-    setChitGroups(updatedGroups);
-    localStorage.setItem('mockChitGroups', JSON.stringify(updatedGroups));
-
-    // 3. Save to persistent chitGroupMemberships table in localStorage
-    // Keep all existing memberships for this customer in this group, only replace if identical ticketNumber:
-    const newMemberships = [
-      ...allMemberships.filter((m: any) => !(
-        (m.groupId === selectedGroup.id || m.groupName === selectedGroup.name) &&
-        (m.customerId === memberRecord.customerId || m.mobile === memberRecord.mobile) &&
-        String(m.ticketNumber) === String(memberRecord.ticketNumber)
-      )),
-      {
+      const newChit = {
         id: chitUniqueId,
         chitId: chitUniqueId,
         groupId: selectedGroup.id,
         groupName: selectedGroup.name,
-        customerId: memberRecord.customerId,
-        customerName: memberRecord.customerName,
-        mobile: memberRecord.mobile,
-        ticketNumber: memberRecord.ticketNumber,
-        scheme: memberRecord.scheme,
-        months: memberRecord.months,
-        chitValue: memberRecord.chitValue,
-        monthlyInstallment: memberRecord.monthlyInstallment,
-        joinedAt: memberRecord.joinedAt,
+        chitValue: val,
+        duration: months,
+        months: months,
+        monthlyInstallment: installment,
+        scheme: memberScheme,
+        ticketNumber: newTicketNum.toString(),
+        joinedDate: new Date().toISOString(),
+        dueDate: effectiveDueDate,
+        firstDueDate: effectiveDueDate,
+        startMonth: gStartMonth || effectiveDueDate.slice(0, 7),
+        paymentStatus: 'DUE'
+      };
+
+      const memberRecord = {
+        id: chitUniqueId,
+        chitId: chitUniqueId,
+        customerId: foundCustomer.id,
+        customerName: foundCustomer.name,
+        mobile: foundCustomer.mobile || foundCustomer.phone,
+        phone: foundCustomer.mobile || foundCustomer.phone,
+        scheme: memberScheme,
+        months: months,
+        duration: months,
+        chitValue: val,
+        monthlyInstallment: installment,
+        ticketNumber: newTicketNum.toString(),
+        dueDate: effectiveDueDate,
+        firstDueDate: effectiveDueDate,
+        startMonth: gStartMonth || effectiveDueDate.slice(0, 7),
         paymentStatus: 'DUE',
-        dueDate: memberRecord.dueDate
-      }
-    ];
-    localStorage.setItem('chitGroupMemberships', JSON.stringify(newMemberships));
+        joinedAt: new Date().toISOString()
+      };
 
-    // 4. Record new Chit in MongoDB backend so it reflects across all devices
-    const targetLookupId = foundCustomer.mongoId || foundCustomer._id || foundCustomer.customerCode || foundCustomer.id || cleanMobile;
-    if (targetLookupId) {
-      fetchClient(`/customers/${encodeURIComponent(targetLookupId)}`, {
-        method: 'PATCH',
-        body: JSON.stringify({
+      const cleanMobile = normalizePhone10(foundCustomer.mobile || foundCustomer.phone);
+
+      // 1. Update localStorage mockCustomers reliably
+      let foundInLocal = false;
+      const updatedLocal = localSaved.map((c: any) => {
+        const cMobile = normalizePhone10(c.mobile || c.phone);
+        const isMatch =
+          c.id === foundCustomer.id ||
+          c.mongoId === foundCustomer.id ||
+          (foundCustomer.mongoId && c.mongoId === foundCustomer.mongoId) ||
+          (cleanMobile && cMobile === cleanMobile);
+        if (isMatch) {
+          foundInLocal = true;
+          const existingChits = Array.isArray(c.chits)
+            ? c.chits.filter((ch: any) => !(
+              (ch.groupId === selectedGroup.id || ch.groupName === selectedGroup.name) &&
+              String(ch.ticketNumber) === String(newTicketNum)
+            ))
+            : [];
+          return {
+            ...c,
+            scheme: memberScheme,
+            interestedPlan: selectedGroup.name,
+            pending: (Number(c.pending) || 0) + installment,
+            chits: [...existingChits, newChit],
+            activeChits: existingChits.length + 1
+          };
+        }
+        return c;
+      });
+      if (!foundInLocal) {
+        updatedLocal.push({
+          ...foundCustomer,
           scheme: memberScheme,
-          interestedPlan: selectedGroup.name
-        })
-      }).catch(err => console.warn('Could not sync customer scheme to MongoDB:', err));
+          interestedPlan: selectedGroup.name,
+          pending: installment,
+          chits: [newChit],
+          activeChits: 1
+        });
+      }
+      localStorage.setItem('mockCustomers', JSON.stringify(updatedLocal));
+      setCustomers(updatedLocal);
 
-      fetchClient(`/customers/${encodeURIComponent(targetLookupId)}/chits`, {
-        method: 'POST',
-        body: JSON.stringify({ ...newChit, syncedToMongo: true }),
-      }).catch(err => console.warn('Could not sync chit to MongoDB:', err));
-    }
+      // 2. Update enrolledMembers directly on selectedGroup & chitGroups
+      const updatedMembers = [
+        ...currentEnrolled.filter((m: any) => !(
+          (m.customerId === memberRecord.customerId || normalizePhone10(m.mobile || m.phone) === cleanMobile) &&
+          String(m.ticketNumber) === String(memberRecord.ticketNumber) &&
+          (!m.scheme || String(m.scheme).toLowerCase() === String(memberScheme).toLowerCase())
+        )),
+        memberRecord
+      ];
+      const updatedGroup = {
+        ...currentGroup,
+        filled: updatedMembers.length,
+        enrolledMembers: updatedMembers
+      };
+      setSelectedGroup(updatedGroup);
 
-    // 4b. Dispatch real-time live notification to the customer
-    try {
-      addSystemNotification({
-        type: 'SYSTEM',
-        title: `Chit Group Allocation: ${selectedGroup.name}`,
-        message: `Congratulations ${foundCustomer.name}! You have been allocated to chit group "${selectedGroup.name}" as Ticket #${newTicketNum} (${memberScheme} Scheme, Monthly Installment: ₹${installment.toLocaleString('en-IN')}).`,
-        targetRole: 'CUSTOMER',
-        targetUserId: foundCustomer.id || cleanMobile,
-        metadata: {
-          customerId: foundCustomer.id || cleanMobile,
-          customerName: foundCustomer.name,
+      const updatedGroups = allGroups.map((g: any) => (g.id === selectedGroup.id || g.name === selectedGroup.name) ? updatedGroup : g);
+      if (!allGroups.some((g: any) => g.id === selectedGroup.id || g.name === selectedGroup.name)) {
+        updatedGroups.push(updatedGroup);
+      }
+      setChitGroups(updatedGroups);
+      localStorage.setItem('mockChitGroups', JSON.stringify(updatedGroups));
+
+      // 3. Save to persistent chitGroupMemberships table in localStorage
+      const newMemberships = [
+        ...allMemberships.filter((m: any) => !(
+          (m.groupId === selectedGroup.id || m.groupName === selectedGroup.name) &&
+          (m.customerId === memberRecord.customerId || normalizePhone10(m.mobile || m.phone) === cleanMobile) &&
+          String(m.ticketNumber) === String(memberRecord.ticketNumber) &&
+          (!m.scheme || String(m.scheme).toLowerCase() === String(memberScheme).toLowerCase())
+        )),
+        {
+          id: chitUniqueId,
+          chitId: chitUniqueId,
           groupId: selectedGroup.id,
           groupName: selectedGroup.name,
-          amount: installment,
-          ticketNumber: newTicketNum.toString()
+          customerId: memberRecord.customerId,
+          customerName: memberRecord.customerName,
+          mobile: memberRecord.mobile,
+          ticketNumber: memberRecord.ticketNumber,
+          scheme: memberRecord.scheme,
+          months: memberRecord.months,
+          chitValue: memberRecord.chitValue,
+          monthlyInstallment: memberRecord.monthlyInstallment,
+          joinedAt: memberRecord.joinedAt,
+          paymentStatus: 'DUE',
+          dueDate: memberRecord.dueDate
         }
-      });
-    } catch (notifErr) {
-      console.warn('Could not dispatch group allocation notification:', notifErr);
-    }
+      ];
+      localStorage.setItem('chitGroupMemberships', JSON.stringify(newMemberships));
 
-    // 5. Reset modal & trigger storage event
-    setIsAddCustomerModalOpen(false);
-    setFoundCustomer(null);
-    setSearchMobile('');
-    window.dispatchEvent(new Event('storage'));
-    alert(`Customer ${foundCustomer.name} enrolled into "${selectedGroup.name}" as Ticket #${newTicketNum} (${memberScheme} Scheme, ${months} Months, Monthly: ${formatCurrency(installment)})!`);
+      // 4. Record new Chit in MongoDB backend so it reflects across all devices
+      const targetLookupId = foundCustomer.mongoId || foundCustomer._id || foundCustomer.customerCode || foundCustomer.id || cleanMobile;
+      if (targetLookupId) {
+        fetchClient(`/customers/${encodeURIComponent(targetLookupId)}`, {
+          method: 'PATCH',
+          body: JSON.stringify({
+            scheme: memberScheme,
+            interestedPlan: selectedGroup.name
+          })
+        }).catch(err => console.warn('Could not sync customer scheme to MongoDB:', err));
+
+        fetchClient(`/customers/${encodeURIComponent(targetLookupId)}/chits`, {
+          method: 'POST',
+          body: JSON.stringify({ ...newChit, syncedToMongo: true }),
+        }).catch(err => console.warn('Could not sync chit to MongoDB:', err));
+      }
+
+      // 4b. Dispatch real-time live notification to the customer
+      try {
+        addSystemNotification({
+          type: 'SYSTEM',
+          title: `Chit Group Allocation: ${selectedGroup.name}`,
+          message: `Congratulations ${foundCustomer.name}! You have been allocated to chit group "${selectedGroup.name}" as Ticket #${newTicketNum} (${memberScheme} Scheme, Monthly Installment: ₹${installment.toLocaleString('en-IN')}).`,
+          targetRole: 'CUSTOMER',
+          targetUserId: foundCustomer.id || cleanMobile,
+          metadata: {
+            customerId: foundCustomer.id || cleanMobile,
+            customerName: foundCustomer.name,
+            groupId: selectedGroup.id,
+            groupName: selectedGroup.name,
+            amount: installment,
+            ticketNumber: newTicketNum.toString()
+          }
+        });
+      } catch (notifErr) {
+        console.warn('Could not dispatch group allocation notification:', notifErr);
+      }
+
+      // 5. Reset modal & trigger storage event
+      setIsAddCustomerModalOpen(false);
+      setFoundCustomer(null);
+      setSearchMobile('');
+      window.dispatchEvent(new Event('storage'));
+      alert(`Customer ${foundCustomer.name} enrolled into "${selectedGroup.name}" as Ticket #${newTicketNum} (${memberScheme} Scheme, ${months} Months, Monthly: ${formatCurrency(installment)})!`);
+    } finally {
+      setTimeout(() => {
+        isEnrollingRef.current = false;
+        setIsEnrolling(false);
+      }, 600);
+    }
   };
 
   // If logged-in user is STAFF, display dedicated Staff Dashboard
@@ -1398,25 +1421,59 @@ export const AdminDashboard = () => {
       )
     );
 
-    // Merge every enrolled ticket into distinct roster entries (supports unlimited capacity and customers holding multiple seats/plans in same group)
+    // Merge every enrolled ticket into distinct roster entries without duplicating legacy vs chitId copies
     const ticketRosterMap = new Map<string, any>();
+    const compositeToSeatKey = new Map<string, string>();
+
+    const deletedSeats: any[] = (() => {
+      try { return JSON.parse(localStorage.getItem('deletedMemberSeats') || '[]'); } catch { return []; }
+    })();
+
+    const isRosterSeatDeleted = (mChitId: string, tNum: string, cId: string, phone10: string, schemeVal: string) => {
+      const aGId = String(activeGroup.id || activeGroup.code || '').trim().toLowerCase();
+      const aGName = String(activeGroup.name || '').trim().toLowerCase();
+      return deletedSeats.some((ds: any) => {
+        if (mChitId && ds.chitId && isRealChitId(ds.chitId, cId, phone10) && isRealChitId(mChitId, cId, phone10)) {
+          return String(ds.chitId).trim() === mChitId;
+        }
+        const matchGrp = (aGId && ds.groupId === aGId) || (aGName && ds.groupName === aGName);
+        if (!matchGrp) return false;
+        const matchTick = isSameTicket(ds.ticketNumber, tNum);
+        const dsPhone = normalizePhone10(ds.mobile || ds.phone);
+        const matchCust = (cId && ds.customerId === cId) || (phone10 && dsPhone && dsPhone === phone10);
+        const matchSch = !ds.scheme || !schemeVal || String(ds.scheme).trim().toLowerCase() === String(schemeVal).trim().toLowerCase();
+        return matchTick && matchCust && matchSch;
+      });
+    };
 
     const addTicketEntry = (m: any, entryIdx: number = 0) => {
-      const cleanMPhone = (m.mobile || m.phone || '').replace(/\D/g, '');
+      const cleanMPhone = normalizePhone10(m.mobile || m.phone);
       const tNum = String(m.ticketNumber || (entryIdx + 1)).trim();
       const cleanTick = tNum.replace(/^#+/, '').trim();
-      const normTick = cleanTick.replace(/^0+/, '') || cleanTick.toLowerCase();
       const cId = String(m.customerId || cleanMPhone || m.mobile || 'CUST').trim();
-      const cleanChitId = String(m.chitId || m.id || '').trim();
+      const rawChitId = String(m.chitId || m.id || '').trim();
+      const hasRealId = isRealChitId(rawChitId, cId, cleanMPhone);
+      const cleanChitId = hasRealId ? rawChitId : '';
       const tScheme = m.scheme || 'Regular';
-      const seatKey = (cleanChitId && !cleanChitId.startsWith('MEM-'))
-        ? `ID:${cleanChitId}`
-        : `${cId.toLowerCase()}::t${normTick}::${String(tScheme).trim().toLowerCase()}`;
+
+      if (isRosterSeatDeleted(cleanChitId, cleanTick, cId, cleanMPhone, tScheme)) return;
+
+      const compKey = buildSeatCompositeKey(cleanMPhone || cId, cleanTick, tScheme);
+      const seatKey = cleanChitId ? `ID:${cleanChitId}` : `COMP:${compKey}`;
 
       if (ticketRosterMap.has(seatKey)) return;
+      if (!cleanChitId && compositeToSeatKey.has(compKey)) return;
+
+      // If an entry with a real chitId arrives after a legacy entry lacking chitId for the exact same seat, upgrade it in-place
+      if (cleanChitId && compositeToSeatKey.has(compKey)) {
+        const prevKey = compositeToSeatKey.get(compKey)!;
+        if (prevKey.startsWith('COMP:')) {
+          ticketRosterMap.delete(prevKey);
+        }
+      }
 
       const fullCust = allCustomersFromDisk.find((c: any) =>
-        c.id === m.customerId || (cleanMPhone && (c.mobile || c.phone || '').replace(/\D/g, '') === cleanMPhone)
+        c.id === m.customerId || (cleanMPhone && normalizePhone10(c.mobile || c.phone) === cleanMPhone)
       );
 
       const tChitValue = Number(m.chitValue) || Number(activeGroup.value) || 100000;
@@ -1424,10 +1481,11 @@ export const AdminDashboard = () => {
       const tInstallment = Number(m.monthlyInstallment) || (tDuration > 0 ? Math.round(tChitValue / tDuration) : 5000);
       const resolvedScheme = m.scheme || fullCust?.scheme || 'Regular';
 
-      const resolvedChitId = (cleanChitId && !cleanChitId.startsWith('MEM-'))
+      const resolvedChitId = cleanChitId
         ? cleanChitId
-        : `CHIT-${String(activeGroup.code || activeGroup.id || 'GRP').replace(/[^a-zA-Z0-9-]/g, '').slice(0, 12).toUpperCase()}-T${cleanTick}-${cId.slice(-4).toUpperCase()}`;
+        : `CHIT-${String(activeGroup.code || activeGroup.id || 'GRP').replace(/[^a-zA-Z0-9-]/g, '').slice(0, 12).toUpperCase()}-T${cleanTick}-${(cId || 'CUST').slice(-4).toUpperCase()}`;
 
+      compositeToSeatKey.set(compKey, seatKey);
       ticketRosterMap.set(seatKey, {
         id: cId,
         chitId: resolvedChitId,
@@ -1450,8 +1508,8 @@ export const AdminDashboard = () => {
         monthJoined: m.monthJoined || fullCust?.monthJoined,
         paymentStartsMonth: m.paymentStartsMonth || fullCust?.paymentStartsMonth,
         chits: [{
-          id: cleanChitId || seatKey,
-          chitId: cleanChitId || undefined,
+          id: resolvedChitId,
+          chitId: resolvedChitId,
           groupId: activeGroup.id,
           groupName: activeGroup.name,
           chitValue: tChitValue,
@@ -1468,9 +1526,7 @@ export const AdminDashboard = () => {
       });
     };
 
-    directMembers.forEach((m: any, idx: number) => addTicketEntry(m, idx));
-    groupMembersFromStore.forEach((m: any, idx: number) => addTicketEntry(m, directMembers.length + idx));
-
+    // Prioritize enrolledFromCustomers (contains authoritative chitId from MongoDB) before local group/membership caches
     enrolledFromCustomers.forEach((c: any, cIdx: number) => {
       const matchedChits = c.chits?.filter((ch: any) =>
         ch.groupId === activeGroup.id ||
@@ -1497,9 +1553,12 @@ export const AdminDashboard = () => {
           paymentStatus: ch.paymentStatus,
           dueDate: ch.dueDate,
           joiningDate: ch.joiningDate
-        }, 1000 + cIdx * 10 + chIdx);
+        }, cIdx * 10 + chIdx);
       });
     });
+
+    directMembers.forEach((m: any, idx: number) => addTicketEntry(m, 500 + idx));
+    groupMembersFromStore.forEach((m: any, idx: number) => addTicketEntry(m, 1000 + directMembers.length + idx));
 
     const groupCustomers = Array.from(ticketRosterMap.values());
 
@@ -1533,16 +1592,18 @@ export const AdminDashboard = () => {
 
     // Strictly match only transactions belonging to THIS exact chit / ticket so multiple chits of the same customer stay independent
     const doesTxnMatchChit = (t: any, custTargetId: string, cId: string, cPhone: string, chit: any, ticketNum: string) => {
-      const tPhone = String(t.mobileNumber || '').replace(/\D/g, '');
-      const isCust = (t.customerId === custTargetId || t.customerId === cId || (cPhone && tPhone === cPhone));
-      if (!isCust) return false;
-      const targetChitId = String(chit?.chitId || chit?.id || '').trim();
-      if (targetChitId && t.chitId) return String(t.chitId).trim() === targetChitId;
-      const cleanTkt = String(ticketNum || chit?.ticketNumber || '').trim();
-      if (cleanTkt && t.ticketNumber) return isSameTicket(t.ticketNumber, cleanTkt);
-      const refTickMatch = String(t.reference || '').match(/Ticket\s*#+([^\s·)]+)/i);
-      if (refTickMatch && cleanTkt) return isSameTicket(refTickMatch[1], cleanTkt);
-      return false;
+      const rawChitId = String(chit?.chitId || chit?.id || '').trim();
+      const seatChitId = isRealChitId(rawChitId, custTargetId || cId, cPhone) ? rawChitId : '';
+      return doesTxnMatchSeat(t, {
+        chitId: seatChitId,
+        customerId: cId,
+        customerIds: [custTargetId, cId].filter(Boolean),
+        phone: cPhone,
+        groupId: activeGroup.id || activeGroup.code,
+        groupName: activeGroup.name,
+        ticketNumber: ticketNum || chit?.ticketNumber,
+        scheme: chit?.scheme
+      });
     };
 
     // Compute month-wise breakdown for all months 1..groupDuration
@@ -1585,6 +1646,7 @@ export const AdminDashboard = () => {
         return {
           customer: cust,
           customerId: custTargetId,
+          chitId: chit?.chitId || cust.chitId || '',
           name: cust.name || 'Member',
           mobile: cust.mobile || cust.phone || '—',
           ticketNumber: chit?.ticketNumber || '—',
@@ -1693,16 +1755,19 @@ export const AdminDashboard = () => {
           ch.groupId === activeGroup.id || ch.groupId === activeGroup.code || ch.groupName === activeGroup.name || ch.groupId === activeGroup.name
         )) || cust.chits?.[0];
         const custTargetId = cust.id || cust.customerCode || cust.mongoId;
+        const cPhone = String(cust.mobile || cust.phone || '').replace(/\D/g, '');
+        const cleanTkt = String(chit?.ticketNumber || cust.ticketNumber || '').replace(/^#+/, '').trim();
         const dueAmt = Number(chit?.monthlyInstallment || standardMonthlyDue);
 
-        const custTotalPaid = groupCredits
-          .filter((t: any) => t.customerId === custTargetId || t.customerId === cust.id || t.reference?.includes(custTargetId) || t.description?.includes(custTargetId))
+        const ledgerPaid = groupCredits
+          .filter((t: any) => doesTxnMatchChit(t, custTargetId, cust.id, cPhone, chit, cleanTkt))
           .reduce((sum: number, t: any) => sum + (Number(t.amount) || 0), 0);
+        const custTotalPaid = Math.max(ledgerPaid, Number(chit?.totalPaid || 0));
 
         const monthCells = Array.from({ length: groupDuration }, (_, i) => {
           const m = i + 1;
           const monthTxn = groupCredits.find((t: any) =>
-            (t.customerId === custTargetId || t.customerId === cust.id || t.reference?.includes(custTargetId) || t.description?.includes(custTargetId)) &&
+            doesTxnMatchChit(t, custTargetId, cust.id, cPhone, chit, cleanTkt) &&
             (t.month === m || (t.description || '').toLowerCase().includes(`month ${m}`) || (t.reference || '').toLowerCase().includes(`month ${m}`))
           );
           const isPaid = !!monthTxn || custTotalPaid >= (dueAmt * m) || (chit?.paymentStatus === 'PAID' && m === 1);
@@ -1926,35 +1991,54 @@ export const AdminDashboard = () => {
       const custName = cust.name || 'this member';
       const groupName = activeGroup?.name || selectedGroup?.name || 'this group';
       const targetTicket = _chit?.ticketNumber || cust?.ticketNumber;
-      const targetChitId = _chit?.id || _chit?.chitId || cust?.chitId;
+      const targetId = cust.id || cust.customerCode || cust.mongoId;
+      const targetPhone10 = normalizePhone10(cust.mobile || cust.phone);
+      const rawTargetChitId = _chit?.chitId || _chit?.id || cust?.chitId || '';
+      const hasRealTargetChitId = isRealChitId(rawTargetChitId, targetId, targetPhone10);
+      const targetChitId = hasRealTargetChitId ? String(rawTargetChitId).trim() : '';
+      const targetScheme = String(_chit?.scheme || cust?.scheme || '').toLowerCase().trim();
       const ticketInfo = targetTicket ? ` (Ticket #${targetTicket})` : '';
-      const confirmMsg = `Are you sure you want to remove member ${custName}${ticketInfo} from "${groupName}"?\n\nThis will remove only their specific seat/ticket in this group and automatically update group enrolled counts without affecting any other chits.`;
+      const confirmMsg = `Are you sure you want to remove member ${custName}${ticketInfo} from "${groupName}"?\n\nChit ID: ${targetChitId || `${groupName} #${targetTicket || '1'}`}\nThis will remove only this specific seat/ticket in this group without affecting any other chits.`;
 
       if (!window.confirm(confirmMsg)) return;
 
-      const targetId = cust.id || cust.customerCode || cust.mongoId;
       const targetGroupId = activeGroup?.id;
       const targetGroupCode = activeGroup?.code;
       const targetGroupName = activeGroup?.name;
+
+      // Helper matching a seat/chit strictly by real chitId first, else (group + ticket + scheme)
+      const isMatchingSeat = (item: any, checkGroup: boolean) => {
+        if (checkGroup) {
+          const matchesGroup = (targetGroupId && item.groupId === targetGroupId) ||
+            (targetGroupCode && item.groupId === targetGroupCode) ||
+            (targetGroupName && (item.groupName === targetGroupName || item.groupId === targetGroupName));
+          if (!matchesGroup) return false;
+        }
+        const itemChitId = String(item.chitId || item.id || '').trim();
+        const itemHasRealId = isRealChitId(itemChitId, item.customerId || targetId, item.mobile || item.phone || targetPhone10);
+        if (targetChitId && itemHasRealId) {
+          return itemChitId === targetChitId;
+        }
+        const sameTick = targetTicket && item.ticketNumber ? isSameTicket(item.ticketNumber, targetTicket) : false;
+        const itemSch = String(item.scheme || '').toLowerCase().trim();
+        const sameSch = !targetScheme || !itemSch || itemSch === targetScheme;
+        return Boolean(sameTick && sameSch);
+      };
 
       // 1. Remove this specific chit from customer's chits array in mockCustomers
       const diskCusts = JSON.parse(localStorage.getItem('mockCustomers') || '[]');
       const updatedCusts = diskCusts.map((c: any) => {
         const cId = c.id || c.customerCode || c.mongoId;
-        if (cId === targetId || (c.mobile && cust.mobile && c.mobile.replace(/\D/g, '') === cust.mobile.replace(/\D/g, ''))) {
+        const cPhone10 = normalizePhone10(c.mobile || c.phone);
+        if (cId === targetId || (cPhone10 && targetPhone10 && cPhone10 === targetPhone10)) {
+          let removedLegacy = false;
           const remainingChits = Array.isArray(c.chits)
             ? c.chits.filter((ch: any) => {
-              const matchesGroup = (targetGroupId && ch.groupId === targetGroupId) ||
-                (targetGroupCode && ch.groupId === targetGroupCode) ||
-                (targetGroupName && (ch.groupName === targetGroupName || ch.groupId === targetGroupName));
-              if (!matchesGroup) return true;
-              if (targetTicket && ch.ticketNumber) {
-                return !isSameTicket(ch.ticketNumber, targetTicket);
-              }
-              if (targetChitId && ch.id) {
-                return ch.id !== targetChitId;
-              }
-              return false;
+              if (!isMatchingSeat(ch, true)) return true;
+              const chId = String(ch.chitId || ch.id || '').trim();
+              if (targetChitId && isRealChitId(chId, cId, cPhone10)) return false;
+              if (!removedLegacy) { removedLegacy = true; return false; }
+              return true;
             })
             : [];
           return {
@@ -1969,22 +2053,23 @@ export const AdminDashboard = () => {
       localStorage.setItem('mockCustomers', JSON.stringify(updatedCusts));
       setCustomers(updatedCusts.filter((c: any) => !isMockCustomer(c)));
 
-      // 2. Remove member from mockChitGroups and recalculate filled count
+      // 2. Remove ONLY this seat from mockChitGroups and recalculate filled count
       const diskGroups = JSON.parse(localStorage.getItem('mockChitGroups') || '[]');
       const updatedGroups = diskGroups.map((g: any) => {
         const matchesGroup = (targetGroupId && g.id === targetGroupId) || (targetGroupCode && g.code === targetGroupCode) || (targetGroupName && g.name === targetGroupName);
         if (matchesGroup) {
+          let removedLegacyMem = false;
           const remainingMembers = Array.isArray(g.enrolledMembers)
             ? g.enrolledMembers.filter((m: any) => {
               const mId = m.customerId || m.id;
-              const mPhone = (m.mobile || m.phone || '').replace(/\D/g, '');
-              const targetPhone = (cust.mobile || cust.phone || '').replace(/\D/g, '');
-              const isSameCust = mId === targetId || (mPhone && targetPhone && mPhone === targetPhone);
+              const mPhone10 = normalizePhone10(m.mobile || m.phone);
+              const isSameCust = mId === targetId || (mPhone10 && targetPhone10 && mPhone10 === targetPhone10);
               if (!isSameCust) return true;
-              if (targetTicket && m.ticketNumber) {
-                return !isSameTicket(m.ticketNumber, targetTicket);
-              }
-              return false;
+              if (!isMatchingSeat(m, false)) return true;
+              const mChitId = String(m.chitId || m.id || '').trim();
+              if (targetChitId && isRealChitId(mChitId, mId, mPhone10)) return false;
+              if (!removedLegacyMem) { removedLegacyMem = true; return false; }
+              return true;
             })
             : [];
           const newFilled = Array.isArray(g.enrolledMembers)
@@ -2002,20 +2087,19 @@ export const AdminDashboard = () => {
       localStorage.setItem('mockChitGroups', JSON.stringify(updatedGroups));
       setChitGroups(updatedGroups);
 
-      // 3. Remove only specific ticket from chitGroupMemberships
+      // 3. Remove only specific seat from chitGroupMemberships
       const diskMemberships = JSON.parse(localStorage.getItem('chitGroupMemberships') || '[]');
+      let removedLegacyMembership = false;
       const updatedMemberships = diskMemberships.filter((m: any) => {
-        const matchesGroup = (targetGroupId && m.groupId === targetGroupId) || (targetGroupCode && m.groupId === targetGroupCode) || (targetGroupName && (m.groupName === targetGroupName || m.groupId === targetGroupName));
-        if (!matchesGroup) return true;
         const mId = m.customerId || m.id;
-        const mPhone = (m.mobile || m.phone || '').replace(/\D/g, '');
-        const targetPhone = (cust.mobile || cust.phone || '').replace(/\D/g, '');
-        const isSameCust = mId === targetId || (mPhone && targetPhone && mPhone === targetPhone);
+        const mPhone10 = normalizePhone10(m.mobile || m.phone);
+        const isSameCust = mId === targetId || (mPhone10 && targetPhone10 && mPhone10 === targetPhone10);
         if (!isSameCust) return true;
-        if (targetTicket && m.ticketNumber) {
-          return !isSameTicket(m.ticketNumber, targetTicket);
-        }
-        return false;
+        if (!isMatchingSeat(m, true)) return true;
+        const mChitId = String(m.chitId || m.id || '').trim();
+        if (targetChitId && isRealChitId(mChitId, mId, mPhone10)) return false;
+        if (!removedLegacyMembership) { removedLegacyMembership = true; return false; }
+        return true;
       });
       localStorage.setItem('chitGroupMemberships', JSON.stringify(updatedMemberships));
 
@@ -2023,12 +2107,13 @@ export const AdminDashboard = () => {
       try {
         const seats = JSON.parse(localStorage.getItem('deletedMemberSeats') || '[]');
         const newSeatEntry = {
+          ...(targetChitId ? { chitId: targetChitId } : {}),
           groupId: String(targetGroupId || targetGroupCode || '').toLowerCase(),
           groupName: String(targetGroupName || '').toLowerCase(),
           customerId: String(targetId || ''),
-          mobile: String(cust.mobile || cust.phone || '').replace(/\D/g, ''),
+          mobile: targetPhone10,
           ticketNumber: String(targetTicket || ''),
-          scheme: String(_chit?.scheme || cust?.scheme || '').toLowerCase().trim(),
+          scheme: targetScheme,
           deletedAt: new Date().toISOString()
         };
         localStorage.setItem('deletedMemberSeats', JSON.stringify([...seats, newSeatEntry]));
@@ -2043,9 +2128,9 @@ export const AdminDashboard = () => {
       }
 
       // 4. Delete only this specific chit/ticket from MongoDB customer chits
-      const custParam = cust.mongoId || targetId || (cust.mobile || cust.phone || '').replace(/\D/g, '');
+      const custParam = cust.mongoId || targetId || targetPhone10;
       if (custParam) {
-        fetchClient(`/customers/${encodeURIComponent(custParam)}/chits?chitId=${encodeURIComponent(targetChitId || '')}&groupId=${encodeURIComponent(targetGroupId || targetGroupName || '')}&ticketNumber=${encodeURIComponent(String(targetTicket || ''))}&scheme=${encodeURIComponent(_chit?.scheme || cust?.scheme || '')}`, {
+        fetchClient(`/customers/${encodeURIComponent(custParam)}/chits?chitId=${encodeURIComponent(targetChitId)}&groupId=${encodeURIComponent(targetGroupId || targetGroupName || '')}&ticketNumber=${encodeURIComponent(String(targetTicket || ''))}&scheme=${encodeURIComponent(targetScheme)}`, {
           method: 'DELETE'
         }).catch(() => { });
       }
@@ -2640,7 +2725,8 @@ export const AdminDashboard = () => {
                               {(() => {
                                 const tab2ReturnUrl = `/admin/dashboard?view=GROUPS&group=${encodeURIComponent(String(activeGroup.code || activeGroup.id || activeGroup.name))}`;
                                 const tab2CleanTkt = String(m.ticketNumber || '').replace(/^#+/, '');
-                                const tab2Qs = `group=${encodeURIComponent(groupIdentifier)}${tab2CleanTkt ? `&ticket=${encodeURIComponent(tab2CleanTkt)}` : ''}&returnTo=${encodeURIComponent(tab2ReturnUrl)}`;
+                                const tab2ChitId = String((m as any).chitId || '').trim();
+                                const tab2Qs = `group=${encodeURIComponent(groupIdentifier)}${tab2CleanTkt ? `&ticket=${encodeURIComponent(tab2CleanTkt)}` : ''}${tab2ChitId ? `&chitId=${encodeURIComponent(tab2ChitId)}` : ''}&returnTo=${encodeURIComponent(tab2ReturnUrl)}`;
                                 return (
                                   <>
                                     {!m.isPaid ? (
@@ -3048,9 +3134,9 @@ export const AdminDashboard = () => {
                   <button
                     type="submit"
                     className="px-4 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-xl shadow-xs transition-colors disabled:opacity-50"
-                    disabled={!foundCustomer}
+                    disabled={!foundCustomer || isEnrolling}
                   >
-                    Enroll Customer ({customerEnrollScheme})
+                    {isEnrolling ? 'Enrolling...' : `Enroll Customer (${customerEnrollScheme})`}
                   </button>
                 </div>
               </form>

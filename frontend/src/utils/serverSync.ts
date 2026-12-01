@@ -2,7 +2,7 @@ import { fetchClient } from '../api/client';
 import { cleanDigits, isSameTicket, isCustomerOrLeadDeleted } from './cascadeDelete';
 import { isMockGroup, isMockCustomer, isDeletedGroup } from './cleanMockData';
 
-const isSeatBlacklisted = (groupId?: string, groupName?: string, custId?: string, mobile?: string, ticketNumber?: any, scheme?: string): boolean => {
+const isSeatBlacklisted = (groupId?: string, groupName?: string, custId?: string, mobile?: string, ticketNumber?: any, scheme?: string, chitId?: string): boolean => {
   try {
     const seats: any[] = JSON.parse(localStorage.getItem('deletedMemberSeats') || '[]');
     if (!Array.isArray(seats) || seats.length === 0) return false;
@@ -11,7 +11,12 @@ const isSeatBlacklisted = (groupId?: string, groupName?: string, custId?: string
     const cleanPhone = cleanDigits(mobile);
     const cleanCust = String(custId || '').trim();
     const memSch = String(scheme || '').trim().toLowerCase();
+    const cleanChit = String(chitId || '').trim();
+    const hasRealChit = Boolean(cleanChit && !cleanChit.startsWith('MEM-') && cleanChit !== cleanCust && !/^\+?\d{10,13}$/.test(cleanChit));
     return seats.some((ds: any) => {
+      const dsChit = String(ds.chitId || '').trim();
+      const dsHasReal = Boolean(dsChit && !dsChit.startsWith('MEM-') && !/^\+?\d{10,13}$/.test(dsChit));
+      if (hasRealChit && dsHasReal) return dsChit === cleanChit;
       const matchGrp = (targetGId && ds.groupId === targetGId) || (targetGName && ds.groupName === targetGName) || (targetGId && ds.groupId && ds.groupId.includes(targetGId));
       const matchTicket = isSameTicket(ds.ticketNumber, ticketNumber);
       const dsPhone = cleanDigits(ds.mobile || ds.phone);
@@ -55,14 +60,14 @@ export const mergeCustomerChitsSafely = (
   const custMobile = customerInfo?.mobile || customerInfo?.phone;
 
   const merged: any[] = mList
-    .filter((ch: any) => !isMockGroup({ id: ch.groupId, name: ch.groupName }) && !isSeatBlacklisted(ch.groupId, ch.groupName, custId, custMobile, ch.ticketNumber, ch.scheme))
+    .filter((ch: any) => !isMockGroup({ id: ch.groupId, name: ch.groupName }) && !isSeatBlacklisted(ch.groupId, ch.groupName, custId, custMobile, ch.ticketNumber, ch.scheme, ch.chitId || ch.id))
     .map((ch: any) => ({ ...ch, syncedToMongo: true }));
 
   const unsyncedToPush: any[] = [];
 
   lList.forEach((lCh: any) => {
     if (isMockGroup({ id: lCh.groupId, name: lCh.groupName })) return;
-    if (isSeatBlacklisted(lCh.groupId, lCh.groupName, custId, custMobile, lCh.ticketNumber, lCh.scheme)) return;
+    if (isSeatBlacklisted(lCh.groupId, lCh.groupName, custId, custMobile, lCh.ticketNumber, lCh.scheme, lCh.chitId || lCh.id)) return;
 
     const existingIdx = merged.findIndex((mCh: any) => isSameChitEntry(mCh, lCh));
     if (existingIdx !== -1) {

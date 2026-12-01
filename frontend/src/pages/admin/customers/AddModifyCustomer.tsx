@@ -646,11 +646,28 @@ export const AddModifyCustomer = () => {
           const val = Number(targetGroup.value || 100000);
           const monthly = Math.round(val / dur);
 
-          // Get next ticket number
+          // Get next ticket number reliably across enrolledMembers, chitGroupMemberships, and existing customer chits
           const existingEnrolled = Array.isArray(targetGroup.enrolledMembers) ? targetGroup.enrolledMembers : [];
-          const nextTicketNum = existingEnrolled.length + 1;
+          const existingMemberships = (() => {
+            try { return JSON.parse(localStorage.getItem('chitGroupMemberships') || '[]'); } catch { return []; }
+          })();
+          const existingCustsForTkt = (() => {
+            try { return JSON.parse(localStorage.getItem('mockCustomers') || '[]'); } catch { return []; }
+          })();
+          const tktNums: number[] = [
+            ...existingEnrolled.map((m: any) => Number(String(m.ticketNumber || '').replace(/[^0-9]/g, '')) || 0),
+            ...existingMemberships
+              .filter((m: any) => m.groupId === targetGroup.id || m.groupName === targetGroup.name || m.groupId === targetGroup.name)
+              .map((m: any) => Number(String(m.ticketNumber || '').replace(/[^0-9]/g, '')) || 0),
+            ...existingCustsForTkt.flatMap((c: any) =>
+              (Array.isArray(c.chits) ? c.chits : [])
+                .filter((ch: any) => ch.groupId === targetGroup.id || ch.groupName === targetGroup.name || ch.groupId === targetGroup.name)
+                .map((ch: any) => Number(String(ch.ticketNumber || '').replace(/[^0-9]/g, '')) || 0)
+            )
+          ];
+          const nextTicketNum = (tktNums.length > 0 ? Math.max(...tktNums) : 0) + 1;
           const ticketStr = String(nextTicketNum);
-          const uniqueChitId = `CHIT-${String(targetGroup.id || 'GRP').replace(/[^a-zA-Z0-9-]/g, '').slice(0, 12)}-${ticketStr}-${Math.random().toString(36).substring(2, 6).toUpperCase()}`;
+          const uniqueChitId = `CHIT-${String(targetGroup.id || targetGroup.code || 'GRP').replace(/[^a-zA-Z0-9-]/g, '').slice(0, 12).toUpperCase()}-T${ticketStr}-${Math.random().toString(36).substring(2, 6).toUpperCase()}`;
 
           const newChit = {
             id: uniqueChitId,
@@ -674,10 +691,13 @@ export const AddModifyCustomer = () => {
           };
           assignedChits = [newChit];
 
-          // 1. Add to chitGroupMemberships
+          // 1. Add to chitGroupMemberships (with identical uniqueChitId)
           try {
             const memberships = JSON.parse(localStorage.getItem('chitGroupMemberships') || '[]');
-            memberships.push({
+            const filteredM = memberships.filter((m: any) => !(m.chitId === uniqueChitId || m.id === uniqueChitId));
+            filteredM.push({
+              id: uniqueChitId,
+              chitId: uniqueChitId,
               customerId: cleanMobile,
               customerName: nameVal,
               mobile: cleanMobile,
@@ -692,24 +712,26 @@ export const AddModifyCustomer = () => {
               paymentStatus: 'DUE',
               enrolledAt: now.toISOString()
             });
-            localStorage.setItem('chitGroupMemberships', JSON.stringify(memberships));
+            localStorage.setItem('chitGroupMemberships', JSON.stringify(filteredM));
           } catch (e) {
             console.warn('Could not update chitGroupMemberships:', e);
           }
 
-          // 2. Add to mockChitGroups enrolledMembers
+          // 2. Add to mockChitGroups enrolledMembers (with identical uniqueChitId, NEVER cleanMobile as id)
           try {
             const groups = JSON.parse(localStorage.getItem('mockChitGroups') || '[]');
             const updatedGroups = groups.map((g: any) => {
               if (g.id === targetGroup.id || g.name === targetGroup.name) {
                 const existing = Array.isArray(g.enrolledMembers) ? g.enrolledMembers : [];
+                const cleanedExisting = existing.filter((em: any) => !(em.chitId === uniqueChitId || (em.id === uniqueChitId)));
                 return {
                   ...g,
-                  filled: (Number(g.filled) || existing.length) + 1,
+                  filled: cleanedExisting.length + 1,
                   enrolledMembers: [
-                    ...existing,
+                    ...cleanedExisting,
                     {
-                      id: cleanMobile,
+                      id: uniqueChitId,
+                      chitId: uniqueChitId,
                       customerId: cleanMobile,
                       name: nameVal,
                       customerName: nameVal,
@@ -821,7 +843,14 @@ export const AddModifyCustomer = () => {
         }
 
         setMockCustomers(prev => {
-          const updated = [...prev, newCustomer];
+          const clean10 = cleanMobile.slice(-10);
+          const filtered = prev.filter((c: any) => {
+            const c10 = String(c.mobile || c.phone || '').replace(/\D/g, '').slice(-10);
+            if (clean10.length >= 10 && c10 === clean10) return false;
+            if (newCustomer.mongoId && c.mongoId === newCustomer.mongoId) return false;
+            return c.id !== newCustomer.id;
+          });
+          const updated = [...filtered, newCustomer];
           localStorage.setItem('mockCustomers', JSON.stringify(updated));
           return updated;
         });

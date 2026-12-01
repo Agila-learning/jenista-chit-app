@@ -3,6 +3,7 @@ import {
   calculateAuctionPlanSchedule,
   calculateRegularPlanSchedule,
 } from './chitCalculations';
+import { doesTxnMatchSeat, isRealChitId, normalizePhone10 } from './seatKey';
 
 export interface DueInstallmentRow {
   monthNumber: number;
@@ -35,6 +36,7 @@ export interface CustomerChitScheduleSummary {
   customerId: string;
   customerName: string;
   mobile: string;
+  chitId?: string;
   groupId: string;
   groupName: string;
   ticketNumber: string;
@@ -103,6 +105,8 @@ export const buildCustomerChitSchedule = (params: {
   const groupId = chit?.groupId || group?.id || group?.code || 'GROUP';
   const groupName = chit?.groupName || group?.name || groupId;
   const ticketNumber = chit?.ticketNumber || '1';
+  const rawSeatChitId = String(chit?.chitId || chit?.id || '').trim();
+  const seatChitId = isRealChitId(rawSeatChitId, customerId, mobile) ? rawSeatChitId : '';
 
   const chitValue = Number(chit?.chitValue || chit?.amount || group?.value || 100000);
   const totalDurationMonths = Number(chit?.duration || chit?.months || group?.duration || group?.months || 20);
@@ -241,53 +245,20 @@ export const buildCustomerChitSchedule = (params: {
     }
   })();
 
-  const cleanMobile = mobile.replace(/\D/g, '');
-  const groupIdentifierLower = groupId.toLowerCase();
-  const groupNameLower = groupName.toLowerCase();
-
-  const chTicketNo = ticketNumber ? String(ticketNumber).trim() : null;
-
-  // Filter credit payments for this customer and this group with multi-chit ticket isolation
+  // Filter credit payments strictly for this specific chit subscription
   const matchedPayments = rawLedger
     .filter((t: any) => {
       if (t.type !== 'CREDIT' && t.category !== 'INSTALLMENT') return false;
-      const ref = String(t.reference || '').toLowerCase();
-      const desc = String(t.description || '').toLowerCase();
-      const tGroupId = String(t.groupId || '').toLowerCase();
-      const tCustId = String(t.customerId || '').toLowerCase();
-
-      const matchesCustomer =
-        tCustId === customerId.toLowerCase() ||
-        ref.includes(customerId.toLowerCase()) ||
-        desc.includes(customerId.toLowerCase()) ||
-        (cleanMobile && (ref.includes(cleanMobile) || desc.includes(cleanMobile)));
-
-      const matchesGroup =
-        tGroupId === groupIdentifierLower ||
-        tGroupId === groupNameLower ||
-        ref.includes(groupIdentifierLower) ||
-        ref.includes(groupNameLower) ||
-        desc.includes(groupIdentifierLower) ||
-        desc.includes(groupNameLower);
-
-      if (!matchesCustomer || !matchesGroup) return false;
-
-      // Multi-chit isolation: if ledger transaction or reference specifies ticket number, verify it matches
-      const tTicketNo = t.ticketNumber ? String(t.ticketNumber).trim() : null;
-      if (tTicketNo && chTicketNo && tTicketNo !== chTicketNo) {
-        return false;
-      }
-      if (t.chitId && chit?.id && String(t.chitId) !== String(chit.id)) {
-        return false;
-      }
-      if (chTicketNo && ref.includes('#')) {
-        const ticketMatch = ref.match(/#(\d+)/);
-        if (ticketMatch && ticketMatch[1] !== chTicketNo) {
-          return false;
-        }
-      }
-
-      return true;
+      return doesTxnMatchSeat(t, {
+        chitId: seatChitId,
+        customerId,
+        customerIds: [customerId, customer?.id, customer?.customerCode, customer?.mongoId].filter(Boolean),
+        phone: normalizePhone10(mobile),
+        groupId,
+        groupName,
+        ticketNumber,
+        scheme
+      });
     })
     .sort((a: any, b: any) => new Date(a.date).getTime() - new Date(b.date).getTime());
 
@@ -516,6 +487,7 @@ export const buildCustomerChitSchedule = (params: {
     customerId,
     customerName,
     mobile,
+    chitId: seatChitId || undefined,
     groupId,
     groupName,
     ticketNumber,

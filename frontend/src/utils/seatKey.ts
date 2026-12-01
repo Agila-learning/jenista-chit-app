@@ -1,0 +1,137 @@
+import { cleanDigits, isSameTicket } from './cascadeDelete';
+
+export const normalizePhone10 = (phone: any): string => {
+  const digits = String(phone || '').replace(/\D/g, '');
+  return digits.length >= 10 ? digits.slice(-10) : digits;
+};
+
+/**
+ * Returns true only if the candidate ID is a genuine unique Chit Subscription ID
+ * rather than a customer phone number, customer code, placeholder, or legacy MEM- prefix.
+ */
+export const isRealChitId = (candidateId: any, customerId?: any, phone?: any): boolean => {
+  const s = String(candidateId || '').trim();
+  if (!s) return false;
+  if (s.startsWith('MEM-')) return false;
+  if (/^\+?\d{10,13}$/.test(s)) return false;
+  const cId = String(customerId || '').trim();
+  if (cId && s === cId) return false;
+  const p10 = normalizePhone10(phone);
+  const s10 = normalizePhone10(s);
+  if (p10 && s10 && p10 === s10 && /^\d+$/.test(s.replace(/\D/g, '')) && s.replace(/\D/g, '').length >= 10) {
+    return false;
+  }
+  return true;
+};
+
+export const normalizeTicketKey = (ticket: any): string => {
+  const raw = String(ticket || '1').replace(/^#+/, '').trim();
+  const digitsOnly = raw.replace(/[^0-9]/g, '').replace(/^0+/, '');
+  return digitsOnly || raw.toLowerCase() || '1';
+};
+
+export const buildSeatCompositeKey = (
+  customerIdOrPhone: any,
+  ticketNumber: any,
+  scheme?: any,
+  groupId?: any
+): string => {
+  const p10 = normalizePhone10(customerIdOrPhone);
+  const custKey = (p10 && p10.length >= 10) ? p10 : String(customerIdOrPhone || 'CUST').trim().toLowerCase();
+  const tKey = normalizeTicketKey(ticketNumber);
+  const sKey = String(scheme || 'regular').trim().toLowerCase();
+  const gKey = groupId ? `${String(groupId).trim().toLowerCase()}::` : '';
+  return `${gKey}${custKey}::t${tKey}::${sKey}`;
+};
+
+export interface SeatMatchOpts {
+  chitId?: string;
+  customerId?: string;
+  customerIds?: string[];
+  phone?: string;
+  groupId?: string;
+  groupName?: string;
+  ticketNumber?: string | number;
+  scheme?: string;
+}
+
+/**
+ * Strict per-chit transaction matcher used across Dashboard, Group Detail, Profile, and Schedule views.
+ * Guarantees that updating or deleting a payment for one chit NEVER affects another chit of the same customer.
+ */
+export const doesTxnMatchSeat = (txn: any, opts: SeatMatchOpts): boolean => {
+  if (!txn) return false;
+
+  const targetPhone10 = normalizePhone10(opts.phone);
+  const txnPhone10 = normalizePhone10(txn.mobileNumber || txn.mobile || txn.phone);
+  const idSet = new Set(
+    [opts.customerId, ...(opts.customerIds || [])]
+      .filter(Boolean)
+      .map((v) => String(v).trim().toLowerCase())
+  );
+
+  const txnCustId = String(txn.customerId || '').trim().toLowerCase();
+  const ref = String(txn.reference || '').toLowerCase();
+  const desc = String(txn.description || '').toLowerCase();
+
+  let matchesCust = false;
+  if (txnCustId && idSet.has(txnCustId)) matchesCust = true;
+  if (!matchesCust && targetPhone10 && txnPhone10 && targetPhone10 === txnPhone10) matchesCust = true;
+  if (!matchesCust && targetPhone10 && (ref.includes(targetPhone10) || desc.includes(targetPhone10))) matchesCust = true;
+  if (!matchesCust) {
+    for (const cid of idSet) {
+      if (cid.length >= 4 && (ref.includes(cid) || desc.includes(cid))) {
+        matchesCust = true;
+        break;
+      }
+    }
+  }
+  if (!matchesCust) return false;
+
+  // Group check
+  const gId = String(opts.groupId || '').trim().toLowerCase();
+  const gName = String(opts.groupName || '').trim().toLowerCase();
+  const txnGId = String(txn.groupId || '').trim().toLowerCase();
+  const txnGName = String(txn.chitGroup || txn.groupName || '').trim().toLowerCase();
+  if (gId || gName) {
+    const matchesGroup =
+      (gId && (txnGId === gId || txnGName === gId || ref.includes(gId) || desc.includes(gId))) ||
+      (gName && (txnGId === gName || txnGName === gName || ref.includes(gName) || desc.includes(gName)));
+    if (!matchesGroup) return false;
+  }
+
+  // Primary isolation key: Real Chit ID
+  const seatHasRealChitId = isRealChitId(opts.chitId, opts.customerId, opts.phone);
+  const txnHasRealChitId = isRealChitId(txn.chitId, opts.customerId, opts.phone);
+
+  if (seatHasRealChitId && txnHasRealChitId) {
+    return String(txn.chitId).trim() === String(opts.chitId).trim();
+  }
+
+  // Fallback isolation for legacy transactions missing chitId: require exact ticket AND scheme match
+  const seatTick = String(opts.ticketNumber || '').replace(/^#+/, '').trim();
+  const txnTickRaw = txn.ticketNumber ? String(txn.ticketNumber).replace(/^#+/, '').trim() : '';
+  const refTickMatch = !txnTickRaw ? ref.match(/ticket\s*#+([^\s·)]+)|#(\d+)/i) : null;
+  const txnTick = txnTickRaw || (refTickMatch ? (refTickMatch[1] || refTickMatch[2] || '').trim() : '');
+
+  if (seatTick && txnTick) {
+    if (!isSameTicket(txnTick, seatTick)) return false;
+  } else if (txnHasRealChitId && seatTick && !seatHasRealChitId) {
+    // If txn belongs to a specific chitId but seat has none, still check embedded ticket in chitId if possible
+    const idTickMatch = String(txn.chitId).match(/-T(\d+)-/i);
+    if (idTickMatch && !isSameTicket(idTickMatch[1], seatTick)) return false;
+  } else if (seatTick && !txnTick && !txnHasRealChitId) {
+    // Un-tagged legacy payment with no ticket & no chitId should not bleed across multiple seats if ticket is known
+    return false;
+  }
+
+  if (opts.scheme && txn.scheme) {
+    const s1 = String(opts.scheme).trim().toLowerCase();
+    const s2 = String(txn.scheme).trim().toLowerCase();
+    if (s1 && s2 && s1 !== s2) return false;
+  }
+
+  return true;
+};
+
+export const normalizeCustomerDigits = (v: any): string => cleanDigits(v);

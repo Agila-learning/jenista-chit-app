@@ -33,6 +33,7 @@ import { fetchClient } from '../../../api/client';
 import { resolveBankForPayment, generateUpiQrBadge, getStoredBankAccounts } from '../../../utils/bankAccountsData';
 import { savePaymentRequest } from '../../../utils/paymentRequestsData';
 import { isSameTicket } from '../../../utils/cascadeDelete';
+import { isRealChitId, normalizePhone10, doesTxnMatchSeat } from '../../../utils/seatKey';
 
 export const CustomerChitScheduleScreen = () => {
   const { id: customerIdParam } = useParams<{ id: string }>();
@@ -150,22 +151,35 @@ export const CustomerChitScheduleScreen = () => {
         try {
           const memberships = JSON.parse(localStorage.getItem('chitGroupMemberships') || '[]');
           const memberFound = memberships.find((m: any) => {
-            const matchesCust = m.customerId === targetId || m.customerId === foundCustomer?.id || m.customerId === foundCustomer?.customerCode;
+            const mChitId = String(m.chitId || m.id || '').trim();
+            if (chitIdParam && isRealChitId(mChitId, targetId, m.mobile || m.phone) && mChitId === chitIdParam) {
+              return true;
+            }
+            const mPhone10 = normalizePhone10(m.mobile || m.phone);
+            const fPhone10 = normalizePhone10(foundCustomer?.mobile || foundCustomer?.phone);
+            const matchesCust = m.customerId === targetId || m.customerId === foundCustomer?.id || m.customerId === foundCustomer?.customerCode || (fPhone10 && mPhone10 === fPhone10);
             if (!matchesCust) return false;
-            if (!cleanGroupParam) return true;
-            const mId = String(m.groupId || '').toLowerCase();
-            const mName = String(m.groupName || '').toLowerCase();
-            return (
-              mId === cleanGroupParam ||
-              mName === cleanGroupParam ||
-              mId.includes(cleanGroupParam) ||
-              cleanGroupParam.includes(mId) ||
-              mName.includes(cleanGroupParam) ||
-              cleanGroupParam.includes(mName)
-            );
+            if (cleanGroupParam) {
+              const mId = String(m.groupId || '').toLowerCase();
+              const mName = String(m.groupName || '').toLowerCase();
+              const grpMatch =
+                mId === cleanGroupParam ||
+                mName === cleanGroupParam ||
+                mId.includes(cleanGroupParam) ||
+                cleanGroupParam.includes(mId) ||
+                mName.includes(cleanGroupParam) ||
+                cleanGroupParam.includes(mName);
+              if (!grpMatch) return false;
+            }
+            if (ticketParam) return isSameTicket(m.ticketNumber, ticketParam);
+            return true;
           });
           if (memberFound) {
+            const resolvedMemberChitId = isRealChitId(memberFound.chitId || memberFound.id, targetId, memberFound.mobile || memberFound.phone)
+              ? String(memberFound.chitId || memberFound.id).trim()
+              : undefined;
             matchedChit = {
+              ...(resolvedMemberChitId ? { id: resolvedMemberChitId, chitId: resolvedMemberChitId } : {}),
               groupId: memberFound.groupId,
               groupName: memberFound.groupName,
               ticketNumber: memberFound.ticketNumber || '1',
@@ -195,9 +209,10 @@ export const CustomerChitScheduleScreen = () => {
       // Default fallback chit if none found
       if (!matchedChit) {
         matchedChit = {
+          ...(chitIdParam ? { id: chitIdParam, chitId: chitIdParam } : {}),
           groupId: groupParam || targetGroup?.name || targetGroup?.code || 'FIXED-GROUP',
           groupName: targetGroup?.name || groupParam || 'Fixed Chit Plan',
-          ticketNumber: '1',
+          ticketNumber: ticketParam || '1',
           scheme: inferredScheme,
           chitValue: targetGroup?.value || 100000,
           monthlyInstallment: targetGroup?.customerChitAmount || 5000,
@@ -240,7 +255,7 @@ export const CustomerChitScheduleScreen = () => {
       window.removeEventListener('storage', loadData);
       clearInterval(interval);
     };
-  }, [customerIdParam, groupParam]);
+  }, [customerIdParam, groupParam, ticketParam, chitIdParam]);
 
   const getGroupDetails = (groupId?: string, groupName?: string) => {
     const cleanId = String(groupId || '').toLowerCase();
@@ -331,21 +346,31 @@ export const CustomerChitScheduleScreen = () => {
     const confirmMsg = `Are you sure you want to void / delete this payment record of ${formatCurrency(Number(payAmount) || 0)} for Month ${selectedMonthNumber}? This will revert the cleared status and restore dues.`;
     if (!window.confirm(confirmMsg)) return;
 
+    const targetChId = String(scheduleData?.chitId || chitIdParam || '').trim();
+    const targetPhone10 = normalizePhone10(scheduleData?.mobile);
     const ledger: any[] = JSON.parse(localStorage.getItem('ledgerTransactions') || '[]');
     let removedAmount = Number(payAmount) || 0;
-    
+
     const updatedLedger = ledger.filter((t: any) => {
       if (editingTxnId && t.id === editingTxnId) {
         removedAmount = Number(t.amount) || removedAmount;
         return false;
       }
-      const matchesCust = t.customerId === scheduleData?.customerId;
-      const matchesGroup = t.groupId === scheduleData?.groupId;
-      const matchesTicket = !t.ticketNumber || !scheduleData?.ticketNumber || String(t.ticketNumber) === String(scheduleData?.ticketNumber);
-      const matchesMonth = t.monthNumber === selectedMonthNumber || (t.description && t.description.toLowerCase().includes(`month ${selectedMonthNumber}`));
-      if (matchesCust && matchesGroup && matchesTicket && matchesMonth) {
-        removedAmount = Number(t.amount) || removedAmount;
-        return false;
+      if (!editingTxnId && scheduleData) {
+        const matchesSeat = doesTxnMatchSeat(t, {
+          chitId: targetChId,
+          customerId: scheduleData.customerId,
+          phone: targetPhone10,
+          groupId: scheduleData.groupId,
+          groupName: scheduleData.groupName,
+          ticketNumber: scheduleData.ticketNumber,
+          scheme: scheduleData.scheme
+        });
+        const matchesMonth = t.monthNumber === selectedMonthNumber || (t.description && t.description.toLowerCase().includes(`month ${selectedMonthNumber}`));
+        if (matchesSeat && matchesMonth) {
+          removedAmount = Number(t.amount) || removedAmount;
+          return false;
+        }
       }
       return true;
     });
@@ -353,13 +378,42 @@ export const CustomerChitScheduleScreen = () => {
     localStorage.setItem('ledgerTransactions', JSON.stringify(updatedLedger));
 
     if (scheduleData) {
+      const targetSchemeLower = String(scheduleData.scheme || '').trim().toLowerCase();
+      const hasRealTargetChId = isRealChitId(targetChId, scheduleData.customerId, targetPhone10);
+      const isThisTargetChit = (item: any, checkGroup: boolean) => {
+        if (checkGroup) {
+          const sameGrp = item.groupId === scheduleData.groupId || item.groupName === scheduleData.groupName || item.groupId === scheduleData.groupName;
+          if (!sameGrp) return false;
+        }
+        const itemChit = String(item.chitId || item.id || '').trim();
+        if (hasRealTargetChId && isRealChitId(itemChit, item.customerId || scheduleData.customerId, item.mobile || item.phone || targetPhone10)) {
+          return itemChit === targetChId;
+        }
+        const sameTick = isSameTicket(item.ticketNumber, scheduleData.ticketNumber);
+        const sameSch = !targetSchemeLower || !item.scheme || String(item.scheme).trim().toLowerCase() === targetSchemeLower;
+        return sameTick && sameSch;
+      };
+
       const customers: any[] = JSON.parse(localStorage.getItem('mockCustomers') || '[]');
       const updatedCustomers = customers.map((c: any) => {
-        if (c.id === scheduleData.customerId || c.customerCode === scheduleData.customerId || c.mongoId === scheduleData.customerId) {
+        const cPhone10 = normalizePhone10(c.mobile || c.phone);
+        if (c.id === scheduleData.customerId || c.customerCode === scheduleData.customerId || c.mongoId === scheduleData.customerId || (targetPhone10 && cPhone10 === targetPhone10)) {
+          const updatedChits = (c.chits || []).map((ch: any) => {
+            if (isThisTargetChit(ch, true)) {
+              const nextChitPaid = Math.max(0, (Number(ch.totalPaid) || 0) - removedAmount);
+              return {
+                ...ch,
+                totalPaid: nextChitPaid,
+                paymentStatus: nextChitPaid > 0 ? ch.paymentStatus : 'DUE'
+              };
+            }
+            return ch;
+          });
           return {
             ...c,
             totalPaid: Math.max(0, (Number(c.totalPaid) || 0) - removedAmount),
-            pending: (Number(c.pending) || 0) + removedAmount
+            pending: (Number(c.pending) || 0) + removedAmount,
+            chits: updatedChits
           };
         }
         return c;
@@ -448,6 +502,24 @@ export const CustomerChitScheduleScreen = () => {
       const ledger: any[] = JSON.parse(localStorage.getItem('ledgerTransactions') || '[]');
       const customers: any[] = JSON.parse(localStorage.getItem('mockCustomers') || '[]');
       const txnIsoDate = paymentDate ? new Date(paymentDate).toISOString() : new Date().toISOString();
+      const activeChitId = String(scheduleData.chitId || chitIdParam || '').trim();
+      const targetPhone10 = normalizePhone10(scheduleData.mobile);
+      const targetSchemeLower = String(scheduleData.scheme || '').trim().toLowerCase();
+      const hasRealTargetChId = isRealChitId(activeChitId, scheduleData.customerId, targetPhone10);
+
+      const isTargetSeatItem = (item: any, checkGroup: boolean) => {
+        if (checkGroup) {
+          const isGrp = item.groupId === scheduleData.groupId || item.groupName === scheduleData.groupName || item.groupId === scheduleData.groupName;
+          if (!isGrp) return false;
+        }
+        const itemChit = String(item.chitId || item.id || '').trim();
+        if (hasRealTargetChId && isRealChitId(itemChit, item.customerId || scheduleData.customerId, item.mobile || item.phone || targetPhone10)) {
+          return itemChit === activeChitId;
+        }
+        const isTkt = isSameTicket(item.ticketNumber, scheduleData.ticketNumber);
+        const isSch = !targetSchemeLower || !item.scheme || String(item.scheme).trim().toLowerCase() === targetSchemeLower;
+        return isTkt && isSch;
+      };
 
       if (isEditMode) {
         let oldAmount = 0;
@@ -455,8 +527,18 @@ export const CustomerChitScheduleScreen = () => {
 
         const updatedLedger = ledger.map((t: any) => {
           const isTarget = (editingTxnId && t.id === editingTxnId) ||
-            (!editingTxnId && t.customerId === scheduleData.customerId && (t.monthNumber === selectedMonthNumber || t.description?.includes(`Month ${selectedMonthNumber}`)));
-          
+            (!editingTxnId &&
+              doesTxnMatchSeat(t, {
+                chitId: activeChitId,
+                customerId: scheduleData.customerId,
+                phone: targetPhone10,
+                groupId: scheduleData.groupId,
+                groupName: scheduleData.groupName,
+                ticketNumber: scheduleData.ticketNumber,
+                scheme: scheduleData.scheme
+              }) &&
+              (t.monthNumber === selectedMonthNumber || t.description?.includes(`Month ${selectedMonthNumber}`)));
+
           if (isTarget && !txnFound) {
             txnFound = true;
             oldAmount = Number(t.amount) || 0;
@@ -465,6 +547,7 @@ export const CustomerChitScheduleScreen = () => {
               amount: amount,
               paymentMode: payMode,
               referenceNo: payRef,
+              chitId: t.chitId || activeChitId || undefined,
               date: txnIsoDate,
               monthNumber: selectedMonthNumber,
               description: `Month ${selectedMonthNumber} Installment Payment (${payMode}${payRef ? ` Ref: ${payRef}` : ''})`,
@@ -483,14 +566,16 @@ export const CustomerChitScheduleScreen = () => {
             category: 'INSTALLMENT',
             amount: amount,
             monthNumber: selectedMonthNumber,
-            reference: `${scheduleData.customerId} / ${scheduleData.groupId}`,
+            reference: `${scheduleData.customerId} / ${scheduleData.groupId} (Ticket #${scheduleData.ticketNumber})`,
             description: `Month ${selectedMonthNumber} Installment Payment (${payMode}${payRef ? ` Ref: ${payRef}` : ''})`,
             customerName: scheduleData.customerName,
             customerId: scheduleData.customerId,
+            mobileNumber: scheduleData.mobile || '',
             groupId: scheduleData.groupId,
             groupName: scheduleData.groupName,
             ticketNumber: scheduleData.ticketNumber,
-            chitId: (scheduleData as any).id || (scheduleData as any).chitId,
+            scheme: scheduleData.scheme,
+            chitId: activeChitId || undefined,
             paymentMode: payMode,
             referenceNo: payRef,
             status: 'VERIFIED',
@@ -503,11 +588,23 @@ export const CustomerChitScheduleScreen = () => {
 
         const amountDiff = amount - oldAmount;
         const updatedCustomers = customers.map((c: any) => {
-          if (c.id === scheduleData.customerId || c.customerCode === scheduleData.customerId || c.mongoId === scheduleData.customerId) {
+          const cPhone10 = normalizePhone10(c.mobile || c.phone);
+          if (c.id === scheduleData.customerId || c.customerCode === scheduleData.customerId || c.mongoId === scheduleData.customerId || (targetPhone10 && cPhone10 === targetPhone10)) {
+            const updatedChits = (c.chits || []).map((ch: any) => {
+              if (isTargetSeatItem(ch, true)) {
+                return {
+                  ...ch,
+                  paymentStatus: 'PAID',
+                  totalPaid: Math.max(0, (Number(ch.totalPaid) || 0) + amountDiff)
+                };
+              }
+              return ch;
+            });
             return {
               ...c,
               totalPaid: Math.max(0, (Number(c.totalPaid) || 0) + amountDiff),
-              pending: Math.max(0, (Number(c.pending) || 0) - amountDiff)
+              pending: Math.max(0, (Number(c.pending) || 0) - amountDiff),
+              chits: updatedChits
             };
           }
           return c;
@@ -522,14 +619,16 @@ export const CustomerChitScheduleScreen = () => {
           category: 'INSTALLMENT',
           amount: amount,
           monthNumber: selectedMonthNumber,
-          reference: `${scheduleData.customerId} / ${scheduleData.groupId}`,
+          reference: `${scheduleData.customerId} / ${scheduleData.groupId} (Ticket #${scheduleData.ticketNumber})`,
           description: `Month ${selectedMonthNumber} Installment Payment (${payMode}${payRef ? ` Ref: ${payRef}` : ''})`,
           customerName: scheduleData.customerName,
           customerId: scheduleData.customerId,
+          mobileNumber: scheduleData.mobile || '',
           groupId: scheduleData.groupId,
           groupName: scheduleData.groupName,
           ticketNumber: scheduleData.ticketNumber,
-          chitId: (scheduleData as any).id || (scheduleData as any).chitId,
+          scheme: scheduleData.scheme,
+          chitId: activeChitId || undefined,
           paymentMode: payMode,
           referenceNo: payRef,
           status: 'VERIFIED',
@@ -539,17 +638,10 @@ export const CustomerChitScheduleScreen = () => {
         localStorage.setItem('ledgerTransactions', JSON.stringify([newTxn, ...ledger]));
 
         const updatedCustomers = customers.map((c: any) => {
-          if (c.id === scheduleData.customerId || c.customerCode === scheduleData.customerId || c.mongoId === scheduleData.customerId) {
+          const cPhone10 = normalizePhone10(c.mobile || c.phone);
+          if (c.id === scheduleData.customerId || c.customerCode === scheduleData.customerId || c.mongoId === scheduleData.customerId || (targetPhone10 && cPhone10 === targetPhone10)) {
             const updatedChits = (c.chits || []).map((ch: any) => {
-              const targetChId = String((scheduleData as any).chitId || (scheduleData as any).id || '').trim();
-              const chCId = String(ch.chitId || ch.id || '').trim();
-              const isExactId = Boolean(targetChId && chCId && chCId === targetChId);
-              const isGrpAndTick =
-                (ch.groupId === scheduleData.groupId || ch.groupName === scheduleData.groupName || ch.groupId === scheduleData.groupName) &&
-                (!scheduleData.ticketNumber || isSameTicket(ch.ticketNumber, scheduleData.ticketNumber));
-              const isThisChit = isExactId || (!targetChId && isGrpAndTick);
-
-              if (isThisChit) {
+              if (isTargetSeatItem(ch, true)) {
                 return {
                   ...ch,
                   paymentStatus: 'PAID',
@@ -571,14 +663,13 @@ export const CustomerChitScheduleScreen = () => {
         });
         localStorage.setItem('mockCustomers', JSON.stringify(updatedCustomers));
 
-        // Update chitGroupMemberships
+        // Update chitGroupMemberships ONLY for this chit/ticket
         try {
           const memberships = JSON.parse(localStorage.getItem('chitGroupMemberships') || '[]');
           const updatedM = memberships.map((m: any) => {
-            const isCust = (m.customerId === scheduleData.customerId || m.mobile === scheduleData.mobile);
-            const isGrp = (m.groupId === scheduleData.groupId || m.groupName === scheduleData.groupName);
-            const isTkt = !scheduleData.ticketNumber || String(m.ticketNumber) === String(scheduleData.ticketNumber);
-            if (isCust && isGrp && isTkt) {
+            const mPhone10 = normalizePhone10(m.mobile || m.phone);
+            const isCust = (m.customerId === scheduleData.customerId || (targetPhone10 && mPhone10 === targetPhone10));
+            if (isCust && isTargetSeatItem(m, true)) {
               return { ...m, paymentStatus: 'PAID' };
             }
             return m;
@@ -586,16 +677,16 @@ export const CustomerChitScheduleScreen = () => {
           localStorage.setItem('chitGroupMemberships', JSON.stringify(updatedM));
         } catch {}
 
-        // Update mockChitGroups
+        // Update mockChitGroups ONLY for this chit/ticket
         try {
           const groups = JSON.parse(localStorage.getItem('mockChitGroups') || '[]');
           const updatedG = groups.map((g: any) => {
             if (g.id === scheduleData.groupId || g.code === scheduleData.groupId || g.name === scheduleData.groupName) {
               if (Array.isArray(g.enrolledMembers)) {
                 const updatedEnrolled = g.enrolledMembers.map((em: any) => {
-                  const isCust = (em.customerId === scheduleData.customerId || em.id === scheduleData.customerId);
-                  const isTkt = !scheduleData.ticketNumber || String(em.ticketNumber) === String(scheduleData.ticketNumber);
-                  if (isCust && isTkt) {
+                  const emPhone10 = normalizePhone10(em.mobile || em.phone);
+                  const isCust = (em.customerId === scheduleData.customerId || em.id === scheduleData.customerId || (targetPhone10 && emPhone10 === targetPhone10));
+                  if (isCust && isTargetSeatItem(em, false)) {
                     return { ...em, paymentStatus: 'PAID' };
                   }
                   return em;

@@ -21,6 +21,7 @@ import {
 import { resolveBankForPayment } from '../../../utils/bankAccountsData';
 import { isMockGroup, isDeletedGroup, isMockCustomer } from '../../../utils/cleanMockData';
 import { isSameTicket, cleanDigits } from '../../../utils/cascadeDelete';
+import { isRealChitId, buildSeatCompositeKey, normalizePhone10, doesTxnMatchSeat } from '../../../utils/seatKey';
 import { mergeCustomerChitsSafely, normalizeBackendGroup } from '../../../utils/serverSync';
 import { notifyPaymentSync } from '../../../utils/paymentRequestsData';
 import { useAuth } from '../../../store/AuthContext';
@@ -308,59 +309,62 @@ export const ChitGroupDetail = () => {
       }
     })();
 
-    const isSeatDeleted = (memTicket: any, memCustId: any, memPhone: any, memSch: any) => {
-      const cleanMPhone = cleanDigits(memPhone);
+    const isSeatDeleted = (memChitId: any, memTicket: any, memCustId: any, memPhone: any, memSch: any) => {
+      const cleanMPhone = normalizePhone10(memPhone);
       const cleanCust = String(memCustId || '').trim();
+      const realSeatChit = isRealChitId(memChitId, cleanCust, cleanMPhone) ? String(memChitId).trim() : '';
       return deletedSeats.some((ds: any) => {
+        if (realSeatChit && ds.chitId && isRealChitId(ds.chitId, cleanCust, cleanMPhone)) {
+          return String(ds.chitId).trim() === realSeatChit;
+        }
         const matchGrp = ds.groupId === targetGroupId || ds.groupName === targetGroupName || (targetGroupId && ds.groupId && ds.groupId.includes(targetGroupId));
         const matchTicket = isSameTicket(ds.ticketNumber, memTicket);
-        const dsPhone = cleanDigits(ds.mobile || ds.phone);
+        const dsPhone = normalizePhone10(ds.mobile || ds.phone);
         const matchCust = (cleanCust && (ds.customerId === cleanCust)) || (cleanMPhone && dsPhone && dsPhone === cleanMPhone);
         const matchSch = !ds.scheme || !memSch || String(ds.scheme).toLowerCase().trim() === String(memSch).toLowerCase().trim();
         return matchGrp && matchTicket && matchCust && matchSch;
       });
     };
 
-    // 1. Direct enrolledMembers on group
-    if (Array.isArray(group.enrolledMembers)) {
-      group.enrolledMembers.forEach((m: any) => {
-        if (isMockCustomer(m)) return;
-        const ticketNum = String(m.ticketNumber || membersList.length + 1);
-        if (isSeatDeleted(ticketNum, m.customerId || m.id, m.mobile || m.phone, m.scheme)) return;
-        const custName = m.customerName || m.name || 'Customer';
-        membersList.push({
-          ...m,
-          customerName: custName,
-          ticketNumber: ticketNum,
-          customerImage: `https://ui-avatars.com/api/?name=${encodeURIComponent(custName)}&background=102B63&color=fff&size=150`
-        });
-      });
-    }
+    const compositeIndexMap = new Map<string, number>();
+    const chitIdIndexMap = new Map<string, number>();
 
-    // 2. Members from chitGroupMemberships
-    try {
-      const memberships = JSON.parse(localStorage.getItem('chitGroupMemberships') || '[]');
-      memberships.forEach((m: any) => {
-        if (isMockCustomer({ id: m.customerId, name: m.customerName })) return;
-        const mGId = String(m.groupId || '').trim().toLowerCase();
-        const mGName = String(m.groupName || '').trim().toLowerCase();
-        if (mGId === targetGroupId || mGName === targetGroupName || (targetGroupId && mGId.includes(targetGroupId))) {
-          const ticketNum = String(m.ticketNumber || membersList.length + 1);
-          if (isSeatDeleted(ticketNum, m.customerId || m.id, m.mobile || m.phone, m.scheme)) return;
-          if (!membersList.some(existing => (m.id && existing.id && existing.id === m.id) || (existing.ticketNumber && m.ticketNumber && isSameTicket(existing.ticketNumber, m.ticketNumber) && (!m.scheme || !existing.scheme || String(m.scheme).toLowerCase().trim() === String(existing.scheme).toLowerCase().trim())))) {
-            const custName = m.customerName || 'Customer';
-            membersList.push({
-              ...m,
-              ticketNumber: ticketNum,
-              customerName: custName,
-              customerImage: `https://ui-avatars.com/api/?name=${encodeURIComponent(custName)}&background=102B63&color=fff&size=150`
-            });
-          }
+    const upsertGroupMember = (candidate: any) => {
+      const custIdVal = String(candidate.customerId || '').trim();
+      const phone10 = normalizePhone10(candidate.mobile || candidate.phone);
+      const rawChitId = String(candidate.chitId || candidate.id || '').trim();
+      const hasRealId = isRealChitId(rawChitId, custIdVal, phone10);
+      const ticketNum = String(candidate.ticketNumber || membersList.length + 1);
+      const schemeVal = candidate.scheme || group.type || 'Regular';
+
+      if (isSeatDeleted(hasRealId ? rawChitId : '', ticketNum, custIdVal, phone10, schemeVal)) return;
+
+      const compKey = buildSeatCompositeKey(phone10 || custIdVal || candidate.customerName, ticketNum, schemeVal);
+      if (hasRealId && chitIdIndexMap.has(rawChitId)) {
+        const idx = chitIdIndexMap.get(rawChitId)!;
+        membersList[idx] = { ...membersList[idx], ...candidate, chitId: rawChitId, id: rawChitId };
+        return;
+      }
+      if (compositeIndexMap.has(compKey)) {
+        const idx = compositeIndexMap.get(compKey)!;
+        const existingHasReal = isRealChitId(membersList[idx].chitId || membersList[idx].id, membersList[idx].customerId, membersList[idx].mobile);
+        if (!existingHasReal && hasRealId) {
+          membersList[idx] = { ...membersList[idx], ...candidate, chitId: rawChitId, id: rawChitId };
+          chitIdIndexMap.set(rawChitId, idx);
         }
-      });
-    } catch { }
+        return;
+      }
 
-    // 3. Members from customers list
+      const nextIdx = membersList.length;
+      membersList.push({
+        ...candidate,
+        ...(hasRealId ? { id: rawChitId, chitId: rawChitId } : {})
+      });
+      compositeIndexMap.set(compKey, nextIdx);
+      if (hasRealId) chitIdIndexMap.set(rawChitId, nextIdx);
+    };
+
+    // 1. Prioritize members from customers list (contains authoritative chitId from MongoDB)
     customers.forEach((cust: any) => {
       if (isMockCustomer(cust)) return;
       if (Array.isArray(cust.chits)) {
@@ -369,46 +373,75 @@ export const ChitGroupDetail = () => {
           const cGName = String(chit.groupName || '').trim().toLowerCase();
           if (cGId === targetGroupId || cGName === targetGroupName || (targetGroupId && cGId.includes(targetGroupId))) {
             const ticketNum = String(chit.ticketNumber || membersList.length + 1);
-            if (isSeatDeleted(ticketNum, cust.id || cust.customerCode || cust._id, cust.mobile || cust.phone, chit.scheme)) return;
             const custName = chit.customerName || cust.name || cust.fullName || 'Customer';
-            const existingIdx = membersList.findIndex(m => (chit.id && m.id && m.id === chit.id) || (m.ticketNumber && isSameTicket(m.ticketNumber, ticketNum) && (!chit.scheme || !m.scheme || String(chit.scheme).toLowerCase().trim() === String(m.scheme).toLowerCase().trim())));
-            const memberData = {
+            upsertGroupMember({
               ...chit,
               customerName: custName,
               customerId: cust.id || cust.customerCode || cust._id,
               mobile: cust.mobile || cust.phone || chit.mobile || '',
               ticketNumber: ticketNum,
               customerImage: cust.photoPreview || `https://ui-avatars.com/api/?name=${encodeURIComponent(custName)}&background=102B63&color=fff&size=150`
-            };
-            if (existingIdx === -1) {
-              membersList.push(memberData);
-            } else {
-              membersList[existingIdx] = { ...membersList[existingIdx], ...memberData };
-            }
+            });
           }
         });
       }
     });
+
+    // 2. Direct enrolledMembers on group
+    if (Array.isArray(group.enrolledMembers)) {
+      group.enrolledMembers.forEach((m: any) => {
+        if (isMockCustomer(m)) return;
+        const ticketNum = String(m.ticketNumber || membersList.length + 1);
+        const custName = m.customerName || m.name || 'Customer';
+        upsertGroupMember({
+          ...m,
+          customerName: custName,
+          ticketNumber: ticketNum,
+          customerImage: `https://ui-avatars.com/api/?name=${encodeURIComponent(custName)}&background=102B63&color=fff&size=150`
+        });
+      });
+    }
+
+    // 3. Members from chitGroupMemberships
+    try {
+      const memberships = JSON.parse(localStorage.getItem('chitGroupMemberships') || '[]');
+      memberships.forEach((m: any) => {
+        if (isMockCustomer({ id: m.customerId, name: m.customerName })) return;
+        const mGId = String(m.groupId || '').trim().toLowerCase();
+        const mGName = String(m.groupName || '').trim().toLowerCase();
+        if (mGId === targetGroupId || mGName === targetGroupName || (targetGroupId && mGId.includes(targetGroupId))) {
+          const ticketNum = String(m.ticketNumber || membersList.length + 1);
+          const custName = m.customerName || 'Customer';
+          upsertGroupMember({
+            ...m,
+            ticketNumber: ticketNum,
+            customerName: custName,
+            customerImage: `https://ui-avatars.com/api/?name=${encodeURIComponent(custName)}&background=102B63&color=fff&size=150`
+          });
+        }
+      });
+    } catch { }
 
     membersList.sort((a, b) => Number(a.ticketNumber) - Number(b.ticketNumber));
     return membersList;
   }, [group, customers, groupRefreshTrigger]);
 
   const isMemberPaid = (m: any) => {
+    const mCustId = m.customerId || m.id;
+    const mPhone10 = normalizePhone10(m.mobile || m.phone);
+    const mChitId = isRealChitId(m.chitId || m.id, mCustId, mPhone10) ? String(m.chitId || m.id).trim() : '';
     return ledger.some((t: any) => {
       if (t.type !== 'CREDIT' && t.category !== 'INSTALLMENT') return false;
-      const matchesGroup = (t.reference?.includes(group.id) || t.reference?.includes(group.name) || t.description?.includes(group.id) || t.description?.includes(group.name) || t.groupId === group.id || t.chitGroup === group.name);
-      if (!matchesGroup) return false;
-      const mCustId = m.customerId || m.id;
-      const mCustPhone = cleanDigits(m.mobile || m.phone);
-      const tCustPhone = cleanDigits(t.mobileNumber || t.mobile || t.phone);
-      const matchesCust = (t.customerId === mCustId || (mCustPhone && tCustPhone === mCustPhone) || t.customerName === m.customerName);
-      if (!matchesCust) return false;
-      // Exact ticket isolation: if member has a ticket number, ledger transaction MUST match that specific ticket
-      if (m.ticketNumber && (!t.ticketNumber || !isSameTicket(t.ticketNumber, m.ticketNumber))) return false;
-      if (t.scheme && m.scheme && String(t.scheme).toLowerCase().trim() !== String(m.scheme).toLowerCase().trim()) return false;
       if (t.month && currentMonth && Number(t.month) !== Number(currentMonth)) return false;
-      return true;
+      return doesTxnMatchSeat(t, {
+        chitId: mChitId,
+        customerId: mCustId,
+        phone: mPhone10,
+        groupId: group.id || group.code,
+        groupName: group.name,
+        ticketNumber: m.ticketNumber,
+        scheme: m.scheme
+      });
     });
   };
 
@@ -531,7 +564,7 @@ export const ChitGroupDetail = () => {
     // 1. Add to chitGroupMemberships in localStorage
     const existingMemberships = JSON.parse(localStorage.getItem('chitGroupMemberships') || '[]');
     const newMembership = {
-      id: `MEM-${Date.now()}`,
+      id: uniqueChitId,
       chitId: uniqueChitId,
       groupId: group.id || group.code,
       groupName: group.name,
@@ -729,19 +762,32 @@ export const ChitGroupDetail = () => {
       localStorage.setItem('staffReceipts', JSON.stringify([staffEntry, ...existingStaff]));
 
       // 3. Update customer totalPaid and ONLY this chit in mockCustomers
+      const collectPhone10 = normalizePhone10(collectMember.mobile || collectMember.phone);
+      const rawCollectChitId = String(collectMember.chitId || collectMember.id || '').trim();
+      const targetCollectChitId = isRealChitId(rawCollectChitId, custId, collectPhone10) ? rawCollectChitId : '';
+
+      const isTargetCollectSeat = (item: any, checkGroup: boolean) => {
+        if (checkGroup) {
+          const isGroupMatch = item.groupId === group.id || item.groupId === group.code || item.groupName === group.name || item.groupId === group.name;
+          if (!isGroupMatch) return false;
+        }
+        const itemChit = String(item.chitId || item.id || '').trim();
+        if (targetCollectChitId && isRealChitId(itemChit, item.customerId || custId, item.mobile || item.phone || collectPhone10)) {
+          return itemChit === targetCollectChitId;
+        }
+        return isSameTicket(item.ticketNumber, ticketNum) && (!memberScheme || !item.scheme || String(item.scheme).toLowerCase().trim() === memberScheme);
+      };
+
       const existingCusts = JSON.parse(localStorage.getItem('mockCustomers') || '[]');
       const updatedCusts = existingCusts.map((c: any) => {
-        if (c.id === custId || c.customerCode === custId || c.mongoId === custId) {
+        const cPhone10 = normalizePhone10(c.mobile || c.phone);
+        if (c.id === custId || c.customerCode === custId || c.mongoId === custId || (collectPhone10 && cPhone10 === collectPhone10)) {
           const updatedChits = (c.chits || []).map((ch: any) => {
-            const isThisChit = 
-              (ch.groupId === group.id || ch.groupId === group.code || ch.groupName === group.name || ch.groupId === group.name) &&
-              isSameTicket(ch.ticketNumber, ticketNum) &&
-              (!memberScheme || !ch.scheme || String(ch.scheme).toLowerCase().trim() === memberScheme);
-
-            if (isThisChit) {
+            if (isTargetCollectSeat(ch, true)) {
               return {
                 ...ch,
                 paymentStatus: 'PAID',
+                totalPaid: (Number(ch.totalPaid) || 0) + amt,
                 installmentsPaid: (Number(ch.installmentsPaid) || 0) + 1
               };
             }
@@ -759,15 +805,13 @@ export const ChitGroupDetail = () => {
       });
       localStorage.setItem('mockCustomers', JSON.stringify(updatedCusts));
 
-      // 4. Update chitGroupMemberships ONLY for this group and ticket
+      // 4. Update chitGroupMemberships ONLY for this chit/ticket
       try {
         const memberships = JSON.parse(localStorage.getItem('chitGroupMemberships') || '[]');
         const updatedMemberships = memberships.map((m: any) => {
-          const isCust = (m.customerId === custId || (m.mobile && collectMember.mobile && cleanDigits(m.mobile) === cleanDigits(collectMember.mobile)));
-          const isGroup = (m.groupId === group.id || m.groupId === group.code || m.groupName === group.name || m.groupId === group.name);
-          const isTicket = isSameTicket(m.ticketNumber, ticketNum);
-          const isScheme = !memberScheme || !m.scheme || String(m.scheme).toLowerCase().trim() === memberScheme;
-          if (isCust && isGroup && isTicket && isScheme) {
+          const mPhone10 = normalizePhone10(m.mobile || m.phone);
+          const isCust = (m.customerId === custId || (collectPhone10 && mPhone10 === collectPhone10));
+          if (isCust && isTargetCollectSeat(m, true)) {
             return { ...m, paymentStatus: 'PAID' };
           }
           return m;
@@ -777,17 +821,16 @@ export const ChitGroupDetail = () => {
         console.warn('Could not update chitGroupMemberships on collection:', err);
       }
 
-      // 5. Update mockChitGroups enrolledMembers ONLY for this ticket
+      // 5. Update mockChitGroups enrolledMembers ONLY for this chit/ticket
       try {
         const groups = JSON.parse(localStorage.getItem('mockChitGroups') || '[]');
         const updatedGroups = groups.map((g: any) => {
           if (g.id === group.id || g.code === group.code || g.name === group.name) {
             if (Array.isArray(g.enrolledMembers)) {
               const updatedEnrolled = g.enrolledMembers.map((em: any) => {
-                const isCust = (em.customerId === custId || em.id === custId || (em.mobile && collectMember.mobile && cleanDigits(em.mobile) === cleanDigits(collectMember.mobile)));
-                const isTicket = isSameTicket(em.ticketNumber, ticketNum);
-                const isScheme = !memberScheme || !em.scheme || String(em.scheme).toLowerCase().trim() === memberScheme;
-                if (isCust && isTicket && isScheme) {
+                const emPhone10 = normalizePhone10(em.mobile || em.phone);
+                const isCust = (em.customerId === custId || em.id === custId || (collectPhone10 && emPhone10 === collectPhone10));
+                if (isCust && isTargetCollectSeat(em, false)) {
                   return { ...em, paymentStatus: 'PAID' };
                 }
                 return em;
@@ -854,7 +897,10 @@ export const ChitGroupDetail = () => {
   const handleRemoveMember = (m: any) => {
     const custName = m.customerName || 'Customer';
     const ticketNo = String(m.ticketNumber || '');
-    const memberChitId = m.chitId || m.id || '';
+    const mPhone10 = normalizePhone10(m.mobile || m.phone);
+    const mCustId = String(m.customerId || m.id || '');
+    const rawMemberChitId = String(m.chitId || m.id || '').trim();
+    const memberChitId = isRealChitId(rawMemberChitId, mCustId, mPhone10) ? rawMemberChitId : '';
     const memberScheme = m.scheme ? String(m.scheme).toLowerCase().trim() : '';
     if (!window.confirm(`Delete Chit Subscription?\n\nCustomer: ${custName}\nChit ID: ${memberChitId || `${group.name} Ticket #${ticketNo}`}\nGroup: ${group.name} (Ticket #${ticketNo}${m.scheme ? ` · ${m.scheme}` : ''})\n\nOnly this chit will be removed. All other chits and customer profile details will remain intact.`)) {
       return;
@@ -863,18 +909,31 @@ export const ChitGroupDetail = () => {
     const targetGId = String(group.id || group.code || '').trim().toLowerCase();
     const targetGName = String(group.name || '').trim().toLowerCase();
     const mPhone = cleanDigits(m.mobile || m.phone);
-    const mCustId = String(m.customerId || m.id || '');
+
+    const isTargetSeat = (item: any, checkGroup: boolean) => {
+      if (checkGroup) {
+        const cGId = String(item.groupId || '').trim().toLowerCase();
+        const cGName = String(item.groupName || '').trim().toLowerCase();
+        if (!(cGId === targetGId || cGName === targetGName || (targetGId && cGId.includes(targetGId)))) return false;
+      }
+      const itemChit = String(item.chitId || item.id || '').trim();
+      if (memberChitId && isRealChitId(itemChit, item.customerId || mCustId, item.mobile || item.phone || mPhone10)) {
+        return itemChit === memberChitId;
+      }
+      const isThisTicket = isSameTicket(item.ticketNumber, ticketNo);
+      const isSameSch = !memberScheme || !item.scheme || String(item.scheme).toLowerCase().trim() === memberScheme;
+      return isThisTicket && isSameSch;
+    };
 
     // 1. Immediately update React state for instant UI disappearance
     setGroup((prev: any) => {
       if (!prev) return prev;
       const currentEnrolled = Array.isArray(prev.enrolledMembers) ? prev.enrolledMembers : [];
       const nextEnrolled = currentEnrolled.filter((mem: any) => {
-        const isSameTicketNo = isSameTicket(mem.ticketNumber, ticketNo);
-        const memPhone = cleanDigits(mem.mobile || mem.phone);
-        const isSameCust = mem.customerId === m.customerId || mem.id === m.customerId || (mPhone && memPhone === mPhone);
-        const isSameSch = !memberScheme || !mem.scheme || String(mem.scheme).toLowerCase().trim() === memberScheme;
-        return !(isSameTicketNo && isSameCust && isSameSch);
+        const memPhone10 = normalizePhone10(mem.mobile || mem.phone);
+        const isSameCust = mem.customerId === m.customerId || mem.id === m.customerId || (mPhone10 && memPhone10 === mPhone10);
+        if (!isSameCust) return true;
+        return !isTargetSeat(mem, false);
       });
       return {
         ...prev,
@@ -886,18 +945,11 @@ export const ChitGroupDetail = () => {
     setMongoCustomers((prev: any[]) => {
       if (!Array.isArray(prev)) return prev;
       return prev.map((mc: any) => {
-        const mcPhone = cleanDigits(mc.mobile || mc.phone);
-        const isTargetCust = mc.customerCode === mCustId || mc._id === mCustId || (mPhone && mcPhone === mPhone);
+        const mcPhone10 = normalizePhone10(mc.mobile || mc.phone);
+        const isTargetCust = mc.customerCode === mCustId || mc._id === mCustId || (mPhone10 && mcPhone10 === mPhone10);
         if (isTargetCust) {
           const oldChits = Array.isArray(mc.chits) ? mc.chits : [];
-          const nextChits = oldChits.filter((ch: any) => {
-            const cGId = String(ch.groupId || '').trim().toLowerCase();
-            const cGName = String(ch.groupName || '').trim().toLowerCase();
-            const isThisGroup = cGId === targetGId || cGName === targetGName || (targetGId && cGId.includes(targetGId));
-            const isThisTicket = isSameTicket(ch.ticketNumber, ticketNo);
-            const isSameSch = !memberScheme || !ch.scheme || String(ch.scheme).toLowerCase().trim() === memberScheme;
-            return !(isThisGroup && isThisTicket && isSameSch);
-          });
+          const nextChits = oldChits.filter((ch: any) => !isTargetSeat(ch, true));
           return { ...mc, chits: nextChits, activeChits: nextChits.length };
         }
         return mc;
@@ -908,10 +960,11 @@ export const ChitGroupDetail = () => {
     try {
       const existingSeats = JSON.parse(localStorage.getItem('deletedMemberSeats') || '[]');
       const newSeatEntry = {
+        ...(memberChitId ? { chitId: memberChitId } : {}),
         groupId: targetGId,
         groupName: targetGName,
         customerId: mCustId,
-        mobile: mPhone,
+        mobile: mPhone10 || mPhone,
         ticketNumber: ticketNo,
         scheme: memberScheme,
         deletedAt: new Date().toISOString()
@@ -922,13 +975,9 @@ export const ChitGroupDetail = () => {
     // 3. Remove from chitGroupMemberships
     const memberships = JSON.parse(localStorage.getItem('chitGroupMemberships') || '[]');
     const filteredMems = memberships.filter((mem: any) => {
-      const mGId = String(mem.groupId || '').trim().toLowerCase();
-      const mGName = String(mem.groupName || '').trim().toLowerCase();
-      const isThisGroup = mGId === targetGId || mGName === targetGName;
-      const isThisMember = isSameTicket(mem.ticketNumber, ticketNo);
-      const isSameCust = mem.customerId === m.customerId || (mPhone && cleanDigits(mem.mobile || mem.phone) === mPhone);
-      const isSameSch = !memberScheme || !mem.scheme || String(mem.scheme).toLowerCase().trim() === memberScheme;
-      return !(isThisGroup && isThisMember && isSameCust && isSameSch);
+      const isSameCust = mem.customerId === m.customerId || (mPhone10 && normalizePhone10(mem.mobile || mem.phone) === mPhone10);
+      if (!isSameCust) return true;
+      return !isTargetSeat(mem, true);
     });
     localStorage.setItem('chitGroupMemberships', JSON.stringify(filteredMems));
 
@@ -936,18 +985,11 @@ export const ChitGroupDetail = () => {
     const storedCusts = JSON.parse(localStorage.getItem('mockCustomers') || '[]');
     const updatedCusts = storedCusts.map((c: any) => {
       const cId = c.id || c.customerCode || c.mongoId;
-      const cPhone = cleanDigits(c.mobile || c.phone);
-      const isTargetCust = cId === m.customerId || c.customerCode === m.customerId || c.mongoId === m.customerId || (mPhone && cPhone === mPhone);
+      const cPhone10 = normalizePhone10(c.mobile || c.phone);
+      const isTargetCust = cId === m.customerId || c.customerCode === m.customerId || c.mongoId === m.customerId || (mPhone10 && cPhone10 === mPhone10);
       if (isTargetCust) {
         const oldChits = Array.isArray(c.chits) ? c.chits : [];
-        const filteredChits = oldChits.filter((ch: any) => {
-          const cGId = String(ch.groupId || '').trim().toLowerCase();
-          const cGName = String(ch.groupName || '').trim().toLowerCase();
-          const isThisGroup = cGId === targetGId || cGName === targetGName || (targetGId && cGId.includes(targetGId));
-          const isThisTicket = isSameTicket(ch.ticketNumber, ticketNo);
-          const isSameSch = !memberScheme || !ch.scheme || String(ch.scheme).toLowerCase().trim() === memberScheme;
-          return !(isThisGroup && isThisTicket && isSameSch);
-        });
+        const filteredChits = oldChits.filter((ch: any) => !isTargetSeat(ch, true));
         return {
           ...c,
           chits: filteredChits,
@@ -958,7 +1000,7 @@ export const ChitGroupDetail = () => {
     });
     localStorage.setItem('mockCustomers', JSON.stringify(updatedCusts));
 
-    // 5. Update mockChitGroups - isolate by ticketNumber and customer
+    // 5. Update mockChitGroups - isolate by chitId first, then ticketNumber and customer
     const storedGroups = JSON.parse(localStorage.getItem('mockChitGroups') || '[]');
     const updatedGroups = storedGroups.map((g: any) => {
       const gId = String(g.id || g.code || '').trim().toLowerCase();
@@ -966,11 +1008,10 @@ export const ChitGroupDetail = () => {
       if (gId === targetGId || gNameStr === targetGName) {
         const enrolled = Array.isArray(g.enrolledMembers) ? g.enrolledMembers : [];
         const nextEnrolled = enrolled.filter((mem: any) => {
-          const isSameTicketNo = isSameTicket(mem.ticketNumber, ticketNo);
-          const memPhone = cleanDigits(mem.mobile || mem.phone);
-          const isSameCust = mem.customerId === m.customerId || (mPhone && memPhone === mPhone);
-          const isSameSch = !memberScheme || !mem.scheme || String(mem.scheme).toLowerCase().trim() === memberScheme;
-          return !(isSameTicketNo && isSameCust && isSameSch);
+          const memPhone10 = normalizePhone10(mem.mobile || mem.phone);
+          const isSameCust = mem.customerId === m.customerId || (mPhone10 && memPhone10 === mPhone10);
+          if (!isSameCust) return true;
+          return !isTargetSeat(mem, false);
         });
         return {
           ...g,
@@ -983,7 +1024,7 @@ export const ChitGroupDetail = () => {
     localStorage.setItem('mockChitGroups', JSON.stringify(updatedGroups));
 
     // 6. Delete only this specific chit on MongoDB backend
-    const custIdParam = mCustId || mPhone;
+    const custIdParam = mCustId || mPhone10 || mPhone;
     if (custIdParam) {
       fetchClient(`/customers/${encodeURIComponent(custIdParam)}/chits?chitId=${encodeURIComponent(memberChitId)}&groupId=${encodeURIComponent(group.id || group.code || group.name)}&ticketNumber=${encodeURIComponent(ticketNo)}&scheme=${encodeURIComponent(memberScheme)}`, {
         method: 'DELETE'
