@@ -33,6 +33,7 @@ export interface ICustomer extends Document {
   activeChits?: number;
   pending?: number;
   totalPaid?: number;
+  idempotencyKey?: string;
   createdBy?: mongoose.Types.ObjectId;
   createdAt: Date;
   updatedAt: Date;
@@ -42,7 +43,7 @@ const CustomerSchema: Schema = new Schema(
   {
     customerCode: { type: String, unique: true },
     fullName: { type: String, required: true },
-    phone: { type: String, required: true },
+    phone: { type: String, required: true, unique: true },
     alternatePhone: { type: String },
     email: { type: String },
     aadhar: { type: String, trim: true, default: '' },
@@ -80,12 +81,12 @@ const CustomerSchema: Schema = new Schema(
     activeChits: { type: Number, default: 0 },
     pending: { type: Number, default: 0 },
     totalPaid: { type: Number, default: 0 },
+    idempotencyKey: { type: String, unique: true, sparse: true },
     createdBy: { type: Schema.Types.ObjectId, ref: 'User' },
   },
   { timestamps: true }
 );
 
-CustomerSchema.index({ phone: 1 });
 CustomerSchema.index({ branchId: 1 });
 CustomerSchema.index({ status: 1 });
 

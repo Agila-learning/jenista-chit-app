@@ -3,6 +3,9 @@ import { Customer } from './customer.model';
 import { ApiError } from '../../common/ApiError';
 import { AuthRequest } from '../../middleware/authenticate';
 import bcrypt from 'bcryptjs';
+import { AuditService } from '../audit/audit.service';
+import { ChitSubscription } from '../chit-subscriptions/chit-subscription.model';
+import { generateUniqueChitId } from '../chit-subscriptions/chit-subscription.controller';
 
 export class CustomerController {
   static async createCustomer(req: AuthRequest, res: Response, next: NextFunction) {
@@ -52,9 +55,37 @@ export class CustomerController {
         }
       }
 
+      const { idempotencyKey } = req.body;
+      if (idempotencyKey) {
+        const dupIdemp = await Customer.findOne({ idempotencyKey });
+        if (dupIdemp) {
+          res.status(200).json({ success: true, duplicatePrevented: true, message: 'Duplicate submission prevented; returning existing customer record.', data: dupIdemp });
+          return;
+        }
+      }
+
       const existing = await Customer.findOne({ phone: cleanPhone });
       if (existing) {
-        throw new ApiError(409, 'Already registered sign in to continue', 'CUSTOMER_EXISTS');
+        res.status(409).json({
+          success: false,
+          code: 'CUSTOMER_EXISTS',
+          message: 'Already registered with this mobile number. Use the existing customer profile instead.',
+          existingCustomer: {
+            id: existing.customerCode || String(existing._id),
+            mongoId: String(existing._id),
+            customerCode: existing.customerCode,
+            name: existing.fullName,
+            fullName: existing.fullName,
+            phone: existing.phone,
+            mobile: existing.phone,
+            address: existing.address,
+            status: existing.status,
+            scheme: existing.scheme,
+            chits: existing.chits || [],
+            activeChits: (existing.chits || []).length,
+          },
+        });
+        return;
       }
 
       let passwordHash;
@@ -65,27 +96,86 @@ export class CustomerController {
       const customerCode = req.body.customerCode || `TC-${Math.floor(Math.random() * 90000) + 10000}`;
 
       const incomingChits = Array.isArray(req.body.chits)
-        ? req.body.chits.map((ch: any) => ({ ...ch, syncedToMongo: true }))
+        ? req.body.chits.map((ch: any) => {
+            const cId = ch.chitId || ch.id || generateUniqueChitId(ch.groupId || ch.groupName || 'CHIT', ch.ticketNumber);
+            return { ...ch, id: cId, chitId: cId, syncedToMongo: true };
+          })
         : [];
 
-      const customer = await Customer.create({
-        ...req.body,
-        customerCode,
-        fullName,
-        phone: cleanPhone,
-        address: address ? address.toString().trim() : 'Registered Subscriber',
-        aadhar: cleanAadhar || undefined,
-        pan: cleanPan || undefined,
-        email: cleanEmail || undefined,
-        passwordHash,
-        status: req.body.status || 'PENDING_APPROVAL',
-        kycStatus: req.body.status === 'ACTIVE' ? 'VERIFIED' : 'PENDING',
-        chits: incomingChits,
-        activeChits: incomingChits.length,
-        referredBy: req.body.referredBy ? req.body.referredBy.toString().trim() : undefined,
-        registeredBy: req.body.registeredBy ? req.body.registeredBy.toString().trim() : 'Self Registered',
-        createdBy: req.user?.userId,
+      let customer;
+      try {
+        customer = await Customer.create({
+          ...req.body,
+          customerCode,
+          fullName,
+          phone: cleanPhone,
+          address: address ? address.toString().trim() : 'Registered Subscriber',
+          aadhar: cleanAadhar || undefined,
+          pan: cleanPan || undefined,
+          email: cleanEmail || undefined,
+          passwordHash,
+          idempotencyKey: idempotencyKey || undefined,
+          status: req.body.status || 'PENDING_APPROVAL',
+          kycStatus: req.body.status === 'ACTIVE' ? 'VERIFIED' : 'PENDING',
+          chits: incomingChits,
+          activeChits: incomingChits.length,
+          referredBy: req.body.referredBy ? req.body.referredBy.toString().trim() : undefined,
+          registeredBy: req.body.registeredBy ? req.body.registeredBy.toString().trim() : 'Self Registered',
+          createdBy: req.user?.userId,
+        });
+      } catch (dupErr: any) {
+        if (dupErr?.code === 11000) {
+          const dup = await Customer.findOne({ $or: [{ phone: cleanPhone }, { customerCode }] });
+          res.status(409).json({
+            success: false,
+            code: 'CUSTOMER_EXISTS',
+            message: 'Customer already exists (database uniqueness protection).',
+            existingCustomer: dup || undefined,
+          });
+          return;
+        }
+        throw dupErr;
+      }
+
+      // Sync ChitSubscription documents for any initial chits
+      for (const ch of incomingChits) {
+        if (ch.groupId && ch.groupId !== 'PENDING') {
+          await ChitSubscription.findOneAndUpdate(
+            { chitId: ch.chitId },
+            {
+              $set: {
+                chitId: ch.chitId,
+                customerId: customer._id,
+                customerCode: customer.customerCode,
+                customerName: customer.fullName,
+                groupId: ch.groupId,
+                groupName: ch.groupName || ch.groupId,
+                scheme: ch.scheme || 'Regular',
+                chitValue: Number(ch.chitValue || 100000),
+                monthlyInstallment: Number(ch.monthlyInstallment || 5000),
+                durationMonths: Number(ch.duration || ch.months || 20),
+                ticketNumber: String(ch.ticketNumber || '1'),
+                firstDueDate: ch.firstDueDate || ch.dueDate,
+                startMonth: ch.startMonth,
+                paymentStatus: ch.paymentStatus || 'DUE',
+                status: 'ACTIVE',
+                isDeleted: false,
+              },
+            },
+            { upsert: true }
+          ).catch(() => {});
+        }
+      }
+
+      await AuditService.log({
+        action: 'CUSTOMER_CREATE',
+        entityType: 'Customer',
+        entityId: customer.customerCode || String(customer._id),
+        userId: req.user?.userId,
+        userName: req.body.registeredBy || 'Admin',
+        afterData: { customerCode: customer.customerCode, fullName: customer.fullName, phone: customer.phone, chitsCount: incomingChits.length },
       });
+
       res.status(201).json({ success: true, data: customer });
     } catch (error) {
       next(error);
@@ -577,6 +667,17 @@ export class CustomerController {
         console.warn('Error cascade deleting notifications:', err);
       }
 
+      await AuditService.log({
+        action: 'CUSTOMER_DELETE',
+        entityType: 'Customer',
+        entityId: customerId,
+        beforeData: targetCustomers,
+        metadata: { allIds, allPhones, allNames },
+      });
+      for (const dId of allIds) {
+        await AuditService.markDeleted('CUSTOMER', dId, 'Admin');
+      }
+
       res.status(200).json({ 
         success: true, 
         message: 'Customer and all associated records (payments, receipts, withdrawals, memberships) permanently deleted successfully' 
@@ -622,11 +723,12 @@ export class CustomerController {
       const incomingTicket = normTicket(chit.ticketNumber);
       const incomingGroup = String(chit.groupId || chit.groupName || '').trim().toLowerCase();
       const incomingScheme = String(chit.scheme || '').trim().toLowerCase();
-      const incomingChitWithSync = { ...chit, syncedToMongo: true };
+      const assignedChitId = String(chit.chitId || chit.id || generateUniqueChitId(chit.groupId || chit.groupName || 'CHIT', chit.ticketNumber || '1')).trim();
+      const incomingChitWithSync = { ...chit, id: assignedChitId, chitId: assignedChitId, syncedToMongo: true };
 
       // Match only exact same chit ID or exact same group + ticket + scheme
       let foundIndex = existingChits.findIndex((c: any) => {
-        if (chit.id && c.id && String(c.id) === String(chit.id)) return true;
+        if ((chit.chitId && c.chitId && String(c.chitId) === String(chit.chitId)) || (chit.id && c.id && String(c.id) === String(chit.id))) return true;
         if (c.groupId === 'PENDING' && existingChits.length === 1) return true;
         const cGroup = String(c.groupId || c.groupName || '').trim().toLowerCase();
         const cTicket = normTicket(c.ticketNumber);
@@ -638,7 +740,8 @@ export class CustomerController {
       });
 
       if (foundIndex >= 0 && foundIndex < existingChits.length) {
-        existingChits[foundIndex] = { ...existingChits[foundIndex], ...incomingChitWithSync };
+        const preservedId = existingChits[foundIndex].chitId || existingChits[foundIndex].id || assignedChitId;
+        existingChits[foundIndex] = { ...existingChits[foundIndex], ...incomingChitWithSync, id: preservedId, chitId: preservedId };
         customer.chits = existingChits;
       } else {
         // Keep all existing chits and add the new plan/ticket for this customer
@@ -652,6 +755,41 @@ export class CustomerController {
       customer.markModified('chits');
       await customer.save();
 
+      // Mirror in independent ChitSubscription collection
+      const activeChitObj = foundIndex >= 0 ? customer.chits[foundIndex] : incomingChitWithSync;
+      await ChitSubscription.findOneAndUpdate(
+        { chitId: activeChitObj.chitId || assignedChitId },
+        {
+          $set: {
+            chitId: activeChitObj.chitId || assignedChitId,
+            customerId: customer._id,
+            customerCode: customer.customerCode,
+            customerName: customer.fullName,
+            groupId: activeChitObj.groupId || activeChitObj.groupName || 'GROUP',
+            groupName: activeChitObj.groupName || activeChitObj.groupId || 'Group',
+            scheme: activeChitObj.scheme || 'Regular',
+            chitValue: Number(activeChitObj.chitValue || 100000),
+            monthlyInstallment: Number(activeChitObj.monthlyInstallment || 5000),
+            durationMonths: Number(activeChitObj.duration || activeChitObj.months || 20),
+            ticketNumber: String(activeChitObj.ticketNumber || '1'),
+            firstDueDate: activeChitObj.firstDueDate || activeChitObj.dueDate,
+            startMonth: activeChitObj.startMonth,
+            paymentStatus: activeChitObj.paymentStatus || 'DUE',
+            status: 'ACTIVE',
+            isDeleted: false,
+          },
+        },
+        { upsert: true }
+      ).catch(() => {});
+
+      await AuditService.log({
+        action: 'CHIT_SUBSCRIPTION_CREATE',
+        entityType: 'ChitSubscription',
+        entityId: activeChitObj.chitId || assignedChitId,
+        afterData: activeChitObj,
+        metadata: { customerCode: customer.customerCode, customerName: customer.fullName },
+      });
+
       res.status(200).json({ success: true, message: 'Chit added to customer successfully', data: customer });
     } catch (error) {
       next(error);
@@ -661,10 +799,24 @@ export class CustomerController {
   static async removeChitFromCustomer(req: Request, res: Response, next: NextFunction) {
     try {
       const { id } = req.params;
-      const groupId = req.query.groupId || req.body.groupId;
-      const ticketNumber = req.query.ticketNumber || req.body.ticketNumber;
-      const scheme = req.query.scheme || req.body.scheme;
-      const chitId = req.query.chitId || req.body.chitId;
+      const body = req.body || {};
+      const groupId = req.query.groupId || body.groupId;
+      const ticketNumber = req.query.ticketNumber || body.ticketNumber;
+      const scheme = req.query.scheme || body.scheme;
+      const chitId = req.query.chitId || body.chitId;
+
+      const cleanTicketNumber = ticketNumber ? String(ticketNumber).replace(/[^0-9]/g, '').replace(/^0+/, '').trim() : '';
+      const cleanGroupId = groupId ? String(groupId).trim().toLowerCase() : '';
+      const cleanScheme = scheme ? String(scheme).trim().toLowerCase() : '';
+      const cleanChitId = chitId ? String(chitId).trim() : '';
+
+      // Safety guard: NEVER allow deletion without a specific chitId OR (groupId + ticketNumber)
+      if (!cleanChitId && (!cleanGroupId || !cleanTicketNumber)) {
+        return res.status(400).json({
+          success: false,
+          message: 'A specific chitId (or both groupId and ticketNumber) is required for independent chit deletion. Cannot delete using customerId alone.',
+        });
+      }
 
       const customerId = Array.isArray(id) ? id[0] : id;
       const isObjectId = typeof customerId === 'string' && /^[0-9a-fA-F]{24}$/.test(customerId);
@@ -685,26 +837,28 @@ export class CustomerController {
       }
 
       const existingChits = Array.isArray(customer.chits) ? customer.chits : [];
-      const cleanTicketNumber = ticketNumber ? String(ticketNumber).replace(/^0+/, '').trim() : '';
-      const cleanGroupId = groupId ? String(groupId).trim().toLowerCase() : '';
-      const cleanScheme = scheme ? String(scheme).trim().toLowerCase() : '';
-      const cleanChitId = chitId ? String(chitId).trim() : '';
+      const removedChits: any[] = [];
 
       const updatedChits = existingChits.filter((c: any) => {
-        if (cleanChitId && (c.id === cleanChitId || c._id === cleanChitId)) {
-          return false;
+        if (cleanChitId) {
+          if (c.chitId === cleanChitId || c.id === cleanChitId || String(c._id || '') === cleanChitId) {
+            removedChits.push(c);
+            return false;
+          }
+          return true;
         }
 
         const cGroupId = String(c.groupId || c.groupName || '').trim().toLowerCase();
-        const cTicket = String(c.ticketNumber || '').replace(/^0+/, '').trim();
+        const cGroupName = String(c.groupName || '').trim().toLowerCase();
+        const cTicket = String(c.ticketNumber || '').replace(/[^0-9]/g, '').replace(/^0+/, '').trim();
         const cScheme = String(c.scheme || '').trim().toLowerCase();
 
-        const matchGroup = !cleanGroupId || cGroupId === cleanGroupId || (c.groupName && String(c.groupName).trim().toLowerCase() === cleanGroupId);
-        const matchTicket = !cleanTicketNumber || cTicket === cleanTicketNumber;
+        const matchGroup = cGroupId === cleanGroupId || cGroupName === cleanGroupId;
+        const matchTicket = cTicket === cleanTicketNumber;
         const matchScheme = !cleanScheme || !cScheme || cScheme === cleanScheme;
 
-        // If it matches this exact chit/ticket in this group, filter it out (remove)
         if (matchGroup && matchTicket && matchScheme) {
+          removedChits.push(c);
           return false;
         }
         return true;
@@ -715,6 +869,28 @@ export class CustomerController {
       customer.markModified('chits');
       await customer.save();
 
+      // Soft-delete matching ChitSubscription(s) while preserving audit & payment history
+      const deletedChitIds = removedChits.map((rc) => rc.chitId || rc.id).filter(Boolean);
+      if (cleanChitId && !deletedChitIds.includes(cleanChitId)) deletedChitIds.push(cleanChitId);
+
+      if (deletedChitIds.length > 0) {
+        await ChitSubscription.updateMany(
+          { chitId: { $in: deletedChitIds } },
+          { $set: { isDeleted: true, status: 'DELETED', deletedAt: new Date(), deletedBy: 'Admin' } }
+        ).catch(() => {});
+        for (const dId of deletedChitIds) {
+          await AuditService.markDeleted('CHIT_SUBSCRIPTION', dId, 'Admin');
+        }
+      }
+
+      await AuditService.log({
+        action: 'CHIT_SUBSCRIPTION_DELETE',
+        entityType: 'ChitSubscription',
+        entityId: deletedChitIds[0] || `${cleanGroupId}#${cleanTicketNumber}`,
+        beforeData: removedChits,
+        metadata: { customerCode: customer.customerCode, customerName: customer.fullName, remainingChitsCount: updatedChits.length },
+      });
+
       // Also clean from ChitMember collection if present
       try {
         const { ChitMember } = await import('../chit-members/chit-member.model');
@@ -722,12 +898,14 @@ export class CustomerController {
         if (cleanTicketNumber && !isNaN(Number(cleanTicketNumber))) {
           memberConditions.push({ ticketNumber: Number(cleanTicketNumber) });
         }
-        await ChitMember.deleteMany({ $and: memberConditions });
+        if (memberConditions.length > 1) {
+          await ChitMember.deleteMany({ $and: memberConditions });
+        }
       } catch (err) {
         console.warn('Error deleting chit member record:', err);
       }
 
-      res.status(200).json({ success: true, message: 'Chit removed from customer successfully', data: customer });
+      res.status(200).json({ success: true, message: 'Chit removed independently; other chits and customer master preserved.', data: customer });
     } catch (error) {
       next(error);
     }

@@ -355,7 +355,11 @@ export const CustomerList = () => {
       return;
     }
 
+    const uniqueChitId = `CHIT-${String(effectiveGroupId).replace(/[^a-zA-Z0-9-]/g, '').slice(0, 12)}-${String(ticketNo).replace(/[^a-zA-Z0-9]/g, '') || '1'}-${Math.random().toString(36).substring(2, 6).toUpperCase()}`;
+
     const newChit = {
+      id: uniqueChitId,
+      chitId: uniqueChitId,
       groupId: effectiveGroupId,
       groupName: effectiveGroupName,
       scheme: assignScheme,
@@ -419,6 +423,7 @@ export const CustomerList = () => {
     try {
       const diskMemberships = JSON.parse(localStorage.getItem('chitGroupMemberships') || '[]');
       const newMembership = {
+        chitId: uniqueChitId,
         customerId: editingCustomer.id || editingCustomer.customerCode,
         customerName: finalCustName,
         mobile: editingCustomer.phone || editingCustomer.mobile,
@@ -436,19 +441,13 @@ export const CustomerList = () => {
       localStorage.setItem('chitGroupMemberships', JSON.stringify([...diskMemberships, newMembership]));
     } catch { }
 
-    // 4. Sync enrollment to MongoDB backend so all browsers & devices see it
+    // 4. Sync enrollment to MongoDB backend (both Customer.chits & ChitSubscription with AuditLog)
     const targetLookupId = editingCustomer.mongoId || editingCustomer._id || editingCustomer.customerCode || editingCustomer.id || editingCustomer.phone || editingCustomer.mobile;
     if (targetLookupId) {
-      fetchClient(`/customers/${encodeURIComponent(targetLookupId)}`, {
-        method: 'PATCH',
-        body: JSON.stringify({
-          fullName: finalCustName,
-          name: finalCustName,
-          scheme: assignScheme,
-          status: 'ACTIVE',
-          chits: nextChits
-        })
-      }).catch(err => console.warn('Could not sync group enrollment to MongoDB:', err));
+      fetchClient(`/customers/${encodeURIComponent(targetLookupId)}/chits`, {
+        method: 'POST',
+        body: JSON.stringify(newChit)
+      }).catch(err => console.warn('Could not sync new chit subscription to MongoDB:', err));
     }
 
     window.dispatchEvent(new Event('storage'));
@@ -461,7 +460,8 @@ export const CustomerList = () => {
     if (!editingCustomer) return;
     const gName = chitToRemove.groupName || chitToRemove.groupId;
     const ticketNo = chitToRemove.ticketNumber;
-    if (!window.confirm(`Are you sure you want to remove ${editingCustomer.name} (Ticket #${ticketNo}) from "${gName}"?`)) {
+    const targetChitId = chitToRemove.chitId || chitToRemove.id || '';
+    if (!window.confirm(`Delete Chit Subscription?\n\nCustomer: ${editingCustomer.name}\nChit ID: ${targetChitId || `${gName} Ticket #${ticketNo}`}\nGroup: ${gName} (Ticket #${ticketNo})\n\nOnly this chit will be removed. All other chits and customer profile details will remain intact.`)) {
       return;
     }
 
@@ -469,9 +469,10 @@ export const CustomerList = () => {
     const targetGName = String(chitToRemove.groupName || '').trim().toLowerCase();
     const targetScheme = chitToRemove.scheme ? String(chitToRemove.scheme).trim().toLowerCase() : '';
 
-    // 1. Filter out only this chit from customer's chits
+    // 1. Filter out only this chit from customer's chits (strictly match chitId first)
     const remainingChits = (editingCustomer.chits || []).filter((ch: any) => {
-      if (chitToRemove.id && ch.id && ch.id === chitToRemove.id) return false;
+      const chId = ch.chitId || ch.id;
+      if (targetChitId && chId) return chId !== targetChitId;
       const cGId = String(ch.groupId || '').trim().toLowerCase();
       const cGName = String(ch.groupName || '').trim().toLowerCase();
       const isThisGrp = cGId === targetGId || cGName === targetGName;
@@ -553,10 +554,11 @@ export const CustomerList = () => {
       localStorage.setItem('deletedMemberSeats', JSON.stringify([...seats, newSeatEntry]));
     } catch {}
 
-    // 5. Delete on backend MongoDB
+    // 5. Delete only this specific chit on backend MongoDB
     const custIdParam = editingCustomer.mongoId || editingCustomer.id || editingCustomer.customerCode || editingCustomer.phone;
+    const deleteChitId = chitToRemove.chitId || chitToRemove.id || '';
     if (custIdParam) {
-      fetchClient(`/customers/${encodeURIComponent(custIdParam)}/chits?groupId=${encodeURIComponent(targetGId)}&ticketNumber=${encodeURIComponent(ticketNo)}&scheme=${encodeURIComponent(targetScheme || '')}`, {
+      fetchClient(`/customers/${encodeURIComponent(custIdParam)}/chits?chitId=${encodeURIComponent(deleteChitId)}&groupId=${encodeURIComponent(targetGId)}&ticketNumber=${encodeURIComponent(ticketNo)}&scheme=${encodeURIComponent(targetScheme || '')}`, {
         method: 'DELETE'
       }).catch((err) => console.warn('Could not delete chit on backend:', err));
     }
@@ -1301,8 +1303,13 @@ export const CustomerList = () => {
                           className="p-3 bg-white border border-slate-200 rounded-xl flex items-center justify-between shadow-2xs hover:border-slate-300 transition-colors"
                         >
                           <div className="space-y-0.5">
-                            <div className="flex items-center gap-2">
+                            <div className="flex items-center gap-2 flex-wrap">
                               <span className="font-extrabold text-sm text-slate-900">{gName}</span>
+                              {(ch.chitId || ch.id) && (
+                                <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-slate-100 text-slate-700 border border-slate-200">
+                                  ID: {ch.chitId || ch.id}
+                                </span>
+                              )}
                               <span className="px-2 py-0.5 rounded text-[10px] font-black bg-primary-100 text-primary-900 border border-primary-200">
                                 Ticket {tNo}
                               </span>

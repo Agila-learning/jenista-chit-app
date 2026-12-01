@@ -53,7 +53,7 @@ import {
 import { purgeMockData, isMockGroup, isMockCustomer, isDeletedGroup } from '../../utils/cleanMockData';
 import { CurrencyInput } from '../../components/common/CurrencyInput';
 import { addSystemNotification } from '../../utils/notificationsData';
-import { cascadeDeleteGroup, isGroupDeleted, isCustomerOrLeadDeleted, isSameTicket } from '../../utils/cascadeDelete';
+import { cascadeDeleteGroup, isGroupDeleted, isCustomerOrLeadDeleted, isSameTicket, isWithdrawalDeleted, cascadeDeleteWithdrawalRequest } from '../../utils/cascadeDelete';
 import { mergeCustomerChitsSafely, syncGroupsWithBackend, syncLocalCustomersToBackend } from '../../utils/serverSync';
 import {
   getStoredBankAccounts,
@@ -103,7 +103,10 @@ export const AdminDashboard = () => {
   const [isNoticeDismissed, setIsNoticeDismissed] = useState(false);
   const [withdrawalRequests, setWithdrawalRequests] = useState<any[]>(() => {
     try {
-      return JSON.parse(localStorage.getItem('withdrawalRequests') || '[]');
+      const saved = JSON.parse(localStorage.getItem('withdrawalRequests') || '[]');
+      return Array.isArray(saved)
+        ? saved.filter((w: any) => !isWithdrawalDeleted(w.id || w._id) && !isCustomerOrLeadDeleted(w.customerId, w.mobile, w.customerName) && !isDeletedGroup({ id: w.groupId, name: w.groupName }))
+        : [];
     } catch {
       return [];
     }
@@ -632,7 +635,7 @@ export const AdminDashboard = () => {
       }
       try {
         const freshWithdrawals = JSON.parse(localStorage.getItem('withdrawalRequests') || '[]');
-        setWithdrawalRequests(Array.isArray(freshWithdrawals) ? freshWithdrawals.filter((w: any) => !isCustomerOrLeadDeleted(w.customerId, w.mobile, w.customerName) && !isDeletedGroup({ id: w.groupId, name: w.groupName })) : []);
+        setWithdrawalRequests(Array.isArray(freshWithdrawals) ? freshWithdrawals.filter((w: any) => !isWithdrawalDeleted(w.id || w._id) && !isCustomerOrLeadDeleted(w.customerId, w.mobile, w.customerName) && !isDeletedGroup({ id: w.groupId, name: w.groupName })) : []);
       } catch {
         setWithdrawalRequests([]);
       }
@@ -642,15 +645,29 @@ export const AdminDashboard = () => {
     window.addEventListener('groupSync', handleStorageChange);
     window.addEventListener('paymentSync', handleStorageChange);
 
-    // Fetch live prize withdrawals from MongoDB backend and sync any unsynced local claims upward
-    fetchClient('/payments/withdrawals')
-      .then(async (res: any) => {
+    // Fetch live prize withdrawals + backend tombstones so deleted claims never resurrect
+    Promise.all([
+      fetchClient('/payments/withdrawals').catch(() => null),
+      fetchClient('/audit/deleted/WITHDRAWAL').catch(() => null)
+    ])
+      .then(async ([res, tombRes]: any[]) => {
+        const tombIds: string[] = Array.isArray(tombRes?.data) ? tombRes.data.map((id: any) => String(id).trim().toLowerCase()) : [];
+        if (tombIds.length > 0) {
+          try {
+            const existingDeleted: string[] = JSON.parse(localStorage.getItem('deletedWithdrawalIds') || '[]');
+            const mergedDeleted = Array.from(new Set([...existingDeleted, ...(tombRes.data || [])]));
+            localStorage.setItem('deletedWithdrawalIds', JSON.stringify(mergedDeleted));
+          } catch {}
+        }
+
         if (res && res.data && Array.isArray(res.data)) {
           const localSaved = JSON.parse(localStorage.getItem('withdrawalRequests') || '[]');
           const backendList = res.data;
 
-          // Push any valid local-only withdrawal claims to MongoDB so all browsers see them
+          // Push only non-deleted local withdrawal claims to MongoDB so all browsers see them
           for (const lw of localSaved) {
+            const lwId = lw.id || lw._id;
+            if (isWithdrawalDeleted(lwId) || tombIds.includes(String(lwId || '').toLowerCase())) continue;
             if (isCustomerOrLeadDeleted(lw.customerId, lw.mobile, lw.customerName) || isGroupDeleted(lw.groupId, lw.groupName)) continue;
             const inBackend = backendList.some((bw: any) => bw.id === lw.id || bw._id === lw.id);
             if (!inBackend && !lw.syncedToMongo) {
@@ -665,12 +682,16 @@ export const AdminDashboard = () => {
 
           const map = new Map();
           backendList.forEach((w: any) => {
+            const wId = w.id || w._id;
+            if (isWithdrawalDeleted(wId) || tombIds.includes(String(wId || '').toLowerCase())) return;
             if (!isCustomerOrLeadDeleted(w.customerId, w.mobile, w.customerName) && !isGroupDeleted(w.groupId, w.groupName)) {
               const k = w.id || w._id || `${w.customerId}_${w.groupId}`;
               map.set(k, { ...w, syncedToMongo: true });
             }
           });
           localSaved.forEach((w: any) => {
+            const wId = w.id || w._id;
+            if (isWithdrawalDeleted(wId) || tombIds.includes(String(wId || '').toLowerCase())) return;
             if (!isCustomerOrLeadDeleted(w.customerId, w.mobile, w.customerName) && !isGroupDeleted(w.groupId, w.groupName)) {
               const k = w.id || w._id || `${w.customerId}_${w.groupId}`;
               if (!map.has(k) && !w.syncedToMongo) map.set(k, { ...w, syncedToMongo: true });
@@ -4303,13 +4324,33 @@ export const AdminDashboard = () => {
                         </div>
                       </div>
 
-                      <button
-                        onClick={() => navigate('/admin/payments')}
-                        className="w-full py-2 bg-gradient-to-r from-emerald-600 to-teal-700 hover:from-emerald-700 hover:to-teal-800 text-white font-bold text-xs rounded-lg shadow-xs transition-all flex items-center justify-center gap-1.5 cursor-pointer"
-                      >
-                        <CheckCircle2 className="w-3.5 h-3.5" />
-                        <span>Disburse Prize Money</span>
-                      </button>
+                      <div className="flex items-center gap-2">
+                        <button
+                          onClick={() => navigate('/admin/payments')}
+                          className="flex-1 py-2 bg-gradient-to-r from-emerald-600 to-teal-700 hover:from-emerald-700 hover:to-teal-800 text-white font-bold text-xs rounded-lg shadow-xs transition-all flex items-center justify-center gap-1.5 cursor-pointer"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          <span>Disburse Prize Money</span>
+                        </button>
+                        <button
+                          type="button"
+                          title={`Delete prize claim ${claim.id || claim._id || ''}`}
+                          onClick={async () => {
+                            const targetId = claim.id || claim._id;
+                            if (!targetId) return;
+                            if (!window.confirm(`Permanently delete prize disbursement claim ${targetId} for ${claim.customerName || 'customer'}?`)) return;
+                            await cascadeDeleteWithdrawalRequest({
+                              id: targetId,
+                              _id: claim._id,
+                              customerId: claim.customerId
+                            });
+                            setWithdrawalRequests((prev) => prev.filter((w) => (w.id || w._id) !== targetId));
+                          }}
+                          className="p-2 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-600 transition-all cursor-pointer shrink-0"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
                     </div>
                   ))}
                 </div>
@@ -4321,25 +4362,45 @@ export const AdminDashboard = () => {
                 </div>
                 <div className="divide-y divide-slate-100 border border-slate-100 rounded-xl overflow-hidden bg-slate-50/50">
                   {approvedClaims.slice(0, 3).map((item: any, aIdx: number) => (
-                    <div key={item.id || aIdx} className="p-3 flex items-center justify-between text-xs">
-                      <div className="flex items-center gap-2.5">
+                    <div key={item.id || aIdx} className="p-3 flex items-center justify-between text-xs gap-2">
+                      <div className="flex items-center gap-2.5 min-w-0">
                         <div className="w-7 h-7 rounded-lg bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0">
                           <Award className="w-3.5 h-3.5" />
                         </div>
-                        <div>
-                          <span className="font-bold text-slate-800 block">{item.customerName}</span>
-                          <span className="text-slate-500 text-[11px] font-mono">
+                        <div className="min-w-0">
+                          <span className="font-bold text-slate-800 block truncate">{item.customerName}</span>
+                          <span className="text-slate-500 text-[11px] font-mono block truncate">
                             {item.groupName || item.groupId} #{item.ticketNumber || '1'} · Ref: {item.disbursedRef || item.transactionReference || 'DISBURSED'}
                           </span>
                         </div>
                       </div>
-                      <div className="text-right">
-                        <span className="font-black text-emerald-700 block">
-                          {formatCurrency(Number(item.eligibleAmount || 0))}
-                        </span>
-                        <span className="text-[10px] text-slate-400">
-                          {item.disbursedAt ? formatDate(item.disbursedAt) : 'Completed'}
-                        </span>
+                      <div className="flex items-center gap-2.5 shrink-0">
+                        <div className="text-right">
+                          <span className="font-black text-emerald-700 block">
+                            {formatCurrency(Number(item.eligibleAmount || 0))}
+                          </span>
+                          <span className="text-[10px] text-slate-400">
+                            {item.disbursedAt ? formatDate(item.disbursedAt) : 'Completed'}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          title={`Delete disbursed prize record ${item.id || item._id || ''}`}
+                          onClick={async () => {
+                            const targetId = item.id || item._id;
+                            if (!targetId) return;
+                            if (!window.confirm(`Permanently delete disbursed prize record ${targetId} for ${item.customerName || 'customer'}?`)) return;
+                            await cascadeDeleteWithdrawalRequest({
+                              id: targetId,
+                              _id: item._id,
+                              customerId: item.customerId
+                            });
+                            setWithdrawalRequests((prev) => prev.filter((w) => (w.id || w._id) !== targetId));
+                          }}
+                          className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
                       </div>
                     </div>
                   ))}

@@ -385,6 +385,7 @@ export const approvePaymentRequestAction = async (req: PaymentRequest) => {
   // 3. Add to ledgerTransactions
   const details = resolvePaymentRequestDetails(req);
   const reqTicket = String((req as any).ticketNumber || (req as any).ticketNo || '').trim();
+  const reqChitId = String((req as any).chitId || '').trim();
   const ledger = JSON.parse(localStorage.getItem('ledgerTransactions') || '[]');
   const newLedgerEntry = {
     id: `REC-${Date.now().toString().slice(-6)}`,
@@ -398,6 +399,7 @@ export const approvePaymentRequestAction = async (req: PaymentRequest) => {
     customerId: req.customerId,
     groupId: req.groupId,
     groupName: req.groupName || req.groupId,
+    chitId: reqChitId || undefined,
     ticketNumber: reqTicket,
     planName: details.planName,
     scheme: details.planName,
@@ -447,9 +449,11 @@ export const approvePaymentRequestAction = async (req: PaymentRequest) => {
     const cPhone = (c.mobile || c.phone || '').replace(/\D/g, '');
     if (c.id === req.customerId || (cleanReqPhone && cPhone === cleanReqPhone)) {
       const chits = Array.isArray(c.chits) ? c.chits.map((ch: any) => {
+        const chId = String(ch.chitId || ch.id || '').trim();
+        const isExactChitId = Boolean(reqChitId && chId && chId === reqChitId);
         const isThisGroup = ch.groupId === req.groupId || ch.groupName === req.groupName || (req.groupId && ch.groupName === req.groupId);
         const isThisTicket = reqTicket ? isSameTicket(ch.ticketNumber, reqTicket) : true;
-        if (isThisGroup && isThisTicket) {
+        if (isExactChitId || (!reqChitId && isThisGroup && isThisTicket)) {
           return { ...ch, paymentStatus: 'PAID', installmentsPaid: (Number(ch.installmentsPaid) || 0) + 1 };
         }
         return ch;

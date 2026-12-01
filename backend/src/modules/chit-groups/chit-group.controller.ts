@@ -3,6 +3,7 @@ import { ChitGroup } from './chit-group.model';
 import { ChitPlan } from '../chit-plans/chit-plan.model';
 import { ApiError } from '../../common/ApiError';
 import { AuthRequest } from '../../middleware/authenticate';
+import { AuditService } from '../audit/audit.service';
 
 const normalizeGroup = (doc: any) => {
   const g = doc?.toObject ? doc.toObject() : doc;
@@ -302,6 +303,17 @@ export class ChitGroupController {
       } catch (err) {
         console.warn('Error cleaning customer chits:', err);
       }
+
+      // 11. Audit log & tombstone
+      await AuditService.markDeleted('CHIT_GROUP', cleanId, 'Admin');
+      for (const code of codesArr) await AuditService.markDeleted('CHIT_GROUP', code, 'Admin');
+      for (const name of namesArr) await AuditService.markDeleted('CHIT_GROUP', name, 'Admin');
+      await AuditService.log({
+        action: 'GROUP_DELETE',
+        entityType: 'ChitGroup',
+        entityId: cleanId,
+        beforeData: existingGroup,
+      });
 
       res.status(200).json({ success: true, message: 'Chit group and all associated records deleted permanently' });
     } catch (error) {

@@ -6,7 +6,7 @@ import {
   User, Phone, MapPin, Building,
   Wallet, FileText, AlertCircle, CheckCircle2,
   Calendar, Mail, CreditCard, Activity, ArrowUpRight, ArrowDownRight, Clock, Layers, X, Users, BookOpen, Download, Award,
-  Eye, ExternalLink, Printer, Landmark, Filter, UserX, UserCheck, Pencil, Check, Receipt, Edit2
+  Eye, ExternalLink, Printer, Landmark, Filter, UserX, UserCheck, Pencil, Check, Receipt, Edit2, Trash2
 } from 'lucide-react';
 import { cn } from '../../../utils/cn';
 import { fetchClient } from '../../../api/client';
@@ -990,10 +990,11 @@ export const CustomerProfile = () => {
 
       // Resolve the exact target chit
       const targetChit = (customer.chits || []).find((c: any, idx: number) => {
-        const chitKey = c.id || `${c.groupId}_${c.ticketNumber || idx}`;
-        return chitKey === selectedChitForPayment;
+        const chitKey = c.chitId || c.id || `${c.groupId}_${c.ticketNumber || idx}`;
+        return chitKey === selectedChitForPayment || (c.id && c.id === selectedChitForPayment);
       }) || (customer.chits || []).find((c: any) => c.groupId === selectedChitForPayment || c.groupName === selectedChitForPayment) || (customer.chits && customer.chits.length > 0 ? customer.chits[0] : null);
 
+      const targetChitId = targetChit?.chitId || targetChit?.id || '';
       const targetGroupId = targetChit?.groupId || targetChit?.groupName || selectedGroupScope;
       const targetGroupName = targetChit?.groupName || targetGroupId;
       const targetTicket = targetChit?.ticketNumber || '';
@@ -1003,7 +1004,7 @@ export const CustomerProfile = () => {
         ? `${targetGroupName} (Ticket #${targetTicket || '1'} · ${targetMonthStr})`
         : (targetGroupId && targetGroupId !== 'ALL' ? `${targetGroupId} (${targetMonthStr})` : targetMonthStr);
 
-      // Add to ledger with explicit groupId, chitGroup, ticketNumber and monthNumber
+      // Add to ledger with explicit groupId, chitGroup, chitId, ticketNumber and monthNumber
       const ledger = JSON.parse(localStorage.getItem('ledgerTransactions') || '[]');
       const newTxn = {
         id: txnId,
@@ -1019,7 +1020,7 @@ export const CustomerProfile = () => {
         groupId: targetGroupId,
         chitGroup: targetGroupName,
         ticketNumber: targetTicket,
-        chitId: targetChit?.id,
+        chitId: targetChitId || undefined,
         scheme: targetChit?.scheme,
         month: Number(paymentMonth) || 1,
         monthNumber: Number(paymentMonth) || 1,
@@ -1034,20 +1035,22 @@ export const CustomerProfile = () => {
       const newPending = Math.max(0, (customer.pending || 0) - amount);
 
       const updatedChits = (customer.chits || []).map((ch: any, idx: number) => {
-        const chitKey = ch.id || `${ch.groupId}_${ch.ticketNumber || idx}`;
+        const chId = ch.chitId || ch.id;
+        const chitKey = chId || `${ch.groupId}_${ch.ticketNumber || idx}`;
         const isThisChit = targetChit
-          ? (targetChit.id && ch.id
-              ? ch.id === targetChit.id
-              : (chitKey === (targetChit.id || `${targetChit.groupId}_${targetChit.ticketNumber}`) ||
-                 ((ch.groupId === targetChit.groupId || ch.groupName === targetChit.groupName) &&
-                  isSameTicket(ch.ticketNumber, targetTicket) &&
-                  (!targetScheme || !ch.scheme || String(ch.scheme).toLowerCase().trim() === targetScheme))))
+          ? (targetChitId && chId
+            ? chId === targetChitId
+            : (chitKey === (targetChitId || `${targetChit.groupId}_${targetChit.ticketNumber}`) ||
+              ((ch.groupId === targetChit.groupId || ch.groupName === targetChit.groupName) &&
+                isSameTicket(ch.ticketNumber, targetTicket) &&
+                (!targetScheme || !ch.scheme || String(ch.scheme).toLowerCase().trim() === targetScheme))))
           : false;
 
         if (isThisChit) {
           return {
             ...ch,
             paymentStatus: 'PAID',
+            totalPaid: (Number(ch.totalPaid) || 0) + amount,
             installmentsPaid: (Number(ch.installmentsPaid) || 0) + 1
           };
         }
@@ -1129,6 +1132,25 @@ export const CustomerProfile = () => {
         }).catch(err => console.warn('Could not sync payment to MongoDB:', err));
       }
 
+      fetchClient('/receipts', {
+        method: 'POST',
+        body: JSON.stringify({
+          receiptNo: txnId,
+          customerId: displayId,
+          customerName: displayName,
+          chitGroup: targetGroupName,
+          groupName: targetGroupName,
+          chitId: targetChitId || undefined,
+          ticketNumber: String(targetTicket || ''),
+          scheme: targetChit?.scheme || 'Regular',
+          monthNumber: String(paymentMonth || 1),
+          amount,
+          paymentMode,
+          referenceNo: paymentReceiptNo.trim() || txnId,
+          skipCustomerUpdate: true
+        })
+      }).catch(() => {});
+
       window.dispatchEvent(new Event('storage'));
       setIsPaymentModalOpen(false);
       setPaymentSuccessToast(`Payment record of ₹${amount.toLocaleString('en-IN')} for ${targetMonthStr} on ${paymentDate} added successfully! (Receipt: ${txnId})`);
@@ -1160,6 +1182,130 @@ export const CustomerProfile = () => {
       name: customer.fullName || customer.name
     });
     navigate('/admin/customers');
+  };
+
+  // Delete an individual chit subscription independently (never deletes customer master or other chits)
+  const handleDeleteSingleChit = (chit: any) => {
+    if (!customer) return;
+    const gName = resolveRealGroupName(chit);
+    const tNo = String(chit.ticketNumber || '1');
+    const targetChitId = String(chit.chitId || chit.id || '').trim();
+    const targetGId = String(chit.groupId || '').trim().toLowerCase();
+    const targetGName = String(chit.groupName || '').trim().toLowerCase();
+    const targetScheme = chit.scheme ? String(chit.scheme).trim().toLowerCase() : '';
+
+    if (!window.confirm(`Delete Chit Subscription?\n\nCustomer: ${displayName}\nChit ID: ${targetChitId || `${gName} Ticket #${tNo}`}\nGroup: ${gName} (Ticket #${tNo})\n\nOnly this specific chit will be removed. Remaining chits and customer master records stay untouched.`)) {
+      return;
+    }
+
+    const remainingChits = (customer.chits || []).filter((ch: any) => {
+      const chId = String(ch.chitId || ch.id || '').trim();
+      if (targetChitId && chId) return chId !== targetChitId;
+      const cGId = String(ch.groupId || '').trim().toLowerCase();
+      const cGName = String(ch.groupName || '').trim().toLowerCase();
+      const isGrp = cGId === targetGId || cGName === targetGName;
+      const isTick = isSameTicket(ch.ticketNumber, tNo);
+      const isSch = !targetScheme || !ch.scheme || String(ch.scheme).trim().toLowerCase() === targetScheme;
+      return !(isGrp && isTick && isSch);
+    });
+
+    const updatedCustomer = { ...customer, chits: remainingChits, activeChits: remainingChits.length };
+    setCustomer(updatedCustomer);
+
+    try {
+      const custs = JSON.parse(localStorage.getItem('mockCustomers') || '[]');
+      localStorage.setItem('mockCustomers', JSON.stringify(custs.map((c: any) =>
+        (c.id === customer.id || c.customerCode === customer.customerCode || (customer.mongoId && c.mongoId === customer.mongoId))
+          ? updatedCustomer : c
+      )));
+    } catch {}
+
+    try {
+      const seats = JSON.parse(localStorage.getItem('deletedMemberSeats') || '[]');
+      localStorage.setItem('deletedMemberSeats', JSON.stringify([...seats, {
+        groupId: targetGId,
+        groupName: targetGName,
+        customerId: customer.id || displayId,
+        mobile: customer.mobile || customer.phone,
+        ticketNumber: tNo,
+        scheme: targetScheme,
+        deletedAt: new Date().toISOString()
+      }]));
+    } catch {}
+
+    const targetMongoId = customer.mongoId || customer.id || customer.customerCode || id;
+    if (targetMongoId) {
+      fetchClient(`/customers/${encodeURIComponent(targetMongoId)}/chits?chitId=${encodeURIComponent(targetChitId)}&groupId=${encodeURIComponent(chit.groupId || '')}&ticketNumber=${encodeURIComponent(tNo)}&scheme=${encodeURIComponent(targetScheme)}`, {
+        method: 'DELETE'
+      }).catch(err => console.warn('Could not delete individual chit on backend:', err));
+    }
+
+    window.dispatchEvent(new Event('storage'));
+    setPaymentSuccessToast(`Chit ${targetChitId || `${gName} #${tNo}`} deleted for ${displayName}. Remaining chits are preserved.`);
+    setTimeout(() => setPaymentSuccessToast(null), 5000);
+  };
+
+  // Delete an individual payment transaction cleanly without touching other chits
+  const handleDeleteTxn = (txn: any) => {
+    if (!customer || !txn) return;
+    if (!window.confirm(`Delete Transaction ${txn.id}?\n\nAmount: ₹${Number(txn.amount || 0).toLocaleString('en-IN')}\nRef: ${txn.reference || ''}\n\nThis reverses only this receipt and preserves audit history.`)) {
+      return;
+    }
+    const amt = Number(txn.amount || 0);
+    const ledger = JSON.parse(localStorage.getItem('ledgerTransactions') || '[]');
+    localStorage.setItem('ledgerTransactions', JSON.stringify(ledger.filter((t: any) => t.id !== txn.id)));
+
+    const staffRecs = JSON.parse(localStorage.getItem('staffReceipts') || '[]');
+    localStorage.setItem('staffReceipts', JSON.stringify(staffRecs.filter((r: any) => r.receiptNo !== txn.id)));
+
+    const nextChits = (customer.chits || []).map((ch: any) => {
+      const chId = ch.chitId || ch.id;
+      const matchesChit = (txn.chitId && chId && txn.chitId === chId) ||
+        ((ch.groupId === txn.groupId || ch.groupName === txn.chitGroup) && (!txn.ticketNumber || isSameTicket(ch.ticketNumber, txn.ticketNumber)));
+      if (matchesChit && txn.type === 'CREDIT') {
+        return {
+          ...ch,
+          totalPaid: Math.max(0, (Number(ch.totalPaid) || 0) - amt),
+          installmentsPaid: Math.max(0, (Number(ch.installmentsPaid) || 0) - 1)
+        };
+      }
+      return ch;
+    });
+
+    const updatedCustomer = {
+      ...customer,
+      totalPaid: txn.type === 'CREDIT' ? Math.max(0, (Number(customer.totalPaid) || 0) - amt) : customer.totalPaid,
+      pending: txn.type === 'CREDIT' ? (Number(customer.pending) || 0) + amt : customer.pending,
+      chits: nextChits
+    };
+    setCustomer(updatedCustomer);
+
+    try {
+      const custs = JSON.parse(localStorage.getItem('mockCustomers') || '[]');
+      localStorage.setItem('mockCustomers', JSON.stringify(custs.map((c: any) =>
+        (c.id === displayId || c.mongoId === displayId || c.customerCode === displayId) ? updatedCustomer : c
+      )));
+    } catch {}
+
+    const targetMongoId = customer.mongoId || customer.id || id;
+    if (targetMongoId) {
+      fetchClient(`/customers/${targetMongoId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          totalPaid: updatedCustomer.totalPaid,
+          pending: updatedCustomer.pending,
+          chits: updatedCustomer.chits
+        })
+      }).catch(() => {});
+    }
+
+    fetchClient(`/receipts/${encodeURIComponent(txn.id)}?skipCustomerUpdate=true`, {
+      method: 'DELETE'
+    }).catch(() => {});
+
+    window.dispatchEvent(new Event('storage'));
+    setPaymentSuccessToast(`Payment receipt ${txn.id} deleted and balance adjusted cleanly.`);
+    setTimeout(() => setPaymentSuccessToast(null), 4000);
   };
   const displayAddress = customer?.address || 'N/A';
   const displayAadhar = customer?.aadhar || '—';
@@ -1327,6 +1473,14 @@ export const CustomerProfile = () => {
           })
         }).catch(err => console.warn('Could not sync customer payment edit to MongoDB:', err));
       }
+      fetchClient(`/receipts/${encodeURIComponent(editingTxn.id)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          amount: newAmount,
+          paymentMethod: editTxnMode,
+          skipCustomerUpdate: true
+        })
+      }).catch(() => {});
     }
 
     // 3. Dispatch system notification for audit trail
@@ -1733,31 +1887,31 @@ export const CustomerProfile = () => {
               <span>Add Past / Existing Record</span>
             </button>
 
-              <button
-                className="bg-primary-600 text-white px-4 py-1.5 rounded-lg font-semibold hover:bg-primary-700 transition-colors text-xs sm:text-sm cursor-pointer"
-                onClick={() => {
-                  if (selectedGroupScope && selectedGroupScope !== 'ALL') {
-                    setSelectedChitForPayment(selectedGroupScope);
-                    const matchedChit = customer?.chits?.find((c: any) => c.groupId === selectedGroupScope || c.groupName === selectedGroupScope);
-                    if (matchedChit?.monthlyInstallment) {
-                      setPaymentAmount(String(matchedChit.monthlyInstallment));
-                    }
+            <button
+              className="bg-primary-600 text-white px-4 py-1.5 rounded-lg font-semibold hover:bg-primary-700 transition-colors text-xs sm:text-sm cursor-pointer"
+              onClick={() => {
+                if (selectedGroupScope && selectedGroupScope !== 'ALL') {
+                  setSelectedChitForPayment(selectedGroupScope);
+                  const matchedChit = customer?.chits?.find((c: any) => c.groupId === selectedGroupScope || c.groupName === selectedGroupScope);
+                  if (matchedChit?.monthlyInstallment) {
+                    setPaymentAmount(String(matchedChit.monthlyInstallment));
                   }
-                  setPaymentReceiptNo('REC-' + Math.floor(100000 + Math.random() * 900000));
-                  setIsPaymentModalOpen(true);
-                }}
-              >
-                Receive Payment
-              </button>
-              <button
-                type="button"
-                onClick={handleDeleteCustomerProfile}
-                className="px-3 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-lg text-xs font-bold transition-colors flex items-center gap-1 cursor-pointer"
-                title="Permanently delete this customer"
-              >
-                <UserX className="w-3.5 h-3.5" />
-                <span>Delete</span>
-              </button>
+                }
+                setPaymentReceiptNo('REC-' + Math.floor(100000 + Math.random() * 900000));
+                setIsPaymentModalOpen(true);
+              }}
+            >
+              Receive Payment
+            </button>
+            <button
+              type="button"
+              onClick={handleDeleteCustomerProfile}
+              className="px-3 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-lg text-xs font-bold transition-colors flex items-center gap-1 cursor-pointer"
+              title="Permanently delete this customer"
+            >
+              <UserX className="w-3.5 h-3.5" />
+              <span>Delete</span>
+            </button>
           </div>
         </div>
 
@@ -2098,8 +2252,16 @@ export const CustomerProfile = () => {
                       </div>
                       <div>
                         <h4 className="text-xl font-black text-slate-900 tracking-tight">{resolveRealGroupName(chit)}</h4>
-                        <div className="flex items-center gap-2 mt-0.5">
+                        <div className="flex items-center flex-wrap gap-2 mt-0.5">
                           <span className="text-xs font-semibold text-slate-500 font-mono">Code: {chit.groupId}</span>
+                          {(chit.chitId || chit.id) && (
+                            <>
+                              <span className="text-slate-300">•</span>
+                              <span className="text-[11px] font-mono font-bold text-slate-700 bg-slate-100 px-2 py-0.5 rounded border border-slate-200">
+                                Chit ID: {chit.chitId || chit.id}
+                              </span>
+                            </>
+                          )}
                           <span className="text-slate-300">•</span>
                           <span className="text-xs font-bold text-amber-700 bg-amber-50 px-2 py-0.5 rounded-full border border-amber-200">{chit.scheme}</span>
                         </div>
@@ -2189,6 +2351,16 @@ export const CustomerProfile = () => {
                                 <Calendar className="w-3.5 h-3.5 text-slate-500" />
                                 <span>Due Chart & Schedule</span>
                               </Link>
+
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteSingleChit(chit)}
+                                className="text-xs px-3 py-1.5 rounded-lg font-bold text-rose-600 hover:text-rose-800 bg-rose-50 hover:bg-rose-100 border border-rose-200 transition-all flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                                title={`Delete Chit ${chit.chitId || chit.id || chit.groupId}`}
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                                <span>Delete Chit</span>
+                              </button>
                             </div>
                           </div>
                         );
@@ -2369,6 +2541,13 @@ export const CustomerProfile = () => {
                                 title="Edit payment amount / details"
                               >
                                 <Pencil className="w-3.5 h-3.5 text-slate-600" /> Edit
+                              </button>
+                              <button
+                                onClick={() => handleDeleteTxn(t)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold text-rose-600 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-lg shadow-2xs transition-all hover:scale-105 cursor-pointer"
+                                title="Delete this individual payment receipt"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" /> Delete
                               </button>
                             </div>
                           </td>

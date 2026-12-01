@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { 
   Layers, CreditCard, TrendingUp, Bell, History, Calendar, ArrowRight, Copy, Table, 
   Gavel, Award, Building2, Wallet, CheckCircle2, Upload, Printer, X, Search, FileText, 
-  Landmark, QrCode, Check, Lock, ArrowLeft, Megaphone, Gift, Clock, Users, ChevronDown, ChevronUp, Info 
+  Landmark, QrCode, Check, Lock, ArrowLeft, Megaphone, Gift, Clock, Users, ChevronDown, ChevronUp, Info, Trash2 
 } from 'lucide-react';
 import { formatCurrency, formatDate, formatDateTime } from '../../utils/format';
 import { printCashReceipt } from '../../utils/receiptPrinter';
@@ -21,6 +21,7 @@ import {
   getNotificationsForUser, 
   markNotificationAsRead, 
   markAllNotificationsAsRead, 
+  deleteSystemNotification,
   onNotificationSync as onSystemNotifSync, 
   getStoredAnnouncements, 
   addSystemNotification,
@@ -880,9 +881,25 @@ export const CustomerDashboard = () => {
                             <div className="flex-1 min-w-0">
                               <div className="flex items-center justify-between gap-1">
                                 <p className="font-bold text-neutral-900 truncate">{n.title}</p>
-                                <span className="text-[10px] text-neutral-400 whitespace-nowrap">
-                                  {formatDate(n.timestamp)}
-                                </span>
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  <span className="text-[10px] text-neutral-400 whitespace-nowrap">
+                                    {formatDate(n.timestamp)}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    title="Delete notification"
+                                    onClick={async (e) => {
+                                      e.stopPropagation();
+                                      await deleteSystemNotification(n.id);
+                                      if (user?.id) {
+                                        setNotifications(getNotificationsForUser(user.id, 'CUSTOMER'));
+                                      }
+                                    }}
+                                    className="p-1 text-neutral-400 hover:text-rose-600 rounded hover:bg-rose-50 transition-colors cursor-pointer"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
                               </div>
                               <p className="text-[11px] text-neutral-600 mt-0.5 leading-snug">{n.message}</p>
                               {n.metadata?.amount && (

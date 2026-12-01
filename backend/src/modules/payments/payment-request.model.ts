@@ -11,6 +11,8 @@ export interface IPaymentRequest extends Document {
   scheme?: string;
   monthNumber?: string;
   ticketNumber?: string;
+  chitId?: string;
+  chitSubscriptionId?: mongoose.Types.ObjectId;
   amount: number;
   paymentMode: string;
   referenceNo: string;
@@ -39,6 +41,8 @@ const PaymentRequestSchema: Schema = new Schema(
     scheme: { type: String, default: 'Regular' },
     monthNumber: { type: String, default: '1' },
     ticketNumber: { type: String },
+    chitId: { type: String },
+    chitSubscriptionId: { type: Schema.Types.ObjectId, ref: 'ChitSubscription' },
     amount: { type: Number, required: true },
     paymentMode: { type: String, required: true },
     referenceNo: { type: String, required: true },

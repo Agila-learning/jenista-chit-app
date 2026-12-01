@@ -16,6 +16,7 @@ interface ActionLayoutProps {
   onConfirmApprove?: () => void;
   onCancel?: () => void;
   onClear?: () => void;
+  isSubmitting?: boolean;
 }
 
 export const ActionLayout = ({
@@ -28,7 +29,8 @@ export const ActionLayout = ({
   onConfirm,
   onConfirmApprove,
   onCancel,
-  onClear
+  onClear,
+  isSubmitting = false
 }: ActionLayoutProps) => {
   const [activeAction, setActiveAction] = useState<ActionType>(defaultAction);
 
@@ -120,10 +122,10 @@ export const ActionLayout = ({
             type="submit"
             className="px-4 py-2 text-sm font-medium text-white bg-primary-900 rounded-md hover:bg-primary-800 disabled:opacity-50 disabled:cursor-not-allowed focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-primary-900 inline-flex items-center gap-1.5"
             onClick={onConfirm} 
-            disabled={!activeAction}
+            disabled={!activeAction || isSubmitting}
             title="Save Form (Ctrl+S)"
           >
-            <span>Confirm</span>
+            <span>{isSubmitting ? 'Saving...' : 'Confirm'}</span>
             <kbd className="hidden sm:inline-flex items-center px-1.5 py-0.2 text-[10px] font-mono bg-white/20 border border-white/30 rounded text-white font-bold">
               Ctrl+S
             </kbd>

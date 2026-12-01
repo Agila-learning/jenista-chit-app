@@ -76,6 +76,16 @@ export const DEFAULT_ANNOUNCEMENTS: Announcement[] = [];
 
 // --- Notifications Operations ---
 
+export const isNotificationDeleted = (id?: string): boolean => {
+  if (!id) return false;
+  try {
+    const list: string[] = JSON.parse(localStorage.getItem('deletedNotificationIds') || '[]');
+    return Array.isArray(list) && list.includes(String(id));
+  } catch {
+    return false;
+  }
+};
+
 export const getStoredNotifications = (): SystemNotification[] => {
   try {
     const raw = localStorage.getItem('systemNotifications');
@@ -85,9 +95,11 @@ export const getStoredNotifications = (): SystemNotification[] => {
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
 
-    // Purge mock notifications (e.g. Karthik Subramanian, S. Murugan, NOTIF-101, NOTIF-102, etc.)
+    // Purge mock notifications & explicitly deleted notification IDs
+    const deletedNotifSet = new Set<string>(JSON.parse(localStorage.getItem('deletedNotificationIds') || '[]'));
     const cleaned = parsed.filter((n: any) => 
       !['NOTIF-101', 'NOTIF-102'].includes(n.id) &&
+      !deletedNotifSet.has(String(n.id)) &&
       n.metadata?.customerName !== 'Karthik Subramanian' &&
       n.metadata?.customerName !== 'S. Murugan' &&
       !n.message?.includes('Karthik Subramanian') &&
@@ -188,6 +200,107 @@ export const markAllNotificationsAsRead = (userId?: string, role?: string): void
   }).catch(() => {});
 };
 
+/**
+ * Deletes a single notification independently without affecting other notifications or users.
+ */
+export const deleteSystemNotification = async (id: string, userId?: string): Promise<void> => {
+  if (!id) return;
+  try {
+    const delList: string[] = JSON.parse(localStorage.getItem('deletedNotificationIds') || '[]');
+    if (!delList.includes(id)) {
+      delList.push(id);
+      localStorage.setItem('deletedNotificationIds', JSON.stringify(delList));
+    }
+  } catch {}
+
+  const current = getStoredNotifications();
+  const remaining = current.filter(n => n.id !== id);
+  localStorage.setItem('systemNotifications', JSON.stringify(remaining));
+  window.dispatchEvent(new Event('storage'));
+  window.dispatchEvent(new CustomEvent('notificationSync', { detail: { deletedId: id } }));
+
+  try {
+    const { fetchClient } = await import('../api/client');
+    const q = userId ? `?userId=${encodeURIComponent(userId)}` : '';
+    await fetchClient(`/notifications/${encodeURIComponent(id)}${q}`, { method: 'DELETE' });
+  } catch {}
+};
+
+/**
+ * Optional bulk clear of notifications scoped strictly to current user/role.
+ */
+export const clearAllNotificationsForUser = async (userId?: string, role?: string, onlyRead = false): Promise<void> => {
+  const current = getStoredNotifications();
+  const cleanId = String(userId || '').toLowerCase();
+  const userRole = (role || 'ADMIN').toUpperCase();
+
+  const deletedIds: string[] = [];
+  const remaining = current.filter(n => {
+    if (onlyRead && !n.isRead) return true;
+    const isMine = (userRole === 'ADMIN' || userRole === 'STAFF')
+      ? (n.targetRole === 'ADMIN' || n.targetRole === 'STAFF' || n.targetRole === 'ALL')
+      : ((n.targetRole === 'ALL' || n.targetRole === 'CUSTOMER') && (!n.targetUserId || String(n.targetUserId).toLowerCase() === cleanId));
+    if (isMine) {
+      deletedIds.push(n.id);
+      return false;
+    }
+    return true;
+  });
+
+  try {
+    const existingDel: string[] = JSON.parse(localStorage.getItem('deletedNotificationIds') || '[]');
+    deletedIds.forEach(id => {
+      if (!existingDel.includes(id)) existingDel.push(id);
+    });
+    localStorage.setItem('deletedNotificationIds', JSON.stringify(existingDel));
+  } catch {}
+
+  localStorage.setItem('systemNotifications', JSON.stringify(remaining));
+  window.dispatchEvent(new Event('storage'));
+  window.dispatchEvent(new CustomEvent('notificationSync', { detail: { bulkCleared: true } }));
+
+  try {
+    const { fetchClient } = await import('../api/client');
+    await fetchClient('/notifications/bulk/clear', {
+      method: 'DELETE',
+      body: JSON.stringify({ userId, role, onlyRead }),
+    });
+  } catch {}
+};
+
+/**
+ * Syncs notifications from MongoDB backend to localStorage so deletions persist across browsers & refreshes.
+ */
+export const syncNotificationsFromBackend = async (): Promise<void> => {
+  try {
+    const { fetchClient } = await import('../api/client');
+    const res: any = await fetchClient('/notifications');
+    if (res && res.data && Array.isArray(res.data)) {
+      const deletedSet = new Set<string>(JSON.parse(localStorage.getItem('deletedNotificationIds') || '[]'));
+      const serverIds = new Set<string>(res.data.map((n: any) => String(n.id)));
+      const localList = getStoredNotifications();
+      const merged: SystemNotification[] = [];
+      const seen = new Set<string>();
+
+      res.data.forEach((n: any) => {
+        if (!deletedSet.has(String(n.id)) && !seen.has(String(n.id))) {
+          seen.add(String(n.id));
+          merged.push({ ...n, syncedToMongo: true });
+        }
+      });
+      localList.forEach((ln: any) => {
+        if (deletedSet.has(String(ln.id)) || seen.has(String(ln.id))) return;
+        // If it was previously synced and missing from backend, it was deleted on another browser
+        if (ln.syncedToMongo && !serverIds.has(String(ln.id))) return;
+        seen.add(String(ln.id));
+        merged.push(ln);
+      });
+
+      localStorage.setItem('systemNotifications', JSON.stringify(merged));
+    }
+  } catch {}
+};
+
 
 /**
  * Synchronizes pending prize disbursement requests and overdue installment alerts
@@ -206,6 +319,7 @@ export const syncOverdueAndDisbursementAlerts = (): void => {
       
       pendingClaims.forEach((w: any) => {
         const notifId = `NOTIF-CLAIM-${w.id}`;
+        if (isNotificationDeleted(notifId)) return;
         const existing = notifications.find(n => n.id === notifId || (n.type === 'PRIZE_CLAIM' && n.metadata?.leadId === w.id));
         if (!existing) {
           notifications.unshift({

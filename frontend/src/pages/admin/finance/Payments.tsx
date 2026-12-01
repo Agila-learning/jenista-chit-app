@@ -17,7 +17,7 @@ import {
 } from 'lucide-react';
 import { fetchClient } from '../../../api/client';
 import { isMockCustomer } from '../../../utils/cleanMockData';
-import { isGroupDeleted, isCustomerOrLeadDeleted, cascadeDeletePaymentRequest, cascadeDeleteWithdrawalRequest } from '../../../utils/cascadeDelete';
+import { isGroupDeleted, isCustomerOrLeadDeleted, isWithdrawalDeleted, cascadeDeletePaymentRequest, cascadeDeleteWithdrawalRequest } from '../../../utils/cascadeDelete';
 import { printCashReceipt } from '../../../utils/receiptPrinter';
 import type { PaymentRequest } from '../../../utils/paymentRequestsData';
 import {
@@ -103,13 +103,26 @@ export const Payments = () => {
       console.warn('Backend withdrawals fetch error:', e);
     }
 
+    let tombIds: string[] = [];
+    try {
+      const tombRes: any = await fetchClient('/audit/deleted/WITHDRAWAL');
+      if (tombRes && Array.isArray(tombRes.data)) {
+        tombIds = tombRes.data.map((id: any) => String(id).trim().toLowerCase());
+        const existingDeleted: string[] = JSON.parse(localStorage.getItem('deletedWithdrawalIds') || '[]');
+        localStorage.setItem('deletedWithdrawalIds', JSON.stringify(Array.from(new Set([...existingDeleted, ...tombRes.data]))));
+      }
+    } catch {}
+
     const localWReqs = JSON.parse(localStorage.getItem('withdrawalRequests') || '[]');
 
-    // Auto-sync any local withdrawal requests to backend if not already present
+    // Auto-sync only NON-deleted local withdrawal requests to backend if not already present
     if (localWReqs.length > 0) {
       for (const lw of localWReqs) {
+        const lwId = lw.id || lw._id;
+        if (isWithdrawalDeleted(lwId) || tombIds.includes(String(lwId || '').toLowerCase())) continue;
+        if (isCustomerOrLeadDeleted(lw.customerId, lw.mobile, lw.customerName) || isGroupDeleted(lw.groupId, lw.groupName)) continue;
         const inBackend = backendWithdrawals && backendWithdrawals.some(m => m.id === lw.id || m._id === lw.id);
-        if (!inBackend) {
+        if (!inBackend && !lw.syncedToMongo) {
           try {
             await fetchClient('/payments/withdrawals', {
               method: 'POST',
@@ -123,17 +136,24 @@ export const Payments = () => {
     const deletedIds = new Set<string>(JSON.parse(localStorage.getItem('deletedCustomerIds') || '[]'));
     const merged = backendWithdrawals ? [...backendWithdrawals] : [];
     localWReqs.forEach((lw: any) => {
+      const lwId = lw.id || lw._id;
+      if (isWithdrawalDeleted(lwId) || tombIds.includes(String(lwId || '').toLowerCase())) return;
       if (!merged.some(m => m.id === lw.id || m._id === lw.id)) {
         merged.push(lw);
       }
     });
-    const cleanWithdrawals = merged.filter((w: any) => 
-      !deletedIds.has(w.id) &&
-      !deletedIds.has(w.customerId) &&
-      (!w.mobile || !deletedIds.has(w.mobile.replace(/\D/g, ''))) &&
-      !isCustomerOrLeadDeleted(w.customerId, w.mobile, w.customerName) &&
-      !isGroupDeleted(w.groupId, w.groupName)
-    );
+    const cleanWithdrawals = merged.filter((w: any) => {
+      const wId = w.id || w._id;
+      return (
+        !isWithdrawalDeleted(wId) &&
+        !tombIds.includes(String(wId || '').toLowerCase()) &&
+        !deletedIds.has(w.id) &&
+        !deletedIds.has(w.customerId) &&
+        (!w.mobile || !deletedIds.has(w.mobile.replace(/\D/g, ''))) &&
+        !isCustomerOrLeadDeleted(w.customerId, w.mobile, w.customerName) &&
+        !isGroupDeleted(w.groupId, w.groupName)
+      );
+    });
     setWithdrawalRequests(cleanWithdrawals);
     localStorage.setItem('withdrawalRequests', JSON.stringify(cleanWithdrawals));
   };
@@ -480,6 +500,7 @@ export const Payments = () => {
     try {
       await cascadeDeleteWithdrawalRequest({
         id: req.id,
+        _id: (req as any)._id,
         customerId: req.customerId
       });
       setWithdrawalRequests(prev => prev.filter(w => w.id !== req.id));

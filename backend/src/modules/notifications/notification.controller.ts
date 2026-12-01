@@ -3,6 +3,7 @@ import { Notification, SystemNotificationModel } from './notification.model';
 import { NotificationService } from './notification.service';
 import { AnnouncementModel } from './announcement.model';
 import { sendPushNotification, sendTopicNotification } from '../../config/firebase';
+import { AuditService } from '../audit/audit.service';
 
 export class NotificationController {
   static async getNotificationsByCustomer(req: Request, res: Response, next: NextFunction) {
@@ -127,12 +128,15 @@ export class NotificationController {
         filter = { $or: clauses };
       }
 
+      const deletedSet = await AuditService.getDeletedIds('NOTIFICATION');
       const notifs = await SystemNotificationModel.find(filter)
         .sort({ createdAt: -1 })
-        .limit(100)
+        .limit(150)
         .lean();
 
-      const mapped = notifs.map((n) => ({
+      const mapped = notifs
+        .filter((n: any) => !deletedSet.has(String(n.id)) && !deletedSet.has(String(n._id)))
+        .map((n) => ({
         id: n.id,
         type: n.type,
         title: n.title,
@@ -162,6 +166,10 @@ export class NotificationController {
       }
 
       const notifId = id || `NOTIF-${Date.now().toString().slice(-6)}`;
+      if (await AuditService.isDeleted('NOTIFICATION', notifId)) {
+        res.status(200).json({ success: true, ignored: true, message: 'Notification was previously deleted' });
+        return;
+      }
 
       const created = await SystemNotificationModel.findOneAndUpdate(
         { id: notifId },
@@ -220,13 +228,81 @@ export class NotificationController {
   }
 
   /**
-   * Delete a notification
+   * Delete an individual notification (scoped by userId if provided so other users are never affected)
    */
   static async deleteNotification(req: Request, res: Response, next: NextFunction) {
     try {
       const { id } = req.params;
-      await SystemNotificationModel.deleteOne({ id });
-      res.status(200).json({ success: true, message: 'Notification deleted' });
+      const targetUserId = (req.query.userId || req.query.targetUserId) ? String(req.query.userId || req.query.targetUserId).trim() : undefined;
+      const cleanId = decodeURIComponent(Array.isArray(id) ? id[0] : id).trim();
+      const isObj = /^[0-9a-fA-F]{24}$/.test(cleanId);
+
+      const lookupQuery: any = {
+        $or: [{ id: cleanId }, ...(isObj ? [{ _id: cleanId }] : [])],
+      };
+
+      const existing = await SystemNotificationModel.findOne(lookupQuery);
+      if (existing && targetUserId && existing.targetUserId && existing.targetUserId !== targetUserId) {
+        res.status(403).json({ success: false, message: 'Forbidden: cannot delete notification belonging to another user' });
+        return;
+      }
+
+      const deleted = await SystemNotificationModel.findOneAndDelete(
+        targetUserId ? { ...lookupQuery, $or: [{ id: cleanId }, ...(isObj ? [{ _id: cleanId }] : [])], ...(existing?.targetUserId ? { targetUserId } : {}) } : lookupQuery
+      );
+      if (!deleted && targetUserId) {
+        res.status(404).json({ success: false, message: 'Notification not found for this user' });
+        return;
+      }
+
+      await AuditService.markDeleted('NOTIFICATION', cleanId, targetUserId || 'Admin');
+      if (deleted?.id) await AuditService.markDeleted('NOTIFICATION', deleted.id, targetUserId || 'Admin');
+      await AuditService.log({
+        action: 'NOTIFICATION_DELETE',
+        entityType: 'SystemNotification',
+        entityId: deleted?.id || cleanId,
+        userId: targetUserId,
+        beforeData: deleted,
+      });
+
+      res.status(200).json({ success: true, message: 'Notification deleted', data: deleted });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /**
+   * Bulk delete notifications for a specific user/role (retains individual deletion & never affects other users)
+   */
+  static async bulkClearNotifications(req: Request, res: Response, next: NextFunction) {
+    try {
+      const { userId, role, onlyRead } = req.body || {};
+      const filter: any = {};
+      if (onlyRead === true) filter.isRead = true;
+
+      if (userId) {
+        filter.targetUserId = String(userId);
+      } else if (role) {
+        filter.targetRole = String(role).toUpperCase();
+      } else {
+        // Require either userId or role so we never wipe notifications belonging to unrelated users unintentionally
+        filter.targetRole = { $in: ['ADMIN', 'ALL'] };
+      }
+
+      const targets = await SystemNotificationModel.find(filter).select('id _id').lean();
+      await SystemNotificationModel.deleteMany(filter);
+      for (const t of targets) {
+        await AuditService.markDeleted('NOTIFICATION', String(t.id || t._id), userId || role || 'Admin');
+      }
+      await AuditService.log({
+        action: 'NOTIFICATION_DELETE',
+        entityType: 'SystemNotification',
+        entityId: `BULK-${targets.length}`,
+        userId,
+        metadata: { count: targets.length, role, onlyRead },
+      });
+
+      res.status(200).json({ success: true, message: `${targets.length} notifications cleared` });
     } catch (error) {
       next(error);
     }

@@ -841,11 +841,39 @@ export const cascadeDeletePaymentRequest = async (target: CascadeDeletePaymentTa
 };
 
 /**
+ * Checks whether a withdrawal disbursement request has been deleted
+ */
+export const isWithdrawalDeleted = (id?: string): boolean => {
+  if (!id) return false;
+  try {
+    const clean = String(id).trim().toLowerCase();
+    const rawW = localStorage.getItem('deletedWithdrawalIds');
+    if (rawW) {
+      const list: string[] = JSON.parse(rawW);
+      if (Array.isArray(list) && list.some(s => String(s).trim().toLowerCase() === clean)) return true;
+    }
+    const rawC = localStorage.getItem('deletedCustomerIds');
+    if (rawC) {
+      const list: string[] = JSON.parse(rawC);
+      if (Array.isArray(list) && list.some(s => String(s).trim().toLowerCase() === clean)) return true;
+    }
+  } catch {}
+  return false;
+};
+
+/**
  * Permanently deletes a withdrawal disbursal claim and purges its records
  */
-export const cascadeDeleteWithdrawalRequest = async (target: { id: string; customerId?: string }): Promise<void> => {
-  const reqId = target.id;
+export const cascadeDeleteWithdrawalRequest = async (target: { id: string; _id?: string; customerId?: string }): Promise<void> => {
+  const reqId = target.id || target._id || '';
+  const altId = target._id && target._id !== reqId ? target._id : '';
   try {
+    const deletedWList: string[] = JSON.parse(localStorage.getItem('deletedWithdrawalIds') || '[]');
+    [reqId, altId].filter(Boolean).forEach(val => {
+      if (!deletedWList.includes(val)) deletedWList.push(val);
+    });
+    localStorage.setItem('deletedWithdrawalIds', JSON.stringify(deletedWList));
+
     const deletedList: string[] = JSON.parse(localStorage.getItem('deletedCustomerIds') || '[]');
     if (reqId && !deletedList.includes(reqId)) {
       deletedList.push(reqId);
@@ -857,8 +885,18 @@ export const cascadeDeleteWithdrawalRequest = async (target: { id: string; custo
     const rawW = localStorage.getItem('withdrawalRequests');
     if (rawW) {
       const parsed: any[] = JSON.parse(rawW);
-      const remaining = parsed.filter((w: any) => w.id !== reqId && w._id !== reqId);
+      const remaining = parsed.filter((w: any) => w.id !== reqId && w._id !== reqId && (!altId || (w.id !== altId && w._id !== altId)));
       localStorage.setItem('withdrawalRequests', JSON.stringify(remaining));
+    }
+  } catch {}
+
+  // Also purge related prize claim notifications
+  try {
+    const rawN = localStorage.getItem('systemNotifications');
+    if (rawN) {
+      const parsed: any[] = JSON.parse(rawN);
+      const remainingN = parsed.filter((n: any) => n.metadata?.leadId !== reqId && n.id !== `NOTIF-CLAIM-${reqId}`);
+      localStorage.setItem('systemNotifications', JSON.stringify(remainingN));
     }
   } catch {}
 
@@ -867,9 +905,16 @@ export const cascadeDeleteWithdrawalRequest = async (target: { id: string; custo
   window.dispatchEvent(new CustomEvent('notificationSync'));
 
   try {
-    await fetchClient(`/payments/withdrawals/${encodeURIComponent(reqId)}`, {
-      method: 'DELETE'
-    });
+    if (reqId) {
+      await fetchClient(`/payments/withdrawals/${encodeURIComponent(reqId)}`, {
+        method: 'DELETE'
+      });
+    }
+    if (altId) {
+      await fetchClient(`/payments/withdrawals/${encodeURIComponent(altId)}`, {
+        method: 'DELETE'
+      }).catch(() => {});
+    }
   } catch (err) {
     console.warn('Backend withdrawal deletion offline or completed:', err);
   }

@@ -26,6 +26,8 @@ import notificationRoutes from './modules/notifications/notification.routes';
 import analyticsRoutes from './modules/analytics/analytics.routes';
 import reportsRoutes from './modules/reports/reports.routes';
 import chatRoutes from './modules/chat/chat.routes';
+import chitSubscriptionRoutes from './modules/chit-subscriptions/chit-subscription.routes';
+import auditRoutes from './modules/audit/audit.routes';
 
 const app = express();
 
@@ -68,6 +70,8 @@ app.use('/api/v1/analytics', analyticsRoutes);
 app.use('/api/v1/reports', reportsRoutes);
 app.use('/api/v1/chat', chatRoutes);
 app.use('/api/v1/stories', chatRoutes);
+app.use('/api/v1/chit-subscriptions', chitSubscriptionRoutes);
+app.use('/api/v1/audit', auditRoutes);
 
 // Fallback aliases for root paths
 app.use('/customers', customerRoutes);

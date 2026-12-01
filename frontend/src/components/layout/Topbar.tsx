@@ -21,11 +21,12 @@ import {
   Award,
   AlertCircle,
   AlertTriangle,
-  Keyboard
+  Keyboard,
+  Trash2
 } from 'lucide-react';
 import { useAuth } from '../../store/AuthContext';
 import { isMockCustomer, isMockGroup } from '../../utils/cleanMockData';
-import { getStoredNotifications, onNotificationSync, syncOverdueAndDisbursementAlerts } from '../../utils/notificationsData';
+import { getStoredNotifications, deleteSystemNotification, onNotificationSync, syncOverdueAndDisbursementAlerts } from '../../utils/notificationsData';
 import { formatDate } from '../../utils/format';
 
 interface TopbarProps {
@@ -516,9 +517,23 @@ export const Topbar = ({ onMenuClick, onOpenQuickActions, onOpenShortcutGuide }:
                                   )}
                                 </div>
                               </div>
-                              <span className="px-2 py-1 rounded-lg text-xs font-black bg-rose-600 text-white shadow-2xs whitespace-nowrap">
-                                ₹{Number(n.metadata?.amount || 0).toLocaleString('en-IN')} Due
-                              </span>
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                <span className="px-2 py-1 rounded-lg text-xs font-black bg-rose-600 text-white shadow-2xs whitespace-nowrap">
+                                  ₹{Number(n.metadata?.amount || 0).toLocaleString('en-IN')} Due
+                                </span>
+                                <button
+                                  type="button"
+                                  title="Delete this notification"
+                                  onClick={async (e) => {
+                                    e.stopPropagation();
+                                    await deleteSystemNotification(n.id);
+                                    loadNotificationsData();
+                                  }}
+                                  className="p-1 text-slate-400 hover:text-rose-600 hover:bg-rose-100 rounded transition-colors cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
                             </div>
 
                             <div className="flex items-center gap-2 pt-1 border-t border-rose-100">
@@ -587,9 +602,23 @@ export const Topbar = ({ onMenuClick, onOpenQuickActions, onOpenShortcutGuide }:
                           )}
                         </div>
                         <div className="flex-1 min-w-0">
-                          <p className="font-bold text-slate-800 text-xs truncate">
-                            {n.title}
-                          </p>
+                          <div className="flex items-center justify-between gap-2">
+                            <p className="font-bold text-slate-800 text-xs truncate">
+                              {n.title}
+                            </p>
+                            <button
+                              type="button"
+                              title="Delete this notification"
+                              onClick={async (e) => {
+                                e.stopPropagation();
+                                await deleteSystemNotification(n.id);
+                                loadNotificationsData();
+                              }}
+                              className="p-1 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded transition-colors shrink-0 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
                           <p className="text-[11px] text-slate-600 mt-0.5 line-clamp-2">
                             {n.message}
                           </p>

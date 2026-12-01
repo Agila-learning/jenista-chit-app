@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { ActionLayout } from '../../../components/layout/ActionLayout';
 import type { ActionType } from '../../../components/layout/ActionLayout';
 import { Search, User, Phone, Lock, Eye, EyeOff, ShieldCheck, CreditCard, Users } from 'lucide-react';
@@ -16,6 +16,8 @@ export const AddModifyCustomer = () => {
   const { user } = useAuth();
   const isStaff = user?.role === 'STAFF';
   const [activeAction, setActiveAction] = useState<ActionType>('ADD');
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const isSubmittingRef = useRef(false);
   const [hasSearched, setHasSearched] = useState(false);
   const [searchId, setSearchId] = useState('');
   
@@ -542,6 +544,10 @@ export const AddModifyCustomer = () => {
   };
 
   const handleConfirm = async () => {
+    if (isSubmittingRef.current) return;
+    isSubmittingRef.current = true;
+    setIsSubmitting(true);
+    try {
     if (activeAction === 'ADD') {
       const form = document.getElementById('customer-form') as HTMLFormElement;
       if (form) {
@@ -602,7 +608,12 @@ export const AddModifyCustomer = () => {
         if (existingCust) {
           const matchedName = existingCust.name || existingCust.fullName || 'Customer';
           const matchedId = existingCust.id || existingCust.customerCode;
-          alert(`Already registered sign in to continue.\n\nMatched Member: ${matchedName} (Mobile: ${cleanMobile}, ID: ${matchedId}).\n\nPlease find them in the Customer Directory to view or assign chits.`);
+          if (window.confirm(`Customer Already Exists!\n\nMatched Member: ${matchedName}\nMobile: ${cleanMobile} (ID: ${matchedId})\n\nClick OK to load and use this existing customer profile in Modify mode instead of creating a duplicate.`)) {
+            setActiveAction('MODIFY');
+            setSearchId(cleanMobile);
+            setActiveCustomer(existingCust);
+            setHasSearched(true);
+          }
           return;
         }
 
@@ -639,8 +650,11 @@ export const AddModifyCustomer = () => {
           const existingEnrolled = Array.isArray(targetGroup.enrolledMembers) ? targetGroup.enrolledMembers : [];
           const nextTicketNum = existingEnrolled.length + 1;
           const ticketStr = String(nextTicketNum);
+          const uniqueChitId = `CHIT-${String(targetGroup.id || 'GRP').replace(/[^a-zA-Z0-9-]/g, '').slice(0, 12)}-${ticketStr}-${Math.random().toString(36).substring(2, 6).toUpperCase()}`;
 
           const newChit = {
+            id: uniqueChitId,
+            chitId: uniqueChitId,
             groupId: targetGroup.id,
             groupName: targetGroup.name,
             chitValue: val,
@@ -763,10 +777,12 @@ export const AddModifyCustomer = () => {
           activeChits: assignedChits.length
         };
 
+        const idempotencyKey = `CUST-ADD-${cleanMobile}-${Date.now()}`;
         try {
           const res = await fetchClient('/customers', {
             method: 'POST',
             body: JSON.stringify({
+              idempotencyKey,
               customerCode: cleanMobile,
               fullName: nameVal,
               name: nameVal,
@@ -794,8 +810,11 @@ export const AddModifyCustomer = () => {
           }
         } catch (err: any) {
           const msg = err.message || '';
-          if (msg.includes('Already registered') || msg.includes('409') || msg.includes('exists')) {
-            alert(`Already registered sign in to continue (Mobile: ${cleanMobile}).\nPlease find them in the Customer Directory to view or assign chits.`);
+          if (msg.includes('Already registered') || msg.includes('409') || msg.includes('exists') || msg.toLowerCase().includes('duplicate')) {
+            if (window.confirm(`Customer already registered in database (Mobile: ${cleanMobile}).\n\nClick OK to use the existing profile in Modify mode instead of creating a duplicate.`)) {
+              setActiveAction('MODIFY');
+              setSearchId(cleanMobile);
+            }
             return;
           }
           console.warn('Could not post customer to MongoDB directly:', err);
@@ -907,6 +926,10 @@ export const AddModifyCustomer = () => {
     }
     handleClear();
     setActiveAction('ADD');
+    } finally {
+      isSubmittingRef.current = false;
+      setIsSubmitting(false);
+    }
   };
 
   const handleConfirmApprove = async () => {
@@ -953,6 +976,7 @@ export const AddModifyCustomer = () => {
       }}
       onConfirm={activeAction ? handleConfirm : undefined}
       onConfirmApprove={activeAction === 'MODIFY' ? handleConfirmApprove : undefined}
+      isSubmitting={isSubmitting}
     />
   );
 };

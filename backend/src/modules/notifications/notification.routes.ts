@@ -10,6 +10,7 @@ router.post('/', NotificationController.createNotification);
 router.post('/push', NotificationController.sendFcmPush);
 router.patch('/read-all', NotificationController.markAllNotificationsRead);
 router.patch('/:id/read', NotificationController.markNotificationRead);
+router.delete('/bulk/clear', NotificationController.bulkClearNotifications);
 router.delete('/:id', NotificationController.deleteNotification);
 
 // Announcements

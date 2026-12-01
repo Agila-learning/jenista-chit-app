@@ -20,7 +20,10 @@ import { Input } from '../../../components/common/Input';
 import { 
   getStoredNotifications, 
   markNotificationAsRead, 
-  markAllNotificationsAsRead, 
+  markAllNotificationsAsRead,
+  deleteSystemNotification,
+  clearAllNotificationsForUser,
+  syncNotificationsFromBackend,
   getStoredAnnouncements, 
   addAnnouncement, 
   onNotificationSync,
@@ -57,7 +60,7 @@ export const NotificationsCenter: React.FC = () => {
   };
 
   useEffect(() => {
-    loadData();
+    syncNotificationsFromBackend().finally(loadData);
     const unsub = onNotificationSync(loadData);
     return () => unsub();
   }, []);
@@ -66,6 +69,25 @@ export const NotificationsCenter: React.FC = () => {
     markAllNotificationsAsRead(undefined, 'ADMIN');
     loadData();
     setSuccessToast('All notifications marked as read.');
+    setTimeout(() => setSuccessToast(null), 3000);
+  };
+
+  const handleDeleteNotification = async (n: SystemNotification) => {
+    if (!window.confirm(`Delete notification "${n.title}" (${n.id})? Other notifications will remain intact.`)) {
+      return;
+    }
+    await deleteSystemNotification(n.id);
+    setNotifications(prev => prev.filter(item => item.id !== n.id));
+    setSuccessToast(`Notification "${n.title}" deleted.`);
+    setTimeout(() => setSuccessToast(null), 3000);
+  };
+
+  const handleBulkClearNotifications = async (onlyRead: boolean) => {
+    const label = onlyRead ? 'all read notifications' : 'all your operational notifications';
+    if (!window.confirm(`Are you sure you want to delete ${label}?`)) return;
+    await clearAllNotificationsForUser(undefined, 'ADMIN', onlyRead);
+    loadData();
+    setSuccessToast(`Cleared ${label}.`);
     setTimeout(() => setSuccessToast(null), 3000);
   };
 
@@ -146,7 +168,7 @@ export const NotificationsCenter: React.FC = () => {
           </p>
         </div>
 
-        <div className="flex items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
           {unreadCount > 0 && (
             <Button 
               variant="secondary" 
@@ -155,6 +177,17 @@ export const NotificationsCenter: React.FC = () => {
             >
               <Check className="w-4 h-4 mr-1.5 text-emerald-600" />
               Mark All as Read ({unreadCount})
+            </Button>
+          )}
+          {notifications.length > 0 && (
+            <Button
+              variant="secondary"
+              onClick={() => handleBulkClearNotifications(true)}
+              className="text-xs font-bold text-slate-600"
+              title="Delete all read notifications"
+            >
+              <Trash2 className="w-3.5 h-3.5 mr-1 text-slate-500" />
+              Clear Read
             </Button>
           )}
           <Button 
@@ -389,6 +422,14 @@ export const NotificationsCenter: React.FC = () => {
                             <Check className="w-4 h-4" />
                           </button>
                         )}
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteNotification(n)}
+                          className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors cursor-pointer"
+                          title={`Delete notification (${n.id})`}
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
                       </div>
                     </div>
                   );

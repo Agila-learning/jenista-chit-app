@@ -526,10 +526,13 @@ export const ChitGroupDetail = () => {
     const effectiveFirstDueDate = firstDueDateInput || joiningDateInput;
     const gStartMonth = (group as any)?.startMonth || (group as any)?.startingMonth || (effectiveFirstDueDate ? effectiveFirstDueDate.slice(0, 7) : undefined);
 
+    const uniqueChitId = `CHIT-${String(group.id || group.code || 'GRP').replace(/[^a-zA-Z0-9-]/g, '').slice(0, 12)}-${String(ticketNo).replace(/[^a-zA-Z0-9]/g, '') || '1'}-${Math.random().toString(36).substring(2, 6).toUpperCase()}`;
+
     // 1. Add to chitGroupMemberships in localStorage
     const existingMemberships = JSON.parse(localStorage.getItem('chitGroupMemberships') || '[]');
     const newMembership = {
       id: `MEM-${Date.now()}`,
+      chitId: uniqueChitId,
       groupId: group.id || group.code,
       groupName: group.name,
       customerId: custId,
@@ -553,7 +556,8 @@ export const ChitGroupDetail = () => {
     // 2. Append chit to customer chits in mockCustomers
     const existingCustomers = JSON.parse(localStorage.getItem('mockCustomers') || '[]');
     const newChit = {
-      id: `CHIT-${Date.now()}`,
+      id: uniqueChitId,
+      chitId: uniqueChitId,
       groupId: group.id || group.code,
       groupName: group.name,
       chitValue: finalChitValue,
@@ -686,6 +690,7 @@ export const ChitGroupDetail = () => {
         mobileNumber: collectMember.mobile || '',
         groupId: group.id || group.code,
         chitGroup: group.name,
+        chitId: collectMember.chitId || collectMember.id,
         ticketNumber: String(ticketNum || ''),
         month: Number(collectMonth) || 1,
         monthNumber: String(collectMonth),
@@ -709,6 +714,7 @@ export const ChitGroupDetail = () => {
         customerName: custName,
         mobileNumber: collectMember.mobile || '',
         chitGroup: group.name,
+        chitId: collectMember.chitId || collectMember.id,
         ticketNumber: String(ticketNum || ''),
         monthNumber: String(collectMonth),
         amount: amt,
@@ -820,12 +826,15 @@ export const ChitGroupDetail = () => {
           customerName: custName,
           chitGroup: group.name,
           groupName: group.name,
+          chitId: collectMember.chitId || collectMember.id,
           ticketNumber: String(ticketNum || ''),
           scheme: collectMember.scheme || group.type || 'Regular',
+          monthNumber: String(collectMonth || 1),
           amount: amt,
           paymentMode: collectMode,
           referenceNo: collectReference,
-          executive: user?.name || 'Administrator'
+          executive: user?.name || 'Administrator',
+          skipCustomerUpdate: true
         })
       }).catch(() => {});
 
@@ -845,8 +854,9 @@ export const ChitGroupDetail = () => {
   const handleRemoveMember = (m: any) => {
     const custName = m.customerName || 'Customer';
     const ticketNo = String(m.ticketNumber || '');
+    const memberChitId = m.chitId || m.id || '';
     const memberScheme = m.scheme ? String(m.scheme).toLowerCase().trim() : '';
-    if (!window.confirm(`Are you sure you want to unenroll ${custName} (Ticket #${ticketNo}${m.scheme ? ` · ${m.scheme}` : ''}) from ${group.name}?`)) {
+    if (!window.confirm(`Delete Chit Subscription?\n\nCustomer: ${custName}\nChit ID: ${memberChitId || `${group.name} Ticket #${ticketNo}`}\nGroup: ${group.name} (Ticket #${ticketNo}${m.scheme ? ` · ${m.scheme}` : ''})\n\nOnly this chit will be removed. All other chits and customer profile details will remain intact.`)) {
       return;
     }
 
@@ -972,10 +982,10 @@ export const ChitGroupDetail = () => {
     });
     localStorage.setItem('mockChitGroups', JSON.stringify(updatedGroups));
 
-    // 6. Delete from MongoDB backend
+    // 6. Delete only this specific chit on MongoDB backend
     const custIdParam = mCustId || mPhone;
     if (custIdParam) {
-      fetchClient(`/customers/${encodeURIComponent(custIdParam)}/chits?groupId=${encodeURIComponent(group.id || group.code || group.name)}&ticketNumber=${encodeURIComponent(ticketNo)}&scheme=${encodeURIComponent(memberScheme)}`, {
+      fetchClient(`/customers/${encodeURIComponent(custIdParam)}/chits?chitId=${encodeURIComponent(memberChitId)}&groupId=${encodeURIComponent(group.id || group.code || group.name)}&ticketNumber=${encodeURIComponent(ticketNo)}&scheme=${encodeURIComponent(memberScheme)}`, {
         method: 'DELETE'
       }).catch((err) => console.warn('Could not delete chit on backend:', err));
     }

@@ -7,6 +7,11 @@ export interface IReceipt extends Document {
   customerName?: string;
   chitGroupId?: string;
   groupName?: string;
+  chitId?: string;
+  chitSubscriptionId?: mongoose.Types.ObjectId;
+  ticketNumber?: string;
+  scheme?: string;
+  monthNumber?: string;
   amount: number;
   paymentMethod: string;
   referenceNo?: string;
@@ -26,6 +31,11 @@ const ReceiptSchema: Schema = new Schema(
     customerName: { type: String, required: false },
     chitGroupId: { type: String, required: false },
     groupName: { type: String, required: false },
+    chitId: { type: String, required: false },
+    chitSubscriptionId: { type: Schema.Types.ObjectId, ref: 'ChitSubscription', required: false },
+    ticketNumber: { type: String, required: false },
+    scheme: { type: String, required: false },
+    monthNumber: { type: String, required: false },
     amount: { type: Number, required: true },
     paymentMethod: { type: String, required: true, default: 'CASH' },
     referenceNo: { type: String, default: '' },
@@ -38,6 +48,7 @@ const ReceiptSchema: Schema = new Schema(
 );
 
 ReceiptSchema.index({ customerId: 1 });
+ReceiptSchema.index({ chitId: 1 });
 ReceiptSchema.index({ receiptDate: -1 });
 
 export const Receipt = mongoose.model<IReceipt>('Receipt', ReceiptSchema);

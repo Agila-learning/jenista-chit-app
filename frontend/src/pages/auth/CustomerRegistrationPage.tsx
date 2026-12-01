@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useNavigate, Link, useSearchParams } from 'react-router-dom';
 import { Button } from '../../components/common/Button';
 import { Input } from '../../components/common/Input';
@@ -16,6 +16,7 @@ export const CustomerRegistrationPage = () => {
   const [address, setAddress] = useState('');
   const [password, setPassword] = useState('');
   const [referralCode, setReferralCode] = useState(urlRef);
+  const isSubmittingRef = useRef(false);
   const [resolvedReferrer, setResolvedReferrer] = useState<{ id: string; name: string } | null>(null);
   const [availableGroups, setAvailableGroups] = useState<any[]>([]);
   const [selectedGroupId, setSelectedGroupId] = useState<string>('');
@@ -80,6 +81,8 @@ export const CustomerRegistrationPage = () => {
 
   const handleRegister = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmittingRef.current || isLoading) return;
+    isSubmittingRef.current = true;
     setIsLoading(true);
     setError('');
 
@@ -109,10 +112,12 @@ export const CustomerRegistrationPage = () => {
         ? (resolvedReferrer ? `${resolvedReferrer.id} (${resolvedReferrer.name})` : referralCode.trim())
         : 'Direct Registration';
 
+      const idempotencyKey = `REG-${cleanMobile}-${Date.now()}`;
       try {
         const res = await fetchClient('/customers', {
           method: 'POST',
           body: JSON.stringify({
+            idempotencyKey,
             name: name.trim(),
             fullName: name.trim(),
             mobile: cleanMobile,
@@ -128,6 +133,15 @@ export const CustomerRegistrationPage = () => {
           createdMongoId = res.data._id;
         }
       } catch (apiErr: any) {
+        const apiMsg = String(apiErr?.message || '');
+        if (
+          apiMsg.toLowerCase().includes('already') ||
+          apiMsg.toLowerCase().includes('exists') ||
+          apiMsg.toLowerCase().includes('duplicate') ||
+          apiMsg.includes('409')
+        ) {
+          throw apiErr;
+        }
         console.warn('Backend customer registration fallback:', apiErr);
       }
 
@@ -150,14 +164,21 @@ export const CustomerRegistrationPage = () => {
       }
       const currentMonthName = now.toLocaleDateString('en-IN', { month: 'short', year: 'numeric' });
 
+      const ticketNo = targetGroup ? `#0${(Array.isArray(targetGroup.enrolledMembers) ? targetGroup.enrolledMembers.length : 0) + 1}` : '#01';
+      const uniqueChitId = targetGroup
+        ? `CHIT-${String(targetGroup.id || 'GRP').replace(/[^a-zA-Z0-9-]/g, '').slice(0, 12)}-${ticketNo.replace(/\D/g, '') || '1'}-${Math.random().toString(36).substring(2, 6).toUpperCase()}`
+        : '';
+
       const assignedChits = targetGroup ? [{
+        id: uniqueChitId,
+        chitId: uniqueChitId,
         groupId: targetGroup.id,
         groupName: targetGroup.name,
         chitValue: Number(targetGroup.value || 100000),
         monthlyInstallment: Math.round(Number(targetGroup.value || 100000) / Number(targetGroup.duration || targetGroup.months || 20)),
         duration: Number(targetGroup.duration || targetGroup.months || 20),
         months: Number(targetGroup.duration || targetGroup.months || 20),
-        ticketNumber: `#0${(Array.isArray(targetGroup.enrolledMembers) ? targetGroup.enrolledMembers.length : 0) + 1}`,
+        ticketNumber: ticketNo,
         scheme: targetGroup.scheme || 'Regular',
         joiningDate: now.toISOString(),
         monthJoined: currentMonthName,
@@ -253,6 +274,7 @@ export const CustomerRegistrationPage = () => {
         setError(msg || 'Registration failed');
       }
     } finally {
+      isSubmittingRef.current = false;
       setIsLoading(false);
     }
   };

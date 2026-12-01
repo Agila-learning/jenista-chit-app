@@ -5,6 +5,8 @@ export interface IPayment extends Document {
   customerId: mongoose.Types.ObjectId;
   chitGroupId: mongoose.Types.ObjectId;
   chitMemberId: mongoose.Types.ObjectId;
+  chitSubscriptionId?: mongoose.Types.ObjectId;
+  chitId?: string;
   installmentId?: mongoose.Types.ObjectId;
   amount: number;
   paymentMethod: 'CASH' | 'UPI' | 'BANK_TRANSFER' | 'CARD' | 'ONLINE_GATEWAY' | 'OTHER';
@@ -27,6 +29,8 @@ const PaymentSchema: Schema = new Schema(
     customerId: { type: Schema.Types.ObjectId, ref: 'Customer', required: true },
     chitGroupId: { type: Schema.Types.ObjectId, ref: 'ChitGroup', required: true },
     chitMemberId: { type: Schema.Types.ObjectId, ref: 'ChitMember', required: true },
+    chitSubscriptionId: { type: Schema.Types.ObjectId, ref: 'ChitSubscription' },
+    chitId: { type: String },
     installmentId: { type: Schema.Types.ObjectId, ref: 'Installment' },
     amount: { type: Number, required: true },
     paymentMethod: {
@@ -54,6 +58,8 @@ const PaymentSchema: Schema = new Schema(
 PaymentSchema.index({ transactionReference: 1 });
 PaymentSchema.index({ customerId: 1 });
 PaymentSchema.index({ chitGroupId: 1 });
+PaymentSchema.index({ chitId: 1 });
+PaymentSchema.index({ chitSubscriptionId: 1 });
 PaymentSchema.index({ paymentDate: 1 });
 
 export const Payment = mongoose.model<IPayment>('Payment', PaymentSchema);
