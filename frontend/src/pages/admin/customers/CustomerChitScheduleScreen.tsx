@@ -32,6 +32,7 @@ import {
 import { fetchClient } from '../../../api/client';
 import { resolveBankForPayment, generateUpiQrBadge, getStoredBankAccounts } from '../../../utils/bankAccountsData';
 import { savePaymentRequest } from '../../../utils/paymentRequestsData';
+import { isSameTicket } from '../../../utils/cascadeDelete';
 
 export const CustomerChitScheduleScreen = () => {
   const { id: customerIdParam } = useParams<{ id: string }>();
@@ -40,6 +41,8 @@ export const CustomerChitScheduleScreen = () => {
   const { user, logout } = useAuth();
 
   const groupParam = searchParams.get('group') || searchParams.get('groupId') || searchParams.get('chitGroup') || '';
+  const ticketParam = searchParams.get('ticket') || '';
+  const chitIdParam = searchParams.get('chitId') || '';
   const [scheduleData, setScheduleData] = useState<CustomerChitScheduleSummary | null>(null);
   const [loading, setLoading] = useState(true);
 
@@ -123,10 +126,12 @@ export const CustomerChitScheduleScreen = () => {
       let matchedChit: any = null;
       if (foundCustomer?.chits && Array.isArray(foundCustomer.chits)) {
         matchedChit = foundCustomer.chits.find((ch: any) => {
-          if (!cleanGroupParam) return true;
+          const cChitId = String(ch.chitId || ch.id || '').trim();
+          if (chitIdParam && cChitId) return cChitId === chitIdParam;
+          if (!cleanGroupParam && !ticketParam) return true;
           const chId = String(ch.groupId || '').toLowerCase();
           const chName = String(ch.groupName || '').toLowerCase();
-          return (
+          const grpMatch = !cleanGroupParam || (
             chId === cleanGroupParam ||
             chName === cleanGroupParam ||
             chId.includes(cleanGroupParam) ||
@@ -134,6 +139,9 @@ export const CustomerChitScheduleScreen = () => {
             chName.includes(cleanGroupParam) ||
             cleanGroupParam.includes(chName)
           );
+          if (!grpMatch) return false;
+          if (ticketParam) return isSameTicket(ch.ticketNumber, ticketParam);
+          return true;
         });
       }
 
@@ -533,14 +541,19 @@ export const CustomerChitScheduleScreen = () => {
         const updatedCustomers = customers.map((c: any) => {
           if (c.id === scheduleData.customerId || c.customerCode === scheduleData.customerId || c.mongoId === scheduleData.customerId) {
             const updatedChits = (c.chits || []).map((ch: any) => {
-              const isThisChit = 
+              const targetChId = String((scheduleData as any).chitId || (scheduleData as any).id || '').trim();
+              const chCId = String(ch.chitId || ch.id || '').trim();
+              const isExactId = Boolean(targetChId && chCId && chCId === targetChId);
+              const isGrpAndTick =
                 (ch.groupId === scheduleData.groupId || ch.groupName === scheduleData.groupName || ch.groupId === scheduleData.groupName) &&
-                (!scheduleData.ticketNumber || String(ch.ticketNumber) === String(scheduleData.ticketNumber));
+                (!scheduleData.ticketNumber || isSameTicket(ch.ticketNumber, scheduleData.ticketNumber));
+              const isThisChit = isExactId || (!targetChId && isGrpAndTick);
 
               if (isThisChit) {
                 return {
                   ...ch,
                   paymentStatus: 'PAID',
+                  totalPaid: (Number(ch.totalPaid) || 0) + amount,
                   installmentsPaid: (Number(ch.installmentsPaid) || 0) + 1
                 };
               }

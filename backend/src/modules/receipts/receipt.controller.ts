@@ -81,9 +81,10 @@ export class ReceiptController {
             const targetTick = ticketNumber ? normTicket(ticketNumber) : '';
             const targetSch = scheme ? String(scheme).trim().toLowerCase() : '';
             customer.chits.forEach((ch: any) => {
-              const matchesChitId = chitId && (ch.chitId === chitId || ch.id === chitId);
+              const matchesChitId = Boolean(chitId && (ch.chitId === chitId || ch.id === chitId));
               const matchesGrp = ch.groupId === chitGroup || ch.groupName === chitGroup || ch.groupName === groupName || ch.groupId === groupName;
-              const matchesTick = !targetTick || !ch.ticketNumber || normTicket(ch.ticketNumber) === targetTick;
+              const chTick = ch.ticketNumber ? normTicket(ch.ticketNumber) : '';
+              const matchesTick = Boolean(targetTick && chTick && chTick === targetTick);
               const matchesSch = !targetSch || !ch.scheme || String(ch.scheme).trim().toLowerCase() === targetSch;
               if (matchesChitId || (!chitId && matchesGrp && matchesTick && matchesSch)) {
                 ch.paymentStatus = 'PAID';

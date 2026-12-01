@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Users,
   Phone,
@@ -62,6 +62,7 @@ import {
 
 export const AdminDashboard = () => {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const { user } = useAuth();
   const [chitGroups, setChitGroups] = useState<any[]>([]);
   const [customers, setCustomers] = useState<any[]>([]);
@@ -118,7 +119,10 @@ export const AdminDashboard = () => {
   const partialPaymentsTotalPaid = partialReceipts.reduce((sum: number, r: any) => sum + Number(r.amount || 0), 0);
   const partialPaymentsTotalDue = partialReceipts.reduce((sum: number, r: any) => sum + Number(r.remainingBalance || 0), 0);
 
-  const [selectedSchemeFilter, setSelectedSchemeFilter] = useState<'GROUPS' | 'FIXED' | 'REGULAR' | 'AUCTION' | null>(null);
+  const [selectedSchemeFilter, setSelectedSchemeFilter] = useState<'GROUPS' | 'FIXED' | 'REGULAR' | 'AUCTION' | null>(() => {
+    const v = searchParams.get('view');
+    return (v === 'GROUPS' || v === 'FIXED' || v === 'REGULAR' || v === 'AUCTION') ? v : null;
+  });
   const [schemeSearchQuery, setSchemeSearchQuery] = useState('');
   const [groupSearchQuery, setGroupSearchQuery] = useState('');
 
@@ -471,7 +475,7 @@ export const AdminDashboard = () => {
           c.chits.forEach((ch: any) => {
             const grpKey = String(ch.groupId || ch.groupName || '').trim();
             const grpName = String(ch.groupName || ch.groupId || '').trim();
-            if (grpKey && !isMockGroup({ id: grpKey, name: grpName }) && !isDeletedGroup({ id: grpKey, name: grpName })) {
+            if (grpKey && !/\(Ticket\s*#/i.test(grpKey) && !/\(Ticket\s*#/i.test(grpName) && !isMockGroup({ id: grpKey, name: grpName }) && !isDeletedGroup({ id: grpKey, name: grpName })) {
               const lowKey = grpKey.toLowerCase();
               const lowName = grpName.toLowerCase();
               if (!groupMap.has(lowKey) && !groupMap.has(lowName)) {
@@ -935,8 +939,57 @@ export const AdminDashboard = () => {
     };
   }, []);
 
-  const handleBackToGroups = () => {
+    const handleBackToGroups = () => {
     setSelectedGroup(null);
+    setSearchParams((prev) => {
+      const next = new URLSearchParams(prev);
+      next.delete('group');
+      return next;
+    });
+  };
+
+  // Keep selectedSchemeFilter and selectedGroup synchronized with URL query params so Browser Back restores exact state
+  useEffect(() => {
+    const viewParam = searchParams.get('view');
+    if (viewParam === 'GROUPS' || viewParam === 'FIXED' || viewParam === 'REGULAR' || viewParam === 'AUCTION') {
+      setSelectedSchemeFilter(viewParam);
+    } else {
+      setSelectedSchemeFilter(null);
+    }
+
+    const groupParam = searchParams.get('group');
+    if (groupParam) {
+      const cleanParam = groupParam.trim().toLowerCase();
+      const matched = chitGroups.find((g: any) =>
+        String(g.code || '').trim().toLowerCase() === cleanParam ||
+        String(g.id || '').trim().toLowerCase() === cleanParam ||
+        String(g.name || '').trim().toLowerCase() === cleanParam
+      );
+      if (matched) {
+        setSelectedGroup(matched);
+      }
+    } else {
+      setSelectedGroup(null);
+    }
+  }, [searchParams, chitGroups]);
+
+  const openViewFilter = (view: 'GROUPS' | 'FIXED' | 'REGULAR' | 'AUCTION') => {
+    setSelectedSchemeFilter(view);
+    setSearchParams((prev) => {
+      const next = new URLSearchParams(prev);
+      next.set('view', view);
+      next.delete('group');
+      return next;
+    });
+  };
+
+  const openGroupDrilldown = (g: any) => {
+    setSelectedGroup(g);
+    setSearchParams((prev) => {
+      const next = new URLSearchParams(prev);
+      next.set('group', String(g.code || g.id || g.name));
+      return next;
+    });
   };
 
   const handleCreateGroup = () => {
@@ -1323,8 +1376,14 @@ export const AdminDashboard = () => {
     const addTicketEntry = (m: any, entryIdx: number = 0) => {
       const cleanMPhone = (m.mobile || m.phone || '').replace(/\D/g, '');
       const tNum = String(m.ticketNumber || (entryIdx + 1)).trim();
+      const cleanTick = tNum.replace(/^#+/, '').trim();
+      const normTick = cleanTick.replace(/^0+/, '') || cleanTick.toLowerCase();
       const cId = String(m.customerId || cleanMPhone || m.mobile || 'CUST').trim();
-      const seatKey = m.id ? String(m.id) : `${cId}_#${tNum}_${m.scheme || ''}_${entryIdx}`;
+      const cleanChitId = String(m.chitId || m.id || '').trim();
+      const tScheme = m.scheme || 'Regular';
+      const seatKey = (cleanChitId && !cleanChitId.startsWith('MEM-'))
+        ? `ID:${cleanChitId}`
+        : `${cId.toLowerCase()}::t${normTick}::${String(tScheme).trim().toLowerCase()}`;
 
       if (ticketRosterMap.has(seatKey)) return;
 
@@ -1335,37 +1394,41 @@ export const AdminDashboard = () => {
       const tChitValue = Number(m.chitValue) || Number(activeGroup.value) || 100000;
       const tDuration = Number(m.duration || m.months || activeGroup.duration || 20);
       const tInstallment = Number(m.monthlyInstallment) || (tDuration > 0 ? Math.round(tChitValue / tDuration) : 5000);
-      const tScheme = m.scheme || fullCust?.scheme || 'Regular';
+      const resolvedScheme = m.scheme || fullCust?.scheme || 'Regular';
 
       ticketRosterMap.set(seatKey, {
         id: cId,
+        chitId: cleanChitId || undefined,
         customerCode: fullCust?.customerCode || m.customerId,
         mongoId: fullCust?.mongoId || fullCust?._id,
         name: fullCust?.name || fullCust?.fullName || m.customerName || 'Customer',
         mobile: m.mobile || m.phone || fullCust?.mobile || '—',
         phone: m.mobile || m.phone || fullCust?.phone || '—',
-        pending: m.pending ?? fullCust?.pending ?? 0,
-        totalPaid: m.totalPaid ?? fullCust?.totalPaid ?? 0,
-        scheme: tScheme,
+        pending: m.pending ?? 0,
+        totalPaid: m.totalPaid ?? 0,
+        scheme: resolvedScheme,
         months: tDuration,
         duration: tDuration,
         chitValue: tChitValue,
         monthlyInstallment: tInstallment,
-        ticketNumber: tNum,
+        ticketNumber: cleanTick,
         paymentStatus: m.paymentStatus || 'DUE',
         dueDate: m.dueDate,
         joiningDate: m.joiningDate || m.joinedAt || fullCust?.createdAt,
         monthJoined: m.monthJoined || fullCust?.monthJoined,
         paymentStartsMonth: m.paymentStartsMonth || fullCust?.paymentStartsMonth,
         chits: [{
+          id: cleanChitId || seatKey,
+          chitId: cleanChitId || undefined,
           groupId: activeGroup.id,
           groupName: activeGroup.name,
           chitValue: tChitValue,
           monthlyInstallment: tInstallment,
-          scheme: tScheme,
+          scheme: resolvedScheme,
           months: tDuration,
           duration: tDuration,
-          ticketNumber: tNum,
+          ticketNumber: cleanTick,
+          totalPaid: Number(m.totalPaid || 0),
           paymentStatus: m.paymentStatus || 'DUE',
           dueDate: m.dueDate,
           joiningDate: m.joiningDate || m.joinedAt
@@ -1386,7 +1449,8 @@ export const AdminDashboard = () => {
 
       matchedChits.forEach((ch: any, chIdx: number) => {
         addTicketEntry({
-          id: ch.id,
+          id: ch.chitId || ch.id,
+          chitId: ch.chitId || ch.id,
           customerId: c.id,
           customerName: c.name || c.fullName,
           mobile: c.mobile || c.phone,
@@ -1397,6 +1461,7 @@ export const AdminDashboard = () => {
           duration: ch.duration || ch.months,
           chitValue: ch.chitValue,
           monthlyInstallment: ch.monthlyInstallment,
+          totalPaid: ch.totalPaid,
           paymentStatus: ch.paymentStatus,
           dueDate: ch.dueDate,
           joiningDate: ch.joiningDate
@@ -1434,6 +1499,20 @@ export const AdminDashboard = () => {
     const totalExpectedGroupValue = enrolledTotalChitValueSum || (groupCustomers.length * Number(activeGroup.value || 0)) || calculatedGroupChitValue;
     const totalPendingForGroup = Math.max(0, totalExpectedGroupValue - totalCollectedForGroup);
 
+    // Strictly match only transactions belonging to THIS exact chit / ticket so multiple chits of the same customer stay independent
+    const doesTxnMatchChit = (t: any, custTargetId: string, cId: string, cPhone: string, chit: any, ticketNum: string) => {
+      const tPhone = String(t.mobileNumber || '').replace(/\D/g, '');
+      const isCust = (t.customerId === custTargetId || t.customerId === cId || (cPhone && tPhone === cPhone));
+      if (!isCust) return false;
+      const targetChitId = String(chit?.chitId || chit?.id || '').trim();
+      if (targetChitId && t.chitId) return String(t.chitId).trim() === targetChitId;
+      const cleanTkt = String(ticketNum || chit?.ticketNumber || '').trim();
+      if (cleanTkt && t.ticketNumber) return isSameTicket(t.ticketNumber, cleanTkt);
+      const refTickMatch = String(t.reference || '').match(/Ticket\s*#+([^\s·)]+)/i);
+      if (refTickMatch && cleanTkt) return isSameTicket(refTickMatch[1], cleanTkt);
+      return false;
+    };
+
     // Compute month-wise breakdown for all months 1..groupDuration
     const computeMonthData = (targetMonth: number) => {
       let paidCount = 0;
@@ -1442,29 +1521,24 @@ export const AdminDashboard = () => {
       let monthTotalCollected = 0;
 
       const membersData = groupCustomers.map((cust) => {
-        const chit = cust.chits?.find((ch: any) => (
-          ch.groupId === activeGroup.id ||
-          ch.groupId === activeGroup.code ||
-          ch.groupId === activeGroup.name ||
-          (activeGroup.name && ch.groupName === activeGroup.name)
-        )) || cust.chits?.[0];
-
+        const chit = cust.chits?.[0];
         const custTargetId = cust.id || cust.customerCode || cust.mongoId;
+        const cPhone = String(cust.mobile || cust.phone || '').replace(/\D/g, '');
+        const cleanTkt = String(chit?.ticketNumber || cust.ticketNumber || '').replace(/^#+/, '').trim();
         const dueAmt = chit?.monthlyInstallment || standardMonthlyDue;
         monthTotalDue += dueAmt;
 
-        // Specific ledger match for targetMonth
+        // Specific ledger match for targetMonth + this exact chit/ticket
         const monthTxn = groupCredits.find((t: any) =>
-          (t.customerId === custTargetId || t.customerId === cust.id || t.reference?.includes(custTargetId) || t.description?.includes(custTargetId)) &&
+          doesTxnMatchChit(t, custTargetId, cust.id, cPhone, chit, cleanTkt) &&
           (t.month === targetMonth || (t.description || '').toLowerCase().includes(`month ${targetMonth}`) || (t.reference || '').toLowerCase().includes(`month ${targetMonth}`))
         );
 
-        // Cumulative fallback: has paid at least up to targetMonth dues
-        const custTotalInGroup = groupCredits
-          .filter((t: any) =>
-            t.customerId === custTargetId || t.customerId === cust.id || t.reference?.includes(custTargetId) || t.description?.includes(custTargetId)
-          )
+        // Cumulative total for THIS chit/ticket
+        const ledgerTotalInChit = groupCredits
+          .filter((t: any) => doesTxnMatchChit(t, custTargetId, cust.id, cPhone, chit, cleanTkt))
           .reduce((sum: number, t: any) => sum + (Number(t.amount) || 0), 0);
+        const custTotalInGroup = Math.max(ledgerTotalInChit, Number(chit?.totalPaid || 0));
 
         const isPaid = !!monthTxn || custTotalInGroup >= (dueAmt * targetMonth) || (chit?.paymentStatus === 'PAID' && targetMonth === 1);
         const amountPaid = monthTxn ? Number(monthTxn.amount) : (isPaid ? dueAmt : Math.min(dueAmt, Math.max(0, custTotalInGroup - (dueAmt * (targetMonth - 1)))));
@@ -1510,13 +1584,14 @@ export const AdminDashboard = () => {
     const handleExportGroupExcel = () => {
       const headers = ['Ticket No', 'Customer Name', 'Member ID', 'Mobile Number', 'Month Joined', 'Payment Starts From', 'Scheme', 'Duration (Months)', 'Monthly Due (Rs)', 'Total Value (Rs)', 'Total Paid (Rs)', 'Pending Due (Rs)', 'Payment Status'];
       const rows = groupCustomers.map((c) => {
-        const chit = c.chits?.find((ch: any) => (
-          ch.groupId === activeGroup.id || ch.groupId === activeGroup.code || ch.groupName === activeGroup.name || ch.groupId === activeGroup.name
-        )) || c.chits?.[0];
+        const chit = c.chits?.[0];
         const custTargetId = c.id || c.customerCode || c.mongoId;
-        const custTotalPaid = groupCredits
-          .filter((t: any) => t.customerId === custTargetId || t.customerId === c.id || t.reference?.includes(custTargetId) || t.description?.includes(custTargetId))
+        const cPhone = String(c.mobile || c.phone || '').replace(/\D/g, '');
+        const cleanTkt = String(chit?.ticketNumber || c.ticketNumber || '').replace(/^#+/, '').trim();
+        const ledgerPaid = groupCredits
+          .filter((t: any) => doesTxnMatchChit(t, custTargetId, c.id, cPhone, chit, cleanTkt))
           .reduce((sum: number, t: any) => sum + (Number(t.amount) || 0), 0);
+        const custTotalPaid = Math.max(ledgerPaid, Number(chit?.totalPaid || 0));
         const chitVal = Number(chit?.chitValue || activeGroup.value || 0);
         const dueAmt = Number(chit?.monthlyInstallment || standardMonthlyDue);
         const pendingAmt = Math.max(0, (dueAmt * groupDuration) - custTotalPaid);
@@ -1935,10 +2010,10 @@ export const AdminDashboard = () => {
         setSelectedGroup(refreshedActive);
       }
 
-      // 4. Delete only this specific ticket from MongoDB customer chits
+      // 4. Delete only this specific chit/ticket from MongoDB customer chits
       const custParam = cust.mongoId || targetId || (cust.mobile || cust.phone || '').replace(/\D/g, '');
       if (custParam) {
-        fetchClient(`/customers/${encodeURIComponent(custParam)}/chits?groupId=${encodeURIComponent(targetGroupId || targetGroupName || '')}&ticketNumber=${encodeURIComponent(String(targetTicket || ''))}&scheme=${encodeURIComponent(_chit?.scheme || cust?.scheme || '')}`, {
+        fetchClient(`/customers/${encodeURIComponent(custParam)}/chits?chitId=${encodeURIComponent(targetChitId || '')}&groupId=${encodeURIComponent(targetGroupId || targetGroupName || '')}&ticketNumber=${encodeURIComponent(String(targetTicket || ''))}&scheme=${encodeURIComponent(_chit?.scheme || cust?.scheme || '')}`, {
           method: 'DELETE'
         }).catch(() => { });
       }
@@ -2196,21 +2271,17 @@ export const AdminDashboard = () => {
                         return (c.name || '').toLowerCase().includes(q) || (c.id || '').toLowerCase().includes(q) || (c.mobile || '').includes(q);
                       })
                       .map((c) => {
-                        const chit = c.chits?.find((ch: any) => (
-                          ch.groupId === activeGroup.id ||
-                          ch.groupId === activeGroup.code ||
-                          ch.groupId === activeGroup.name ||
-                          (activeGroup.name && ch.groupName === activeGroup.name)
-                        )) || c.chits?.[0];
-
+                        const chit = c.chits?.[0];
                         const custTargetId = c.id || c.customerCode || c.mongoId;
+                        const cPhone = String(c.mobile || c.phone || '').replace(/\D/g, '');
+                        const cleanTkt = String(chit?.ticketNumber || c.ticketNumber || '').replace(/^#+/, '').trim();
+                        const rowChitId = String(chit?.chitId || c.chitId || '').trim();
                         const monthlyDue = chit?.monthlyInstallment || standardMonthlyDue;
 
-                        const paidForThisGroup = groupCredits
-                          .filter((t: any) =>
-                            (t.customerId === custTargetId || t.customerId === c.id || t.reference?.includes(custTargetId) || t.description?.includes(custTargetId))
-                          )
+                        const ledgerPaidForThisChit = groupCredits
+                          .filter((t: any) => doesTxnMatchChit(t, custTargetId, c.id, cPhone, chit, cleanTkt))
                           .reduce((sum: number, t: any) => sum + (Number(t.amount) || 0), 0);
+                        const paidForThisGroup = Math.max(ledgerPaidForThisChit, Number(chit?.totalPaid || 0));
 
                         const isChitPaid = chit?.paymentStatus === 'PAID' || (monthlyDue > 0 && paidForThisGroup >= monthlyDue);
                         const custPending = Math.max(0, (monthlyDue * groupDuration) - paidForThisGroup);
@@ -2231,15 +2302,18 @@ export const AdminDashboard = () => {
                           paymentStartsFrom = !isNaN(joinDateObj.getTime()) ? joinDateObj.toLocaleDateString('en-IN', { month: 'short', year: 'numeric' }) : '—';
                         }
 
+                        const scheduleUrl = `/admin/customers/${custTargetId}/schedule?group=${encodeURIComponent(groupIdentifier)}${cleanTkt ? `&ticket=${encodeURIComponent(cleanTkt)}` : ''}${rowChitId ? `&chitId=${encodeURIComponent(rowChitId)}` : ''}`;
+                        const profileUrl = `/admin/customers/${custTargetId}?group=${encodeURIComponent(groupIdentifier)}${cleanTkt ? `&ticket=${encodeURIComponent(cleanTkt)}` : ''}${rowChitId ? `&chitId=${encodeURIComponent(rowChitId)}` : ''}`;
+
                         return (
-                          <tr key={`${c.id}_t${chit?.ticketNumber || c.ticketNumber}`} className="hover:bg-slate-50/70 transition-colors">
+                          <tr key={rowChitId || `${c.id}_t${cleanTkt}_${chit?.scheme || ''}`} className="hover:bg-slate-50/70 transition-colors">
                             <td className="px-5 py-3">
                               <button
-                                onClick={() => navigate(`/admin/customers/${custTargetId}/schedule?group=${encodeURIComponent(groupIdentifier)}`)}
+                                onClick={() => navigate(scheduleUrl)}
                                 className="text-left group/cust hover:opacity-90 focus:outline-none"
                               >
                                 <div className="font-bold text-slate-900 text-xs group-hover/cust:text-blue-600 transition-colors flex items-center gap-1.5">
-                                  <span className="font-mono text-slate-400">#{chit?.ticketNumber || '—'}</span>
+                                  <span className="font-mono text-slate-400">#{cleanTkt || '—'}</span>
                                   <span>{c.name}</span>
                                 </div>
                                 <div className="text-[10px] text-slate-400 font-mono">ID: {c.id}</div>
@@ -2289,7 +2363,7 @@ export const AdminDashboard = () => {
                             <td className="px-5 py-3 text-center">
                               <div className="flex items-center justify-center gap-1.5">
                                 <button
-                                  onClick={() => navigate(`/admin/customers/${custTargetId}/schedule?group=${encodeURIComponent(groupIdentifier)}`)}
+                                  onClick={() => navigate(scheduleUrl)}
                                   className="px-2.5 py-1 bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold rounded-lg shadow-2xs inline-flex items-center gap-1 transition-all active:scale-95"
                                   title="View full installment chart & dates"
                                 >
@@ -2297,7 +2371,7 @@ export const AdminDashboard = () => {
                                   <span className="text-[10px]">&rarr;</span>
                                 </button>
                                 <button
-                                  onClick={() => navigate(`/admin/customers/${custTargetId}?group=${encodeURIComponent(groupIdentifier)}`)}
+                                  onClick={() => navigate(profileUrl)}
                                   className="px-2.5 py-1 bg-white hover:bg-slate-50 border border-slate-200 text-slate-600 hover:text-slate-900 text-xs font-medium rounded-lg shadow-2xs transition-colors"
                                   title="View full customer profile"
                                 >
@@ -3510,6 +3584,12 @@ export const AdminDashboard = () => {
               onClick={() => {
                 setSelectedSchemeFilter(null);
                 setGroupSearchQuery('');
+                setSearchParams((prev) => {
+                  const next = new URLSearchParams(prev);
+                  next.delete('view');
+                  next.delete('group');
+                  return next;
+                });
               }}
               className="px-3.5 py-2 bg-white border border-slate-200 rounded-xl hover:bg-slate-50 transition-colors shrink-0 shadow-2xs flex items-center gap-2 text-xs font-bold text-slate-700 hover:text-slate-900"
               title="Back to Dashboard"
@@ -3598,7 +3678,7 @@ export const AdminDashboard = () => {
                     return (
                       <tr
                         key={g.id || idx}
-                        onClick={() => setSelectedGroup(g)}
+                        onClick={() => openGroupDrilldown(g)}
                         className="hover:bg-slate-50/70 transition-colors cursor-pointer group"
                       >
                         <td className="px-5 py-4 text-slate-400 font-bold">{idx + 1}</td>
@@ -3635,7 +3715,7 @@ export const AdminDashboard = () => {
                         <td className="px-5 py-4 text-center">
                           <div className="flex items-center justify-center gap-2" onClick={(e) => e.stopPropagation()}>
                             <button
-                              onClick={() => setSelectedGroup(g)}
+                              onClick={() => openGroupDrilldown(g)}
                               className="px-3.5 py-1.5 bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 text-xs font-semibold rounded-lg shadow-2xs transition-colors inline-flex items-center gap-1.5"
                             >
                               <span>View Members</span>
@@ -3866,6 +3946,12 @@ export const AdminDashboard = () => {
               onClick={() => {
                 setSelectedSchemeFilter(null);
                 setSchemeSearchQuery('');
+                setSearchParams((prev) => {
+                  const next = new URLSearchParams(prev);
+                  next.delete('view');
+                  next.delete('group');
+                  return next;
+                });
               }}
               className="px-3.5 py-2 bg-white border border-slate-200 rounded-xl hover:bg-slate-50 transition-colors shrink-0 shadow-2xs flex items-center gap-2 text-xs font-bold text-slate-700 hover:text-slate-900"
               title="Back to Dashboard"
@@ -4092,7 +4178,7 @@ export const AdminDashboard = () => {
           {/* Secondary Action: View All Groups */}
           <button
             onClick={() => {
-              setSelectedSchemeFilter('GROUPS');
+              openViewFilter('GROUPS');
               setGroupSearchQuery('');
             }}
             className="col-span-2 sm:col-auto px-4 py-2 bg-white hover:bg-slate-50 text-slate-700 font-bold rounded-xl text-xs sm:text-sm border border-slate-200 shadow-2xs transition-colors flex items-center justify-center gap-1.5"
@@ -4160,7 +4246,7 @@ export const AdminDashboard = () => {
         {/* Card 1: Total Groups - Click to view/manage groups full screen */}
         <div
           onClick={() => {
-            setSelectedSchemeFilter('GROUPS');
+            openViewFilter('GROUPS');
             setGroupSearchQuery('');
           }}
           className="rounded-2xl p-5 relative overflow-hidden group cursor-pointer transition-all active:scale-[0.99] select-none bg-white border border-slate-200 hover:border-blue-300 hover:shadow-md"
@@ -4189,7 +4275,7 @@ export const AdminDashboard = () => {
         {/* Card 2: Fixed Enrollments - Click to filter Fixed customers full screen */}
         <div
           onClick={() => {
-            setSelectedSchemeFilter('FIXED');
+            openViewFilter('FIXED');
             setSchemeSearchQuery('');
           }}
           className="rounded-2xl p-5 relative overflow-hidden group cursor-pointer transition-all active:scale-[0.99] select-none bg-[#f2fbf7] border border-[#daf2e6] hover:border-emerald-300 hover:shadow-md"
@@ -4217,7 +4303,7 @@ export const AdminDashboard = () => {
         {/* Card 3: Regular Enrollments - Click to filter Regular customers full screen */}
         <div
           onClick={() => {
-            setSelectedSchemeFilter('REGULAR');
+            openViewFilter('REGULAR');
             setSchemeSearchQuery('');
           }}
           className="rounded-2xl p-5 relative overflow-hidden group cursor-pointer transition-all active:scale-[0.99] select-none bg-[#f3f8fd] border border-[#dceaf8] hover:border-blue-300 hover:shadow-md"
@@ -4245,7 +4331,7 @@ export const AdminDashboard = () => {
         {/* Card 4: Auction Enrollments - Click to filter Auction customers full screen */}
         <div
           onClick={() => {
-            setSelectedSchemeFilter('AUCTION');
+            openViewFilter('AUCTION');
             setSchemeSearchQuery('');
           }}
           className="rounded-2xl p-5 relative overflow-hidden group cursor-pointer transition-all active:scale-[0.99] select-none bg-[#fbf6fd] border border-[#eedef8] hover:border-purple-300 hover:shadow-md"
@@ -4885,7 +4971,7 @@ export const AdminDashboard = () => {
 
               <button
                 onClick={() => {
-                  setSelectedSchemeFilter('GROUPS');
+                  openViewFilter('GROUPS');
                   setGroupSearchQuery('');
                 }}
                 className="p-3 bg-[#f4f7fa] hover:bg-[#e8edf2] border border-[#e2e8f0] rounded-xl transition-all group flex flex-col items-center justify-center gap-1.5 shadow-2xs"
@@ -4927,7 +5013,7 @@ export const AdminDashboard = () => {
               </h3>
               <button
                 onClick={() => {
-                  setSelectedSchemeFilter('GROUPS');
+                  openViewFilter('GROUPS');
                   setGroupSearchQuery('');
                 }}
                 className="text-xs font-medium text-slate-500 hover:text-slate-800 flex items-center gap-1 transition-colors"

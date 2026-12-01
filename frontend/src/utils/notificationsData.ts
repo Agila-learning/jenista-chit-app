@@ -570,7 +570,34 @@ export const getStoredLeads = (): WebsiteLead[] => {
     const parsed: WebsiteLead[] = JSON.parse(raw);
     if (Array.isArray(parsed)) {
       const deletedIds = new Set<string>(JSON.parse(localStorage.getItem('deletedCustomerIds') || '[]'));
-      return parsed.filter(l => !deletedIds.has(l.id) && (!l.convertedCustomerId || !deletedIds.has(l.convertedCustomerId)));
+      const dedupMap = new Map<string, WebsiteLead>();
+      parsed
+        .filter(l => {
+          const pDigits = String(l.phone || '').replace(/\D/g, '');
+          if (deletedIds.has(l.id)) return false;
+          if (l.convertedCustomerId && deletedIds.has(l.convertedCustomerId)) return false;
+          if (pDigits && deletedIds.has(pDigits)) return false;
+          return true;
+        })
+        .forEach(l => {
+          const pDigits = String(l.phone || '').replace(/\D/g, '');
+          const cleanName = String(l.fullName || '').trim().toLowerCase();
+          const key = pDigits.length >= 10 ? `p_${pDigits}` : (cleanName ? `n_${cleanName}` : `id_${l.id}`);
+          const prev = dedupMap.get(key);
+          if (!prev) {
+            dedupMap.set(key, l);
+          } else {
+            const winner = l.status === 'CONVERTED' || !prev.convertedCustomerId ? { ...prev, ...l } : { ...l, ...prev };
+            if (prev.status === 'CONVERTED' || l.status === 'CONVERTED') winner.status = 'CONVERTED';
+            winner.convertedCustomerId = prev.convertedCustomerId || l.convertedCustomerId;
+            dedupMap.set(key, winner);
+          }
+        });
+      const cleanList = Array.from(dedupMap.values());
+      if (cleanList.length !== parsed.length) {
+        localStorage.setItem('websiteLeads', JSON.stringify(cleanList));
+      }
+      return cleanList;
     }
     return [];
   } catch {
@@ -580,9 +607,36 @@ export const getStoredLeads = (): WebsiteLead[] => {
 
 export const saveWebsiteLead = (lead: Omit<WebsiteLead, 'id' | 'submittedAt' | 'status'>): WebsiteLead => {
   const current = getStoredLeads();
+  const cleanPhone = String(lead.phone || '').replace(/\D/g, '');
+  const cleanName = String(lead.fullName || '').trim().toLowerCase();
+
+  // Strictly deduplicate by 10-digit phone or normalized name so double-entry never creates duplicate leads
+  const existingIdx = current.findIndex(existing => {
+    const ePhone = String(existing.phone || '').replace(/\D/g, '');
+    const eName = String(existing.fullName || '').trim().toLowerCase();
+    if (cleanPhone.length >= 10 && ePhone.length >= 10) return ePhone === cleanPhone;
+    return Boolean(cleanName && eName && cleanName === eName);
+  });
+
+  if (existingIdx !== -1) {
+    const updatedLead: WebsiteLead = {
+      ...current[existingIdx],
+      ...lead,
+      id: current[existingIdx].id,
+      status: current[existingIdx].status,
+      convertedCustomerId: current[existingIdx].convertedCustomerId,
+      submittedAt: current[existingIdx].submittedAt || new Date().toISOString(),
+    };
+    const nextList = [...current];
+    nextList[existingIdx] = updatedLead;
+    localStorage.setItem('websiteLeads', JSON.stringify(nextList));
+    window.dispatchEvent(new Event('storage'));
+    return updatedLead;
+  }
+
   const newLead: WebsiteLead = {
     ...lead,
-    id: `LEAD-${Date.now().toString().slice(-5)}`,
+    id: `LEAD-${Date.now().toString().slice(-5)}-${Math.random().toString(36).substring(2, 5).toUpperCase()}`,
     submittedAt: new Date().toISOString(),
     status: 'NEW'
   };
@@ -590,7 +644,7 @@ export const saveWebsiteLead = (lead: Omit<WebsiteLead, 'id' | 'submittedAt' | '
   const updated = [newLead, ...current];
   localStorage.setItem('websiteLeads', JSON.stringify(updated));
 
-  // Notify Admin & Staff
+  // Notify Admin & Staff once for genuinely new lead
   addSystemNotification({
     type: 'NEW_LEAD',
     title: 'New Website Enquiry Received',

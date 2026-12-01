@@ -214,11 +214,23 @@ export class CustomerController {
         .populate('branchId', 'branchName branchCode')
         .populate('assignedAgentId', 'name phone')
         .sort({ createdAt: -1 });
-        
+
+      const deletedChitIds = await AuditService.getDeletedIds('CHIT_SUBSCRIPTION');
+
       const enriched = customers.map((doc: any) => {
         const c = doc.toObject();
-        const chits = Array.isArray(c.chits) ? c.chits.map((ch: any) => ({ ...ch, syncedToMongo: true })) : [];
+        const chits = Array.isArray(c.chits)
+          ? c.chits
+              .filter((ch: any) => {
+                const chId = String(ch.chitId || ch.id || '').trim().toLowerCase();
+                if (chId && deletedChitIds.has(chId)) return false;
+                if (/\(Ticket\s*#/i.test(String(ch.groupName || ch.groupId || ''))) return false;
+                return true;
+              })
+              .map((ch: any) => ({ ...ch, syncedToMongo: true }))
+          : [];
         c.chits = chits;
+        c.activeChits = chits.length;
         let computedPending = 0;
         let computedPaid = 0;
         chits.forEach((ch: any) => {
@@ -327,7 +339,20 @@ export class CustomerController {
       if (req.body.scheme) customer.scheme = req.body.scheme;
       if (req.body.interestedPlan) customer.interestedPlan = req.body.interestedPlan;
       if (Array.isArray(req.body.chits)) {
-        const sanitizedChits = req.body.chits.map((ch: any) => ({ ...ch, syncedToMongo: true }));
+        const deletedChitIds = await AuditService.getDeletedIds('CHIT_SUBSCRIPTION');
+        const deletedSubs = await ChitSubscription.find({ customerId: customer._id, isDeleted: true }, { chitId: 1 }).lean();
+        deletedSubs.forEach((ds: any) => {
+          if (ds.chitId) deletedChitIds.add(String(ds.chitId).trim().toLowerCase());
+        });
+
+        const sanitizedChits = req.body.chits
+          .filter((ch: any) => {
+            const chId = String(ch.chitId || ch.id || '').trim().toLowerCase();
+            if (chId && deletedChitIds.has(chId)) return false;
+            if (/\(Ticket\s*#/i.test(String(ch.groupName || ch.groupId || ''))) return false;
+            return true;
+          })
+          .map((ch: any) => ({ ...ch, syncedToMongo: true }));
         customer.chits = sanitizedChits;
         customer.activeChits = sanitizedChits.length;
         customer.markModified('chits');

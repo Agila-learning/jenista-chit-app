@@ -486,34 +486,7 @@ export const CustomerProfile = () => {
       }
     });
 
-    // 4. Check ledger transactions referencing groups (e.g. TC-73071 / FIXED-...)
-    const ledger = JSON.parse(localStorage.getItem('ledgerTransactions') || '[]');
-    ledger.forEach((tx: any) => {
-      const ref = tx.reference || '';
-      if ((ref.includes(targetId) || (custTarget?.customerCode && ref.includes(custTarget.customerCode))) && ref.includes(' / ')) {
-        const parts = ref.split(' / ');
-        const grpCode = parts[1]?.trim();
-        const incomingChit = {
-          groupId: grpCode,
-          groupName: grpCode,
-          scheme: grpCode.includes('FIXED') ? 'Fixed Chit Plan' : 'Auction Chit Plan',
-          ticketNumber: '1',
-          chitValue: 100000
-        };
-        if (grpCode && !chits.some(existing => isSameChit(existing, incomingChit))) {
-          chits.push({
-            ...incomingChit,
-            monthlyInstallment: 5000,
-            joiningDate: tx.date || new Date().toISOString(),
-            paymentStatus: 'PAID',
-            status: 'Active',
-            isWithdrawn: false,
-            withdrawnAmount: 0
-          });
-        }
-      }
-    });
-
+    // Ledger transaction free-text descriptions are never parsed into fake groups/chits.
     return chits;
   };
 
@@ -754,12 +727,31 @@ export const CustomerProfile = () => {
   useEffect(() => {
     const action = searchParams.get('action');
     const pay = searchParams.get('pay');
-    const groupParam = searchParams.get('chitGroup') || searchParams.get('groupId');
+    const groupParam = searchParams.get('chitGroup') || searchParams.get('groupId') || searchParams.get('group');
+    const chitIdParam = searchParams.get('chitId');
+    const ticketParam = searchParams.get('ticket');
     const amountParam = searchParams.get('amount');
 
     if (action === 'receive-payment' || pay === 'true' || searchParams.has('receivePayment')) {
       setIsPaymentModalOpen(true);
-      if (groupParam) {
+      const chitsList = customer?.chits || [];
+      const exactChit = chitsList.find((c: any) => {
+        const cId = c.chitId || c.id;
+        if (chitIdParam && cId) return cId === chitIdParam;
+        if (groupParam && ticketParam) {
+          const sameGrp = c.groupId === groupParam || c.groupName === groupParam;
+          return sameGrp && isSameTicket(c.ticketNumber, ticketParam);
+        }
+        return groupParam && (c.groupId === groupParam || c.groupName === groupParam);
+      });
+      if (exactChit) {
+        const exactIdx = chitsList.indexOf(exactChit);
+        const exactKey = exactChit.chitId || exactChit.id || `${exactChit.groupId}_${exactChit.ticketNumber || exactIdx}`;
+        setSelectedChitForPayment(exactKey);
+        if (!amountParam && exactChit.monthlyInstallment) {
+          setPaymentAmount(String(exactChit.monthlyInstallment));
+        }
+      } else if (groupParam) {
         setSelectedChitForPayment(groupParam);
       }
       if (amountParam) {
@@ -1835,6 +1827,17 @@ export const CustomerProfile = () => {
         {/* Breadcrumb & Action */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-sm text-neutral-500 bg-white px-5 py-4 rounded-xl shadow-sm border border-neutral-200">
           <div className="flex items-center gap-2 flex-wrap">
+            <button
+              type="button"
+              onClick={() => {
+                if (window.history.length > 1) navigate(-1);
+                else navigate('/admin/customers');
+              }}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs border border-slate-200 transition-colors cursor-pointer mr-1"
+              title="Back to previous page"
+            >
+              <span>&larr; Back</span>
+            </button>
             <Link to="/admin/customers" className="hover:text-primary-900 transition-colors">Customers</Link>
             <span className="mx-1">/</span>
             <span className="text-neutral-900 font-medium">{displayName}</span>
@@ -2821,29 +2824,29 @@ export const CustomerProfile = () => {
                 <select
                   className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary-600 bg-white font-medium text-slate-800"
                   value={selectedChitForPayment}
-                  onChange={(e) => {
-                    const chosen = e.target.value;
-                    setSelectedChitForPayment(chosen);
-                    const chit = (customer?.chits || []).find((c: any, idx: number) => {
-                      const chitKey = c.id || `${c.groupId}_${c.ticketNumber || idx}`;
-                      return chitKey === chosen || c.groupId === chosen;
-                    });
-                    if (chit && chit.monthlyInstallment) {
-                      setPaymentAmount(chit.monthlyInstallment.toString());
-                    }
-                  }}
-                  required
-                >
-                  {(customer?.chits || []).map((c: any, idx: number) => {
-                    const chitKey = c.id || `${c.groupId}_${c.ticketNumber || idx}`;
-                    const dur = Number(c.duration || c.months || 20);
-                    const monthly = Number(c.monthlyInstallment || (c.chitValue ? Math.round(c.chitValue / dur) : 5000));
-                    return (
-                      <option key={chitKey} value={chitKey}>
-                        Ticket #{c.ticketNumber || (idx + 1)} — {c.groupName || c.groupId} ({c.scheme || 'Regular'} · {formatCurrency(monthly)}/mo)
-                      </option>
-                    );
-                  })}
+                    onChange={(e) => {
+                      const chosen = e.target.value;
+                      setSelectedChitForPayment(chosen);
+                      const chit = (customer?.chits || []).find((c: any, idx: number) => {
+                        const chitKey = c.chitId || c.id || `${c.groupId}_${c.ticketNumber || idx}`;
+                        return chitKey === chosen || c.id === chosen || c.groupId === chosen;
+                      });
+                      if (chit && chit.monthlyInstallment) {
+                        setPaymentAmount(chit.monthlyInstallment.toString());
+                      }
+                    }}
+                    required
+                  >
+                    {(customer?.chits || []).map((c: any, idx: number) => {
+                      const chitKey = c.chitId || c.id || `${c.groupId}_${c.ticketNumber || idx}`;
+                      const dur = Number(c.duration || c.months || 20);
+                      const monthly = Number(c.monthlyInstallment || (c.chitValue ? Math.round(c.chitValue / dur) : 5000));
+                      return (
+                        <option key={chitKey} value={chitKey}>
+                          Ticket #{String(c.ticketNumber || (idx + 1)).replace(/^#+/, '')} — {c.groupName || c.groupId} ({c.scheme || 'Regular'} · {formatCurrency(monthly)}/mo)
+                        </option>
+                      );
+                    })}
                   {(!customer?.chits || customer.chits.length === 0) && (
                     <option value="">-- General Account Payment --</option>
                   )}

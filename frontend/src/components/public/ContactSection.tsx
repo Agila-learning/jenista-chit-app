@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { MapPin, Phone, Mail, Clock, CheckCircle2, ArrowRight } from 'lucide-react';
 import { Button } from '../common/Button';
 import { Input } from '../common/Input';
@@ -14,6 +14,7 @@ export const ContactSection = () => {
   const [interestedPlan, setInterestedPlan] = useState('Regular Chit Plan');
   const [message, setMessage] = useState('');
   const [isSubmitted, setIsSubmitted] = useState(false);
+  const isSubmittingRef = useRef(false);
 
   useEffect(() => {
     try {
@@ -30,26 +31,34 @@ export const ContactSection = () => {
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmittingRef.current || isSubmitted) return;
     if (!firstName.trim() || !phone.trim()) return;
+    isSubmittingRef.current = true;
 
-    // Save lead into Admin system
-    saveWebsiteLead({
-      fullName: `${firstName.trim()} ${lastName.trim()}`.trim(),
-      firstName: firstName.trim(),
-      lastName: lastName.trim(),
-      phone: phone.trim(),
-      email: email.trim() || undefined,
-      message: message.trim() || undefined,
-      interestedPlan: interestedPlan
-    });
+    try {
+      // Save lead into Admin system
+      saveWebsiteLead({
+        fullName: `${firstName.trim()} ${lastName.trim()}`.trim(),
+        firstName: firstName.trim(),
+        lastName: lastName.trim(),
+        phone: phone.trim(),
+        email: email.trim() || undefined,
+        message: message.trim() || undefined,
+        interestedPlan: interestedPlan
+      });
 
-    setIsSubmitted(true);
-    // Reset inputs
-    setFirstName('');
-    setLastName('');
-    setEmail('');
-    setPhone('');
-    setMessage('');
+      setIsSubmitted(true);
+      // Reset inputs
+      setFirstName('');
+      setLastName('');
+      setEmail('');
+      setPhone('');
+      setMessage('');
+    } finally {
+      setTimeout(() => {
+        isSubmittingRef.current = false;
+      }, 600);
+    }
   };
 
   return (
