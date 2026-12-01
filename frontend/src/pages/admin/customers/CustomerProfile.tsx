@@ -22,7 +22,8 @@ import {
 import { isMockGroup } from '../../../utils/cleanMockData';
 import { addSystemNotification } from '../../../utils/notificationsData';
 import { isSameTicket, cascadeDeleteCustomer } from '../../../utils/cascadeDelete';
-import { isRealChitId, normalizePhone10 } from '../../../utils/seatKey';
+import { isRealChitId, normalizePhone10, purgePaymentsForSeat } from '../../../utils/seatKey';
+import { syncDeletedTombstonesFromBackend, syncReceiptsWithBackend } from '../../../utils/serverSync';
 
 export const CustomerProfile = () => {
   const { id } = useParams();
@@ -727,10 +728,16 @@ export const CustomerProfile = () => {
     };
 
     loadCustomer();
+    syncDeletedTombstonesFromBackend()
+      .then(() => syncReceiptsWithBackend())
+      .then(() => loadCustomer())
+      .catch(() => {});
     window.addEventListener('storage', loadCustomer);
+    window.addEventListener('ledgerSync', loadCustomer);
     const interval = setInterval(loadCustomer, 4000);
     return () => {
       window.removeEventListener('storage', loadCustomer);
+      window.removeEventListener('ledgerSync', loadCustomer);
       clearInterval(interval);
     };
   }, [id]);
@@ -1287,6 +1294,18 @@ export const CustomerProfile = () => {
     } catch {}
 
     const targetMongoId = customer.mongoId || customer.id || customer.customerCode || id;
+    purgePaymentsForSeat({
+      chitId: targetChitId,
+      customerId: customer.id || displayId,
+      customerIds: [customer.id, customer.customerCode, customer.mongoId, displayId].filter(Boolean),
+      phone: custPhone10,
+      groupId: chit.groupId,
+      groupName: chit.groupName,
+      ticketNumber: tNo,
+      scheme: targetScheme,
+      knownPaidAmount: Number(chit.totalPaid || 0)
+    });
+
     if (targetMongoId) {
       fetchClient(`/customers/${encodeURIComponent(targetMongoId)}/chits?chitId=${encodeURIComponent(targetChitId)}&groupId=${encodeURIComponent(chit.groupId || '')}&ticketNumber=${encodeURIComponent(tNo)}&scheme=${encodeURIComponent(targetScheme)}`, {
         method: 'DELETE'
@@ -1351,6 +1370,13 @@ export const CustomerProfile = () => {
         })
       }).catch(() => {});
     }
+
+    try {
+      const prevDel: string[] = JSON.parse(localStorage.getItem('deletedReceiptIds') || '[]');
+      if (txn.id && !prevDel.includes(String(txn.id))) {
+        localStorage.setItem('deletedReceiptIds', JSON.stringify([...prevDel, String(txn.id)]));
+      }
+    } catch {}
 
     fetchClient(`/receipts/${encodeURIComponent(txn.id)}?skipCustomerUpdate=true`, {
       method: 'DELETE'

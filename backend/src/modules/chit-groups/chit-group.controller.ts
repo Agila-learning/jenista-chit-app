@@ -186,6 +186,19 @@ export class ChitGroupController {
       const firstDueDate = req.body.firstDueDate || (startMonth ? `${startMonth}-15` : undefined);
       const startDate = req.body.startDate || firstDueDate || undefined;
 
+      // Never allow stale browser sync to resurrect a deleted group or bogus ticket/month placeholder
+      const deletedGroups = await AuditService.getDeletedIds('CHIT_GROUP');
+      if (
+        deletedGroups.has(gCode.toLowerCase()) ||
+        deletedGroups.has(gName.toLowerCase()) ||
+        (paramId && deletedGroups.has(paramId.toLowerCase())) ||
+        /\(Ticket\s*#/i.test(gName) ||
+        /\(Ticket\s*#/i.test(gCode)
+      ) {
+        res.status(200).json({ success: true, skippedDeleted: true, message: 'Skipped deleted or placeholder group' });
+        return;
+      }
+
       const orLookup: any[] = [{ groupCode: gCode }, { groupName: gName }];
       if (paramId) {
         if (/^[0-9a-fA-F]{24}$/.test(paramId)) orLookup.unshift({ _id: paramId });
@@ -243,11 +256,22 @@ export class ChitGroupController {
 
   static async getGroups(req: Request, res: Response, next: NextFunction) {
     try {
-      const groups = await ChitGroup.find()
-        .populate('planId', 'planName planCode')
-        .populate('branchId', 'branchName')
-        .sort({ createdAt: -1 });
-      const enriched = await enrichGroupsWithOccupancy(groups);
+      const [groups, deletedGroups] = await Promise.all([
+        ChitGroup.find()
+          .populate('planId', 'planName planCode')
+          .populate('branchId', 'branchName')
+          .sort({ createdAt: -1 }),
+        AuditService.getDeletedIds('CHIT_GROUP'),
+      ]);
+      const activeGroups = groups.filter((g: any) => {
+        const gId = String(g._id || '').trim().toLowerCase();
+        const gCode = String(g.groupCode || '').trim().toLowerCase();
+        const gName = String(g.groupName || '').trim().toLowerCase();
+        if (deletedGroups.has(gId) || deletedGroups.has(gCode) || deletedGroups.has(gName)) return false;
+        if (/\(Ticket\s*#/i.test(String(g.groupName || '')) || /\(Ticket\s*#/i.test(String(g.groupCode || ''))) return false;
+        return true;
+      });
+      const enriched = await enrichGroupsWithOccupancy(activeGroups);
       res.status(200).json({ success: true, data: enriched });
     } catch (error) {
       next(error);
@@ -453,7 +477,22 @@ export class ChitGroupController {
         console.warn('Error cleaning customer chits:', err);
       }
 
-      // 11. Audit log & tombstone
+      // 11. Soft-delete ChitSubscriptions belonging to this group + Audit log & tombstone
+      try {
+        await ChitSubscription.updateMany(
+          {
+            $or: [
+              ...(mongoIds.length > 0 ? [{ chitGroupId: { $in: mongoIds } }] : []),
+              { groupId: { $in: codesArr } },
+              { groupId: { $in: namesArr } },
+              { groupName: { $in: namesArr } },
+              { groupName: { $in: codesArr } },
+            ],
+          },
+          { $set: { isDeleted: true, status: 'DELETED', deletedAt: new Date(), deletedBy: 'Admin' } }
+        );
+      } catch {}
+
       await AuditService.markDeleted('CHIT_GROUP', cleanId, 'Admin');
       for (const code of codesArr) await AuditService.markDeleted('CHIT_GROUP', code, 'Admin');
       for (const name of namesArr) await AuditService.markDeleted('CHIT_GROUP', name, 'Admin');

@@ -61,6 +61,7 @@ export const isMockGroup = (g: any): boolean => {
   if (MOCK_GROUP_IDS.has(id)) return true;
   if (MOCK_GROUP_NAMES.has(name)) return true;
   if (/^CHIT-(100K-A|200K-B)$/i.test(id)) return true;
+  if (/\(Ticket\s*#/i.test(id) || /\(Ticket\s*#/i.test(name)) return true;
   return false;
 };
 
@@ -210,10 +211,15 @@ export const purgeMockData = (): void => {
     const rawLedger = localStorage.getItem('ledgerTransactions');
     if (rawLedger) {
       const parsedL = JSON.parse(rawLedger);
+      const deletedRecSet = new Set<string>(
+        (JSON.parse(localStorage.getItem('deletedReceiptIds') || '[]') as any[]).map((x) => String(x).trim().toLowerCase())
+      );
       if (Array.isArray(parsedL)) {
         const cleanL = parsedL.filter((l: any) =>
           !['PAY-666408', 'PAY-374835'].includes(l.paymentRequestId) &&
-          !isMockCustomer({ id: l.customerId, name: l.customerName }) &&
+          !(l.id && deletedRecSet.has(String(l.id).trim().toLowerCase())) &&
+          !isMockCustomer({ id: l.customerId, name: l.customerName, mobile: l.mobileNumber }) &&
+          !isMockGroup({ id: l.groupId, name: l.chitGroup || l.groupName }) &&
           l.customerName !== 'Dhanush' &&
           l.customerId !== 'TC-73071'
         );

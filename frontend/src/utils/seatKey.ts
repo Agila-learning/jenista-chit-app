@@ -1,4 +1,5 @@
 import { cleanDigits, isSameTicket } from './cascadeDelete';
+import { fetchClient } from '../api/client';
 
 export const normalizePhone10 = (phone: any): string => {
   const digits = String(phone || '').replace(/\D/g, '');
@@ -135,3 +136,107 @@ export const doesTxnMatchSeat = (txn: any, opts: SeatMatchOpts): boolean => {
 };
 
 export const normalizeCustomerDigits = (v: any): string => cleanDigits(v);
+
+/**
+ * Removes all local & backend payment transactions/receipts linked strictly to a deleted chit seat,
+ * so deleted customer enrollments never leave stale paid amounts on group or KPI totals.
+ */
+export const purgePaymentsForSeat = (
+  opts: SeatMatchOpts & { knownPaidAmount?: number }
+): { removedCount: number; removedAmount: number } => {
+  let removedCount = 0;
+  let removedAmount = 0;
+  const cancelledReceiptIds = new Set<string>();
+
+  try {
+    const ledger: any[] = JSON.parse(localStorage.getItem('ledgerTransactions') || '[]');
+    if (Array.isArray(ledger)) {
+      const kept = ledger.filter((t: any) => {
+        if (doesTxnMatchSeat(t, opts)) {
+          removedCount++;
+          if (t.type === 'CREDIT' || t.category === 'INSTALLMENT') {
+            removedAmount += Number(t.amount) || 0;
+          }
+          const recId = String(t.receiptNo || t.id || '').trim();
+          if (recId) cancelledReceiptIds.add(recId);
+          return false;
+        }
+        return true;
+      });
+      if (kept.length !== ledger.length) {
+        localStorage.setItem('ledgerTransactions', JSON.stringify(kept));
+      }
+    }
+  } catch {}
+
+  try {
+    const staffReceipts: any[] = JSON.parse(localStorage.getItem('staffReceipts') || '[]');
+    if (Array.isArray(staffReceipts)) {
+      const keptReceipts = staffReceipts.filter((r: any) => {
+        const mapped = {
+          ...r,
+          chitGroup: r.chitGroup || r.groupName,
+          customerId: r.customerId,
+          mobileNumber: r.mobileNumber || r.mobile,
+        };
+        if (doesTxnMatchSeat(mapped, opts)) {
+          const recId = String(r.receiptNo || r.id || '').trim();
+          if (recId) cancelledReceiptIds.add(recId);
+          return false;
+        }
+        return true;
+      });
+      if (keptReceipts.length !== staffReceipts.length) {
+        localStorage.setItem('staffReceipts', JSON.stringify(keptReceipts));
+      }
+    }
+  } catch {}
+
+  if (cancelledReceiptIds.size > 0) {
+    try {
+      const existingDel: string[] = JSON.parse(localStorage.getItem('deletedReceiptIds') || '[]');
+      const nextDel = Array.from(new Set([...existingDel, ...Array.from(cancelledReceiptIds)]));
+      localStorage.setItem('deletedReceiptIds', JSON.stringify(nextDel));
+    } catch {}
+
+    cancelledReceiptIds.forEach((recId) => {
+      fetchClient(`/receipts/${encodeURIComponent(recId)}?skipCustomerUpdate=true`, {
+        method: 'DELETE',
+      }).catch(() => {});
+    });
+  }
+
+  // Adjust customer totalPaid by removedAmount (or knownPaidAmount if ledger was empty)
+  const deductAmount = Math.max(removedAmount, Number(opts.knownPaidAmount || 0));
+  if (deductAmount > 0 && (opts.customerId || opts.phone)) {
+    try {
+      const custs: any[] = JSON.parse(localStorage.getItem('mockCustomers') || '[]');
+      const p10 = normalizePhone10(opts.phone);
+      const idSet = new Set(
+        [opts.customerId, ...(opts.customerIds || [])].filter(Boolean).map((x) => String(x))
+      );
+      let changed = false;
+      const updatedCusts = custs.map((c: any) => {
+        const cP10 = normalizePhone10(c.mobile || c.phone);
+        const matches =
+          idSet.has(String(c.id)) ||
+          idSet.has(String(c.customerCode)) ||
+          idSet.has(String(c.mongoId)) ||
+          (p10 && cP10 === p10);
+        if (matches) {
+          changed = true;
+          return {
+            ...c,
+            totalPaid: Math.max(0, (Number(c.totalPaid) || 0) - deductAmount),
+          };
+        }
+        return c;
+      });
+      if (changed) {
+        localStorage.setItem('mockCustomers', JSON.stringify(updatedCusts));
+      }
+    } catch {}
+  }
+
+  return { removedCount, removedAmount: deductAmount };
+};

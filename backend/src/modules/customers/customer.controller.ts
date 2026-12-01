@@ -638,17 +638,41 @@ export class CustomerController {
         console.warn('Error cascade deleting withdrawal requests:', err);
       }
 
-      // 5. Cascade Delete: Receipts
+      // 5. Cascade Delete: Receipts & ChitSubscriptions
       try {
         const { Receipt } = await import('../receipts/receipt.model');
         const receiptConditions: any[] = [];
         if (allIds.length > 0) receiptConditions.push({ customerId: { $in: allIds } });
+        if (allPhones.length > 0) receiptConditions.push({ customerId: { $in: allPhones } });
         if (allNames.length > 0) receiptConditions.push({ customerName: { $in: allNames } });
         if (receiptConditions.length > 0) {
+          const matchedReceipts = await Receipt.find({ $or: receiptConditions }).select('receiptNumber').lean();
+          for (const mr of matchedReceipts) {
+            if (mr.receiptNumber) await AuditService.markDeleted('PAYMENT', String(mr.receiptNumber), 'Admin');
+          }
           await Receipt.deleteMany({ $or: receiptConditions });
         }
       } catch (err) {
         console.warn('Error cascade deleting receipts:', err);
+      }
+
+      try {
+        const subQuery: any[] = [];
+        if (mongoIds.length > 0) subQuery.push({ customerId: { $in: mongoIds } });
+        if (allIds.length > 0) subQuery.push({ customerCode: { $in: allIds } });
+        if (allPhones.length > 0) subQuery.push({ customerCode: { $in: allPhones } });
+        if (subQuery.length > 0) {
+          const subsToDel = await ChitSubscription.find({ $or: subQuery }).select('chitId').lean();
+          await ChitSubscription.updateMany(
+            { $or: subQuery },
+            { $set: { isDeleted: true, status: 'DELETED', deletedAt: new Date(), deletedBy: 'Admin' } }
+          );
+          for (const sd of subsToDel) {
+            if (sd.chitId) await AuditService.markDeleted('CHIT_SUBSCRIPTION', sd.chitId, 'Admin');
+          }
+        }
+      } catch (err) {
+        console.warn('Error soft-deleting chit subscriptions:', err);
       }
 
       // 6. Cascade Delete: Payments & Payouts
@@ -907,13 +931,53 @@ export class CustomerController {
 
       customer.chits = updatedChits;
       customer.activeChits = updatedChits.length;
+
+      // Also cancel/remove linked receipts and deduct this chit's paid total from customer.totalPaid
+      const deletedChitIds = removedChits.map((rc) => rc.chitId || rc.id).filter(Boolean);
+      if (usableChitId && !deletedChitIds.includes(usableChitId)) deletedChitIds.push(usableChitId);
+
+      let cancelledReceiptSum = 0;
+      try {
+        const { Receipt } = await import('../receipts/receipt.model');
+        const receiptOr: any[] = [];
+        if (deletedChitIds.length > 0) {
+          receiptOr.push({ chitId: { $in: deletedChitIds } });
+        }
+        if (cleanGroupId && cleanTicketNumber) {
+          const custRefs = [customer.customerCode, customer.phone, String(customer._id)].filter(Boolean);
+          const groupRegex = new RegExp(`^${cleanGroupId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i');
+          const tickVariants = [cleanTicketNumber, `#${cleanTicketNumber}`, `#0${cleanTicketNumber}`, `##${cleanTicketNumber}`];
+          receiptOr.push({
+            customerId: { $in: custRefs },
+            $or: [{ chitGroupId: groupRegex }, { groupName: groupRegex }],
+            ticketNumber: { $in: tickVariants },
+          });
+        }
+        if (receiptOr.length > 0) {
+          const matchingReceipts = await Receipt.find({ status: { $ne: 'CANCELLED' }, $or: receiptOr });
+          for (const rec of matchingReceipts) {
+            cancelledReceiptSum += Number(rec.amount || 0);
+            rec.status = 'CANCELLED';
+            await rec.save();
+            if (rec.receiptNumber) {
+              await AuditService.markDeleted('PAYMENT', rec.receiptNumber, 'Admin');
+            }
+          }
+        }
+      } catch (recErr) {
+        console.warn('Error cancelling linked receipts on chit delete:', recErr);
+      }
+
+      const removedChitPaid = removedChits.reduce((sum, rc) => sum + Number(rc.totalPaid || 0), 0);
+      const totalToDeduct = Math.max(removedChitPaid, cancelledReceiptSum);
+      if (totalToDeduct > 0) {
+        customer.totalPaid = Math.max(0, Number(customer.totalPaid || 0) - totalToDeduct);
+      }
+
       customer.markModified('chits');
       await customer.save();
 
-      // Soft-delete matching ChitSubscription(s) while preserving audit & payment history
-      const deletedChitIds = removedChits.map((rc) => rc.chitId || rc.id).filter(Boolean);
-      if (cleanChitId && !deletedChitIds.includes(cleanChitId)) deletedChitIds.push(cleanChitId);
-
+      // Soft-delete matching ChitSubscription(s) while preserving audit history
       if (deletedChitIds.length > 0) {
         await ChitSubscription.updateMany(
           { chitId: { $in: deletedChitIds } },

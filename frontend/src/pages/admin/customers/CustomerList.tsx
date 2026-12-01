@@ -18,8 +18,8 @@ import { fetchClient } from '../../../api/client';
 import { isMockCustomer, isMockGroup, isDeletedGroup } from '../../../utils/cleanMockData';
 import { addSystemNotification } from '../../../utils/notificationsData';
 import { cascadeDeleteCustomer, isCustomerOrLeadDeleted, isSameTicket } from '../../../utils/cascadeDelete';
-import { mergeCustomerChitsSafely, syncLocalCustomersToBackend } from '../../../utils/serverSync';
-import { isRealChitId, normalizePhone10 } from '../../../utils/seatKey';
+import { mergeCustomerChitsSafely, syncLocalCustomersToBackend, syncDeletedTombstonesFromBackend } from '../../../utils/serverSync';
+import { isRealChitId, normalizePhone10, purgePaymentsForSeat } from '../../../utils/seatKey';
 
 export const CustomerList = () => {
   const [searchName, setSearchName] = useState('');
@@ -66,6 +66,7 @@ export const CustomerList = () => {
   useEffect(() => {
     const loadMongoCustomers = async () => {
       try {
+        await syncDeletedTombstonesFromBackend();
         const localSaved = JSON.parse(localStorage.getItem('mockCustomers') || '[]');
         const storedLeads = JSON.parse(localStorage.getItem('websiteLeads') || '[]');
 
@@ -117,19 +118,7 @@ export const CustomerList = () => {
 
         const rawDeleted = JSON.parse(localStorage.getItem('deletedCustomerIds') || '[]');
         const deletedIds = new Set<string>(rawDeleted);
-
-        // Self-heal: If an ID in deletedCustomerIds matches an active lead in websiteLeads (e.g. Agila G), un-blacklist it!
-        const activeLeads = storedLeads.filter((l: any) => l.status !== 'REJECTED');
-        let unblockedAny = false;
-        activeLeads.forEach((l: any) => {
-          const lPhone = (l.phone || '').replace(/\D/g, '');
-          if (l.id && deletedIds.has(l.id)) { deletedIds.delete(l.id); unblockedAny = true; }
-          if (l.convertedCustomerId && deletedIds.has(l.convertedCustomerId)) { deletedIds.delete(l.convertedCustomerId); unblockedAny = true; }
-          if (lPhone && deletedIds.has(lPhone)) { deletedIds.delete(lPhone); unblockedAny = true; }
-        });
-        if (unblockedAny) {
-          localStorage.setItem('deletedCustomerIds', JSON.stringify(Array.from(deletedIds)));
-        }
+        const activeLeads = storedLeads.filter((l: any) => l.status !== 'REJECTED' && !isCustomerOrLeadDeleted(l.id, l.phone, l.fullName) && !isCustomerOrLeadDeleted(l.convertedCustomerId, l.phone, l.fullName));
 
         const cleanMapped = mapped.filter((c: any) => !isMockCustomer(c) && !isCustomerOrLeadDeleted(c.id, c.mobile, c.name) && !deletedIds.has(c.id) && (!c.mongoId || !deletedIds.has(c.mongoId)));
 
@@ -575,6 +564,19 @@ export const CustomerList = () => {
       };
       localStorage.setItem('deletedMemberSeats', JSON.stringify([...seats, newSeatEntry]));
     } catch {}
+
+    // 4b. Purge linked payments & receipts for this deleted chit
+    purgePaymentsForSeat({
+      chitId: targetChitId,
+      customerId: editingCustomer.id || editingCustomer.customerCode,
+      customerIds: [editingCustomer.id, editingCustomer.customerCode, editingCustomer.mongoId].filter(Boolean),
+      phone: custPhone10,
+      groupId: chitToRemove.groupId,
+      groupName: chitToRemove.groupName,
+      ticketNumber: ticketNo,
+      scheme: targetScheme,
+      knownPaidAmount: Number(chitToRemove.totalPaid || 0)
+    });
 
     // 5. Delete only this specific chit on backend MongoDB
     const custIdParam = editingCustomer.mongoId || editingCustomer.id || editingCustomer.customerCode || editingCustomer.phone;

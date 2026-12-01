@@ -54,8 +54,8 @@ import { purgeMockData, isMockGroup, isMockCustomer, isDeletedGroup } from '../.
 import { CurrencyInput } from '../../components/common/CurrencyInput';
 import { addSystemNotification } from '../../utils/notificationsData';
 import { cascadeDeleteGroup, isGroupDeleted, isCustomerOrLeadDeleted, isSameTicket, isWithdrawalDeleted, cascadeDeleteWithdrawalRequest } from '../../utils/cascadeDelete';
-import { mergeCustomerChitsSafely, syncGroupsWithBackend, syncLocalCustomersToBackend } from '../../utils/serverSync';
-import { isRealChitId, buildSeatCompositeKey, normalizePhone10, doesTxnMatchSeat } from '../../utils/seatKey';
+import { mergeCustomerChitsSafely, syncGroupsWithBackend, syncLocalCustomersToBackend, syncDeletedTombstonesFromBackend, syncReceiptsWithBackend } from '../../utils/serverSync';
+import { isRealChitId, buildSeatCompositeKey, normalizePhone10, doesTxnMatchSeat, purgePaymentsForSeat } from '../../utils/seatKey';
 import {
   getStoredBankAccounts,
   resolveBankForPayment
@@ -640,7 +640,7 @@ export const AdminDashboard = () => {
 
         const enrolledList = Array.from(enrolledMap.values());
         const cap = Math.max(1, Number(g.members || g.memberCount || 20));
-        const resolvedFilled = g.syncedToMongo ? Math.max(Number(g.filled ?? 0), enrolledList.length) : enrolledList.length;
+        const resolvedFilled = enrolledList.length;
         return {
           ...g,
           enrolledMembers: enrolledList,
@@ -700,6 +700,7 @@ export const AdminDashboard = () => {
     window.addEventListener('storage', handleStorageChange);
     window.addEventListener('groupSync', handleStorageChange);
     window.addEventListener('paymentSync', handleStorageChange);
+    window.addEventListener('ledgerSync', handleStorageChange);
 
     // Fetch live prize withdrawals + backend tombstones so deleted claims never resurrect
     Promise.all([
@@ -760,15 +761,24 @@ export const AdminDashboard = () => {
       })
       .catch(() => { });
 
-    // Fetch live groups from MongoDB backend if available
-    fetchClient('/chit-groups')
-      .then((res: any) => {
-        if (res && res.data && Array.isArray(res.data)) {
-          const currentSaved = (JSON.parse(localStorage.getItem('mockChitGroups') || '[]')).filter((cg: any) => !isMockGroup(cg));
-          const merged = syncGroupsWithBackend(res.data, currentSaved);
-          localStorage.setItem('mockChitGroups', JSON.stringify(merged));
-          syncAndLoadAllGroups();
-        }
+    // First sync global deletion tombstones & receipts from MongoDB so stale browser caches match immediately
+    syncDeletedTombstonesFromBackend()
+      .then(() => {
+        purgeMockData();
+        syncAndLoadAllGroups();
+        return Promise.all([
+          syncReceiptsWithBackend().catch(() => {}),
+          fetchClient('/chit-groups')
+            .then((res: any) => {
+              if (res && res.data && Array.isArray(res.data)) {
+                const currentSaved = (JSON.parse(localStorage.getItem('mockChitGroups') || '[]')).filter((cg: any) => !isMockGroup(cg));
+                const merged = syncGroupsWithBackend(res.data, currentSaved);
+                localStorage.setItem('mockChitGroups', JSON.stringify(merged));
+                syncAndLoadAllGroups();
+              }
+            })
+            .catch(() => { }),
+        ]);
       })
       .catch(() => { });
 
@@ -968,6 +978,7 @@ export const AdminDashboard = () => {
       window.removeEventListener('storage', handleStorageChange);
       window.removeEventListener('groupSync', handleStorageChange);
       window.removeEventListener('paymentSync', handleStorageChange);
+      window.removeEventListener('ledgerSync', handleStorageChange);
       unsubPaymentSync();
       clearInterval(paymentPollInterval);
     };
@@ -1577,19 +1588,6 @@ export const AdminDashboard = () => {
     const ledger = JSON.parse(localStorage.getItem('ledgerTransactions') || '[]');
     const groupIdentifier = activeGroup.code || activeGroup.name || activeGroup.id;
 
-    // Filter all credit transactions belonging to this group
-    const groupCredits = ledger.filter((t: any) =>
-      (t.type === 'CREDIT' || t.category === 'INSTALLMENT') &&
-      ((t.reference || '').toLowerCase().includes(groupIdentifier.toLowerCase()) ||
-        (t.description || '').toLowerCase().includes(groupIdentifier.toLowerCase()) ||
-        (t.groupId && t.groupId.toLowerCase().includes(groupIdentifier.toLowerCase())))
-    );
-
-    const totalCollectedForGroup = groupCredits.reduce((sum: number, t: any) => sum + (Number(t.amount) || 0), 0);
-    const standardMonthlyDue = Number(activeGroup.customerChitAmount) || (totalGroupMembers > 0 ? Math.round(Number(activeGroup.value || 0) / groupDuration) : 5000);
-    const totalExpectedGroupValue = enrolledTotalChitValueSum || (groupCustomers.length * Number(activeGroup.value || 0)) || calculatedGroupChitValue;
-    const totalPendingForGroup = Math.max(0, totalExpectedGroupValue - totalCollectedForGroup);
-
     // Strictly match only transactions belonging to THIS exact chit / ticket so multiple chits of the same customer stay independent
     const doesTxnMatchChit = (t: any, custTargetId: string, cId: string, cPhone: string, chit: any, ticketNum: string) => {
       const rawChitId = String(chit?.chitId || chit?.id || '').trim();
@@ -1605,6 +1603,24 @@ export const AdminDashboard = () => {
         scheme: chit?.scheme
       });
     };
+
+    // Only count payments linked to currently active enrolled seats in THIS group
+    // so deleted members/chits never leave stale collected totals behind
+    const groupCredits = ledger.filter((t: any) =>
+      (t.type === 'CREDIT' || t.category === 'INSTALLMENT') &&
+      groupCustomers.some((cust) => {
+        const chit = cust.chits?.[0];
+        const custTargetId = cust.id || cust.customerCode || cust.mongoId;
+        const cPhone = String(cust.mobile || cust.phone || '').replace(/\D/g, '');
+        const cleanTkt = String(chit?.ticketNumber || cust.ticketNumber || '').replace(/^#+/, '').trim();
+        return doesTxnMatchChit(t, custTargetId, cust.id, cPhone, chit, cleanTkt);
+      })
+    );
+
+    const totalCollectedForGroup = groupCredits.reduce((sum: number, t: any) => sum + (Number(t.amount) || 0), 0);
+    const standardMonthlyDue = Number(activeGroup.customerChitAmount) || (totalGroupMembers > 0 ? Math.round(Number(activeGroup.value || 0) / groupDuration) : 5000);
+    const totalExpectedGroupValue = enrolledTotalChitValueSum || (groupCustomers.length * Number(activeGroup.value || 0)) || calculatedGroupChitValue;
+    const totalPendingForGroup = Math.max(0, totalExpectedGroupValue - totalCollectedForGroup);
 
     // Compute month-wise breakdown for all months 1..groupDuration
     const computeMonthData = (targetMonth: number) => {
@@ -2118,6 +2134,19 @@ export const AdminDashboard = () => {
         };
         localStorage.setItem('deletedMemberSeats', JSON.stringify([...seats, newSeatEntry]));
       } catch {}
+
+      // 3c. Remove linked payment transactions & receipts ONLY for this specific deleted seat
+      purgePaymentsForSeat({
+        chitId: targetChitId,
+        customerId: targetId,
+        customerIds: [cust.id, cust.customerCode, cust.mongoId].filter(Boolean),
+        phone: targetPhone10,
+        groupId: targetGroupId || targetGroupCode,
+        groupName: targetGroupName,
+        ticketNumber: targetTicket,
+        scheme: targetScheme,
+        knownPaidAmount: Number(_chit?.totalPaid || cust?.totalPaid || 0)
+      });
 
       // Keep activeGroup / selectedGroup updated in state
       const refreshedActive = updatedGroups.find((g: any) =>

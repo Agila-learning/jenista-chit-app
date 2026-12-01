@@ -1,6 +1,7 @@
 import { fetchClient } from '../api/client';
-import { cleanDigits, isSameTicket, isCustomerOrLeadDeleted } from './cascadeDelete';
+import { cleanDigits, isSameTicket, isCustomerOrLeadDeleted, isGroupDeleted } from './cascadeDelete';
 import { isMockGroup, isMockCustomer, isDeletedGroup } from './cleanMockData';
+import { isRealChitId, normalizePhone10 } from './seatKey';
 
 const isSeatBlacklisted = (groupId?: string, groupName?: string, custId?: string, mobile?: string, ticketNumber?: any, scheme?: string, chitId?: string): boolean => {
   try {
@@ -13,6 +14,12 @@ const isSeatBlacklisted = (groupId?: string, groupName?: string, custId?: string
     const memSch = String(scheme || '').trim().toLowerCase();
     const cleanChit = String(chitId || '').trim();
     const hasRealChit = Boolean(cleanChit && !cleanChit.startsWith('MEM-') && cleanChit !== cleanCust && !/^\+?\d{10,13}$/.test(cleanChit));
+    try {
+      const deletedChitIds: string[] = JSON.parse(localStorage.getItem('deletedChitIds') || '[]');
+      if (hasRealChit && deletedChitIds.some((d) => String(d).trim().toLowerCase() === cleanChit.toLowerCase())) {
+        return true;
+      }
+    } catch {}
     return seats.some((ds: any) => {
       const dsChit = String(ds.chitId || '').trim();
       const dsHasReal = Boolean(dsChit && !dsChit.startsWith('MEM-') && !/^\+?\d{10,13}$/.test(dsChit));
@@ -288,5 +295,252 @@ export const syncLocalCustomersToBackend = async (localOnlyCustomers: any[]): Pr
         }
       }
     }
+  }
+};
+
+/**
+ * Fetches global deletion tombstones from MongoDB so deletes made in one browser
+ * immediately propagate to all other browsers and never resurrect.
+ */
+export const syncDeletedTombstonesFromBackend = async (): Promise<void> => {
+  try {
+    const [grpRes, custRes, subRes, payRes]: any[] = await Promise.all([
+      fetchClient('/audit/deleted/CHIT_GROUP').catch(() => null),
+      fetchClient('/audit/deleted/CUSTOMER').catch(() => null),
+      fetchClient('/audit/deleted/CHIT_SUBSCRIPTION').catch(() => null),
+      fetchClient('/audit/deleted/PAYMENT').catch(() => null),
+    ]);
+
+    const addUniqueToStorage = (key: string, items: any[]) => {
+      if (!Array.isArray(items) || items.length === 0) return new Set<string>();
+      try {
+        const existing: string[] = JSON.parse(localStorage.getItem(key) || '[]');
+        const merged = Array.from(new Set([...existing, ...items.map((x) => String(x).trim()).filter(Boolean)]));
+        localStorage.setItem(key, JSON.stringify(merged));
+        return new Set(merged.map((x) => x.toLowerCase()));
+      } catch {
+        return new Set(items.map((x) => String(x).trim().toLowerCase()));
+      }
+    };
+
+    const deletedGrpSet = addUniqueToStorage('deletedGroupIds', grpRes?.data || []);
+    const deletedCustSet = addUniqueToStorage('deletedCustomerIds', custRes?.data || []);
+    const deletedSubSet = addUniqueToStorage('deletedChitIds', subRes?.data || []);
+    const deletedPaySet = addUniqueToStorage('deletedReceiptIds', payRes?.data || []);
+
+    // Purge any stale local groups/memberships/customers/receipts matching tombstones
+    if (deletedGrpSet.size > 0 || deletedSubSet.size > 0) {
+      try {
+        const groups: any[] = JSON.parse(localStorage.getItem('mockChitGroups') || '[]');
+        const nextGroups = groups
+          .filter((g: any) => {
+            const keys = [g.id, g.code, g.groupCode, g.name, g.groupName, g._id, g.mongoId]
+              .filter(Boolean)
+              .map((v) => String(v).trim().toLowerCase());
+            return !keys.some((k) => deletedGrpSet.has(k)) && !isMockGroup(g);
+          })
+          .map((g: any) => {
+            if (!Array.isArray(g.enrolledMembers) || deletedSubSet.size === 0) return g;
+            const nextEnrolled = g.enrolledMembers.filter((m: any) => {
+              const mChit = String(m.chitId || m.id || '').trim().toLowerCase();
+              const mCust = String(m.customerId || '').trim().toLowerCase();
+              const mP10 = normalizePhone10(m.mobile || m.phone);
+              if (mChit && deletedSubSet.has(mChit)) return false;
+              if (mCust && deletedCustSet.has(mCust)) return false;
+              if (mP10 && deletedCustSet.has(mP10)) return false;
+              return true;
+            });
+            return { ...g, enrolledMembers: nextEnrolled, filled: nextEnrolled.length };
+          });
+        localStorage.setItem('mockChitGroups', JSON.stringify(nextGroups));
+      } catch {}
+
+      try {
+        const mems: any[] = JSON.parse(localStorage.getItem('chitGroupMemberships') || '[]');
+        const nextMems = mems.filter((m: any) => {
+          const gK1 = String(m.groupId || '').trim().toLowerCase();
+          const gK2 = String(m.groupName || '').trim().toLowerCase();
+          if ((gK1 && deletedGrpSet.has(gK1)) || (gK2 && deletedGrpSet.has(gK2))) return false;
+          const cId = String(m.chitId || m.id || '').trim().toLowerCase();
+          if (cId && deletedSubSet.has(cId)) return false;
+          const custId = String(m.customerId || '').trim().toLowerCase();
+          const p10 = normalizePhone10(m.mobile || m.phone);
+          if ((custId && deletedCustSet.has(custId)) || (p10 && deletedCustSet.has(p10))) return false;
+          return true;
+        });
+        localStorage.setItem('chitGroupMemberships', JSON.stringify(nextMems));
+      } catch {}
+    }
+
+    if (deletedCustSet.size > 0 || deletedSubSet.size > 0) {
+      try {
+        const custs: any[] = JSON.parse(localStorage.getItem('mockCustomers') || '[]');
+        const nextCusts = custs
+          .filter((c: any) => {
+            const ids = [c.id, c.customerCode, c.mongoId, c._id, normalizePhone10(c.mobile || c.phone)]
+              .filter(Boolean)
+              .map((v) => String(v).trim().toLowerCase());
+            return !ids.some((k) => deletedCustSet.has(k));
+          })
+          .map((c: any) => {
+            if (!Array.isArray(c.chits)) return c;
+            const nextChits = c.chits.filter((ch: any) => {
+              const chId = String(ch.chitId || ch.id || '').trim().toLowerCase();
+              const g1 = String(ch.groupId || '').trim().toLowerCase();
+              const g2 = String(ch.groupName || '').trim().toLowerCase();
+              if (chId && deletedSubSet.has(chId)) return false;
+              if ((g1 && deletedGrpSet.has(g1)) || (g2 && deletedGrpSet.has(g2))) return false;
+              return true;
+            });
+            return { ...c, chits: nextChits, activeChits: nextChits.length };
+          });
+        localStorage.setItem('mockCustomers', JSON.stringify(nextCusts));
+      } catch {}
+    }
+
+    if (deletedPaySet.size > 0 || deletedSubSet.size > 0 || deletedCustSet.size > 0 || deletedGrpSet.size > 0) {
+      try {
+        const ledger: any[] = JSON.parse(localStorage.getItem('ledgerTransactions') || '[]');
+        const nextLedger = ledger.filter((t: any) => {
+          const tId = String(t.id || t.receiptNo || '').trim().toLowerCase();
+          if (tId && deletedPaySet.has(tId)) return false;
+          const tChit = String(t.chitId || '').trim().toLowerCase();
+          if (tChit && deletedSubSet.has(tChit)) return false;
+          if (isCustomerOrLeadDeleted(t.customerId, t.mobileNumber, t.customerName)) return false;
+          if (isGroupDeleted(t.groupId, t.chitGroup || t.groupName)) return false;
+          return true;
+        });
+        if (nextLedger.length !== ledger.length) {
+          localStorage.setItem('ledgerTransactions', JSON.stringify(nextLedger));
+        }
+      } catch {}
+    }
+  } catch {}
+};
+
+/**
+ * Bidirectionally syncs active receipts/payments between MongoDB (/receipts) and localStorage.ledgerTransactions
+ * so every browser displays identical collection amounts, dues, and paid statuses.
+ */
+export const syncReceiptsWithBackend = async (): Promise<any[]> => {
+  try {
+    const res: any = await fetchClient('/receipts');
+    if (!res || !Array.isArray(res.data)) {
+      return JSON.parse(localStorage.getItem('ledgerTransactions') || '[]');
+    }
+
+    const deletedReceipts = new Set<string>(
+      (JSON.parse(localStorage.getItem('deletedReceiptIds') || '[]') as any[]).map((x) => String(x).trim().toLowerCase())
+    );
+    const deletedChits = new Set<string>(
+      (JSON.parse(localStorage.getItem('deletedChitIds') || '[]') as any[]).map((x) => String(x).trim().toLowerCase())
+    );
+
+    const backendReceipts: any[] = res.data;
+    const localLedger: any[] = JSON.parse(localStorage.getItem('ledgerTransactions') || '[]');
+    const txnMap = new Map<string, any>();
+
+    // Preserve DEBIT entries and check local unsynced CREDIT entries
+    backendReceipts.forEach((r: any) => {
+      const rNum = String(r.receiptNumber || r._id || '').trim();
+      if (!rNum || r.status === 'CANCELLED') return;
+      if (deletedReceipts.has(rNum.toLowerCase())) return;
+      const rChit = String(r.chitId || '').trim();
+      if (rChit && deletedChits.has(rChit.toLowerCase())) return;
+      if (isCustomerOrLeadDeleted(r.customerId, '', r.customerName)) return;
+      if (isGroupDeleted(r.chitGroupId, r.groupName)) return;
+
+      const existingLocal = localLedger.find((t: any) => String(t.id || t.receiptNo || '').trim().toLowerCase() === rNum.toLowerCase());
+      const mNum = Number(r.monthNumber || existingLocal?.monthNumber || existingLocal?.month || 1);
+
+      txnMap.set(rNum.toLowerCase(), {
+        ...(existingLocal || {}),
+        id: rNum,
+        receiptNo: rNum,
+        mongoId: r._id,
+        syncedToMongo: true,
+        date: r.receiptDate || r.createdAt || existingLocal?.date || new Date().toISOString(),
+        type: 'CREDIT',
+        category: 'INSTALLMENT',
+        amount: Number(r.amount || 0),
+        customerId: r.customerId || existingLocal?.customerId || '',
+        customerName: r.customerName || existingLocal?.customerName || 'Customer',
+        mobileNumber: existingLocal?.mobileNumber || r.customerId || '',
+        groupId: r.chitGroupId || r.groupName || existingLocal?.groupId || '',
+        chitGroup: r.groupName || r.chitGroupId || existingLocal?.chitGroup || '',
+        groupName: r.groupName || r.chitGroupId || existingLocal?.groupName || '',
+        chitId: r.chitId || existingLocal?.chitId,
+        ticketNumber: r.ticketNumber || existingLocal?.ticketNumber || '',
+        scheme: r.scheme || existingLocal?.scheme,
+        month: mNum,
+        monthNumber: mNum,
+        paymentMode: r.paymentMethod || existingLocal?.paymentMode || 'Cash',
+        referenceNo: r.referenceNo || existingLocal?.referenceNo || '',
+        reference: existingLocal?.reference || `${r.customerId || ''} / ${r.groupName || r.chitGroupId || ''}${r.ticketNumber ? ` (Ticket #${String(r.ticketNumber).replace(/^#+/, '')} · Month ${mNum})` : ''}`,
+        description: existingLocal?.description || `Month ${mNum} Installment Payment (${r.paymentMethod || 'Cash'})`,
+        status: 'VERIFIED',
+      });
+    });
+
+    const unsyncedCredits: any[] = [];
+    localLedger.forEach((t: any) => {
+      const tId = String(t.id || t.receiptNo || '').trim();
+      const key = tId.toLowerCase();
+      const tChit = String(t.chitId || '').trim().toLowerCase();
+      if (tId && deletedReceipts.has(key)) return;
+      if (tChit && deletedChits.has(tChit)) return;
+      if (isCustomerOrLeadDeleted(t.customerId, t.mobileNumber, t.customerName)) return;
+      if (isGroupDeleted(t.groupId, t.chitGroup || t.groupName)) return;
+
+      if (t.type === 'DEBIT') {
+        txnMap.set(`debit_${key || Math.random()}`, t);
+        return;
+      }
+
+      if (key && txnMap.has(key)) return;
+      // If previously synced to MongoDB but no longer present, it was deleted/cancelled on another browser
+      if (t.syncedToMongo) return;
+
+      if (tId) {
+        const syncedCopy = { ...t, syncedToMongo: true };
+        txnMap.set(key, syncedCopy);
+        if (t.type === 'CREDIT' || t.category === 'INSTALLMENT') {
+          unsyncedCredits.push(syncedCopy);
+        }
+      }
+    });
+
+    if (unsyncedCredits.length > 0) {
+      unsyncedCredits.forEach((tx) => {
+        fetchClient('/receipts', {
+          method: 'POST',
+          body: JSON.stringify({
+            receiptNo: tx.id || tx.receiptNo,
+            customerId: tx.customerId,
+            customerName: tx.customerName,
+            chitGroup: tx.groupId || tx.chitGroup || tx.groupName,
+            groupName: tx.chitGroup || tx.groupName || tx.groupId,
+            chitId: isRealChitId(tx.chitId, tx.customerId, tx.mobileNumber) ? tx.chitId : undefined,
+            ticketNumber: tx.ticketNumber ? String(tx.ticketNumber) : undefined,
+            scheme: tx.scheme,
+            monthNumber: String(tx.monthNumber || tx.month || 1),
+            amount: Number(tx.amount || 0),
+            paymentMode: tx.paymentMode || 'Cash',
+            referenceNo: tx.referenceNo || tx.id,
+            receiptDate: tx.date,
+            skipCustomerUpdate: true,
+          }),
+        }).catch(() => {});
+      });
+    }
+
+    const finalLedger = Array.from(txnMap.values()).sort(
+      (a: any, b: any) => new Date(b.date || 0).getTime() - new Date(a.date || 0).getTime()
+    );
+    localStorage.setItem('ledgerTransactions', JSON.stringify(finalLedger));
+    window.dispatchEvent(new Event('ledgerSync'));
+    return finalLedger;
+  } catch {
+    return [];
   }
 };

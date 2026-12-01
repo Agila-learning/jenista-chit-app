@@ -8,7 +8,7 @@ import { formatCurrency } from '../../../utils/format';
 import { isMockGroup, isDeletedGroup } from '../../../utils/cleanMockData';
 import { cascadeDeleteGroup } from '../../../utils/cascadeDelete';
 import { fetchClient } from '../../../api/client';
-import { syncGroupsWithBackend } from '../../../utils/serverSync';
+import { syncGroupsWithBackend, syncDeletedTombstonesFromBackend } from '../../../utils/serverSync';
 
 interface ChitGroup {
   id: string;
@@ -177,8 +177,12 @@ export const ChitGroupList = () => {
 
     syncGroups();
 
-    // Sync live groups from MongoDB backend
-    fetchClient('/chit-groups')
+    // Sync deletion tombstones first, then fetch live groups from MongoDB backend
+    syncDeletedTombstonesFromBackend()
+      .then(() => {
+        syncGroups();
+        return fetchClient('/chit-groups');
+      })
       .then((res: any) => {
         if (res && res.data && Array.isArray(res.data)) {
           const currentSaved = (JSON.parse(localStorage.getItem('mockChitGroups') || '[]')).filter((cg: any) => !isMockGroup(cg));

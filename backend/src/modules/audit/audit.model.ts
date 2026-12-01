@@ -48,7 +48,7 @@ const AuditLogSchema: Schema = new Schema(
 export const AuditLog = mongoose.model<IAuditLog>('AuditLog', AuditLogSchema);
 
 export interface IDeletedRecord extends Document {
-  entityType: 'WITHDRAWAL' | 'PAYMENT_REQUEST' | 'CHIT_GROUP' | 'CUSTOMER' | 'CHIT_SUBSCRIPTION' | 'NOTIFICATION';
+  entityType: 'WITHDRAWAL' | 'PAYMENT_REQUEST' | 'CHIT_GROUP' | 'CUSTOMER' | 'CHIT_SUBSCRIPTION' | 'NOTIFICATION' | 'PAYMENT';
   entityId: string;
   deletedBy?: string;
   deletedAt: Date;

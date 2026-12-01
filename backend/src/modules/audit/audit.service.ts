@@ -64,7 +64,15 @@ export class AuditService {
   static async getDeletedIds(entityType: IDeletedRecord['entityType']): Promise<Set<string>> {
     try {
       const rows = await DeletedRecord.find({ entityType }).select('entityId').lean();
-      return new Set(rows.map((r: any) => String(r.entityId)));
+      const ids = new Set<string>();
+      rows.forEach((r: any) => {
+        const raw = String(r.entityId || '').trim();
+        if (raw) {
+          ids.add(raw);
+          ids.add(raw.toLowerCase());
+        }
+      });
+      return ids;
     } catch {
       return new Set();
     }

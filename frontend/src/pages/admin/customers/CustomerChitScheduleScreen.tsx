@@ -34,6 +34,7 @@ import { resolveBankForPayment, generateUpiQrBadge, getStoredBankAccounts } from
 import { savePaymentRequest } from '../../../utils/paymentRequestsData';
 import { isSameTicket } from '../../../utils/cascadeDelete';
 import { isRealChitId, normalizePhone10, doesTxnMatchSeat } from '../../../utils/seatKey';
+import { syncDeletedTombstonesFromBackend, syncReceiptsWithBackend } from '../../../utils/serverSync';
 
 export const CustomerChitScheduleScreen = () => {
   const { id: customerIdParam } = useParams<{ id: string }>();
@@ -249,10 +250,16 @@ export const CustomerChitScheduleScreen = () => {
 
   useEffect(() => {
     loadData();
+    syncDeletedTombstonesFromBackend()
+      .then(() => syncReceiptsWithBackend())
+      .then(() => loadData())
+      .catch(() => {});
     window.addEventListener('storage', loadData);
+    window.addEventListener('ledgerSync', loadData);
     const interval = setInterval(loadData, 4000);
     return () => {
       window.removeEventListener('storage', loadData);
+      window.removeEventListener('ledgerSync', loadData);
       clearInterval(interval);
     };
   }, [customerIdParam, groupParam, ticketParam, chitIdParam]);
@@ -350,10 +357,12 @@ export const CustomerChitScheduleScreen = () => {
     const targetPhone10 = normalizePhone10(scheduleData?.mobile);
     const ledger: any[] = JSON.parse(localStorage.getItem('ledgerTransactions') || '[]');
     let removedAmount = Number(payAmount) || 0;
+    const deletedRecIds: string[] = [];
 
     const updatedLedger = ledger.filter((t: any) => {
       if (editingTxnId && t.id === editingTxnId) {
         removedAmount = Number(t.amount) || removedAmount;
+        if (t.id) deletedRecIds.push(String(t.id));
         return false;
       }
       if (!editingTxnId && scheduleData) {
@@ -369,6 +378,7 @@ export const CustomerChitScheduleScreen = () => {
         const matchesMonth = t.monthNumber === selectedMonthNumber || (t.description && t.description.toLowerCase().includes(`month ${selectedMonthNumber}`));
         if (matchesSeat && matchesMonth) {
           removedAmount = Number(t.amount) || removedAmount;
+          if (t.id) deletedRecIds.push(String(t.id));
           return false;
         }
       }
@@ -376,6 +386,15 @@ export const CustomerChitScheduleScreen = () => {
     });
 
     localStorage.setItem('ledgerTransactions', JSON.stringify(updatedLedger));
+    if (deletedRecIds.length > 0) {
+      try {
+        const prevDel: string[] = JSON.parse(localStorage.getItem('deletedReceiptIds') || '[]');
+        localStorage.setItem('deletedReceiptIds', JSON.stringify(Array.from(new Set([...prevDel, ...deletedRecIds]))));
+      } catch {}
+      deletedRecIds.forEach((recId) => {
+        fetchClient(`/receipts/${encodeURIComponent(recId)}`, { method: 'DELETE' }).catch(() => {});
+      });
+    }
 
     if (scheduleData) {
       const targetSchemeLower = String(scheduleData.scheme || '').trim().toLowerCase();
@@ -610,10 +629,47 @@ export const CustomerChitScheduleScreen = () => {
           return c;
         });
         localStorage.setItem('mockCustomers', JSON.stringify(updatedCustomers));
+
+        // Sync edit to MongoDB /receipts so all browsers match
+        const editedRecId = editingTxnId || updatedLedger.find((t: any) =>
+          doesTxnMatchSeat(t, {
+            chitId: activeChitId,
+            customerId: scheduleData.customerId,
+            phone: targetPhone10,
+            groupId: scheduleData.groupId,
+            groupName: scheduleData.groupName,
+            ticketNumber: scheduleData.ticketNumber,
+            scheme: scheduleData.scheme
+          }) && (t.monthNumber === selectedMonthNumber)
+        )?.id;
+        if (editedRecId) {
+          fetchClient(`/receipts/${encodeURIComponent(editedRecId)}`, {
+            method: 'PATCH',
+            body: JSON.stringify({
+              amount,
+              paymentMethod: payMode,
+              referenceNo: payRef,
+              skipCustomerUpdate: true
+            })
+          }).catch(() => {});
+        }
+        const editedCustObj = updatedCustomers.find((c: any) => c.id === scheduleData.customerId || c.customerCode === scheduleData.customerId || c.mongoId === scheduleData.customerId);
+        const editedMongoId = editedCustObj?.mongoId || scheduleData.customerId;
+        if (editedMongoId && editedCustObj) {
+          fetchClient(`/customers/${encodeURIComponent(editedMongoId)}`, {
+            method: 'PATCH',
+            body: JSON.stringify({
+              totalPaid: editedCustObj.totalPaid,
+              pending: editedCustObj.pending,
+              chits: editedCustObj.chits
+            })
+          }).catch(() => {});
+        }
       } else {
         const nextReceiptNo = `REC-${Date.now().toString().slice(-6)}`;
         const newTxn = {
           id: nextReceiptNo,
+          syncedToMongo: true,
           date: txnIsoDate,
           type: 'CREDIT',
           category: 'INSTALLMENT',
@@ -662,6 +718,40 @@ export const CustomerChitScheduleScreen = () => {
           return c;
         });
         localStorage.setItem('mockCustomers', JSON.stringify(updatedCustomers));
+
+        // Sync newly recorded payment to MongoDB /receipts and /customers so all browsers see it
+        fetchClient('/receipts', {
+          method: 'POST',
+          body: JSON.stringify({
+            receiptNo: nextReceiptNo,
+            customerId: scheduleData.customerId,
+            customerName: scheduleData.customerName,
+            chitGroup: scheduleData.groupId || scheduleData.groupName,
+            groupName: scheduleData.groupName || scheduleData.groupId,
+            chitId: hasRealTargetChId ? activeChitId : undefined,
+            ticketNumber: String(scheduleData.ticketNumber || ''),
+            scheme: scheduleData.scheme || 'Regular',
+            monthNumber: String(selectedMonthNumber),
+            amount,
+            paymentMode: payMode,
+            referenceNo: payRef || nextReceiptNo,
+            receiptDate: txnIsoDate,
+            skipCustomerUpdate: true
+          })
+        }).catch(() => {});
+
+        const paidCustObj = updatedCustomers.find((c: any) => c.id === scheduleData.customerId || c.customerCode === scheduleData.customerId || c.mongoId === scheduleData.customerId);
+        const paidMongoId = paidCustObj?.mongoId || scheduleData.customerId;
+        if (paidMongoId && paidCustObj) {
+          fetchClient(`/customers/${encodeURIComponent(paidMongoId)}`, {
+            method: 'PATCH',
+            body: JSON.stringify({
+              totalPaid: paidCustObj.totalPaid,
+              pending: paidCustObj.pending,
+              chits: paidCustObj.chits
+            })
+          }).catch(() => {});
+        }
 
         // Update chitGroupMemberships ONLY for this chit/ticket
         try {

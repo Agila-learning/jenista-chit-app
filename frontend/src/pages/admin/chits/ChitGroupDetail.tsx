@@ -21,8 +21,8 @@ import {
 import { resolveBankForPayment } from '../../../utils/bankAccountsData';
 import { isMockGroup, isDeletedGroup, isMockCustomer } from '../../../utils/cleanMockData';
 import { isSameTicket, cleanDigits } from '../../../utils/cascadeDelete';
-import { isRealChitId, buildSeatCompositeKey, normalizePhone10, doesTxnMatchSeat } from '../../../utils/seatKey';
-import { mergeCustomerChitsSafely, normalizeBackendGroup } from '../../../utils/serverSync';
+import { isRealChitId, buildSeatCompositeKey, normalizePhone10, doesTxnMatchSeat, purgePaymentsForSeat } from '../../../utils/seatKey';
+import { mergeCustomerChitsSafely, normalizeBackendGroup, syncDeletedTombstonesFromBackend, syncReceiptsWithBackend } from '../../../utils/serverSync';
 import { notifyPaymentSync } from '../../../utils/paymentRequestsData';
 import { useAuth } from '../../../store/AuthContext';
 import { fetchClient } from '../../../api/client';
@@ -180,7 +180,11 @@ export const ChitGroupDetail = () => {
     };
 
     window.addEventListener('storage', handleStorage);
-    return () => window.removeEventListener('storage', handleStorage);
+    window.addEventListener('ledgerSync', handleStorage);
+    return () => {
+      window.removeEventListener('storage', handleStorage);
+      window.removeEventListener('ledgerSync', handleStorage);
+    };
   }, [id, groupRefreshTrigger]);
 
   const isAuction = group?.type === 'AUCTION' || (group?.name && group.name.toLowerCase().includes('auction'));
@@ -209,12 +213,16 @@ export const ChitGroupDetail = () => {
     }
   }, [groupRefreshTrigger]);
 
-  // Fetch Mongo customers in background to keep data live
+  // Fetch Mongo customers, tombstones & receipts in background to keep data live
   useEffect(() => {
     let isMounted = true;
     const fetchMongo = async () => {
       try {
-        const res = await fetchClient('/customers');
+        await syncDeletedTombstonesFromBackend();
+        const [res] = await Promise.all([
+          fetchClient('/customers').catch(() => null),
+          syncReceiptsWithBackend().catch(() => {}),
+        ]);
         if (isMounted && res && res.data && Array.isArray(res.data)) {
           setMongoCustomers(res.data);
         }
@@ -1022,6 +1030,19 @@ export const ChitGroupDetail = () => {
       return g;
     });
     localStorage.setItem('mockChitGroups', JSON.stringify(updatedGroups));
+
+    // 5b. Purge linked payments & receipts for this deleted chit seat
+    purgePaymentsForSeat({
+      chitId: memberChitId,
+      customerId: mCustId,
+      customerIds: [m.customerId, m.id].filter(Boolean),
+      phone: mPhone10 || mPhone,
+      groupId: group.id || group.code,
+      groupName: group.name,
+      ticketNumber: ticketNo,
+      scheme: memberScheme,
+      knownPaidAmount: Number(m.totalPaid || 0)
+    });
 
     // 6. Delete only this specific chit on MongoDB backend
     const custIdParam = mCustId || mPhone10 || mPhone;

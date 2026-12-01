@@ -29,6 +29,13 @@ export class ReceiptController {
       const rNum = (receiptNo || receiptNumber || `REC-${Date.now().toString().slice(-6)}`).trim();
       const rAmount = Number(amount || 0);
 
+      // Idempotent upsert by receiptNumber so multi-browser sync never duplicates receipts
+      const existingByNum = await Receipt.findOne({ receiptNumber: rNum });
+      if (existingByNum) {
+        res.status(200).json({ success: true, message: 'Receipt already synced', data: existingByNum });
+        return;
+      }
+
       const receipt = await Receipt.create({
         receiptNumber: rNum,
         customerId: customerId || undefined,
@@ -115,16 +122,24 @@ export class ReceiptController {
   static async getReceipts(req: Request, res: Response, next: NextFunction) {
     try {
       const { customerId, chitGroupId, chitId } = req.query;
-      const filter: any = {};
+      const filter: any = { status: { $ne: 'CANCELLED' } };
       if (customerId) filter.customerId = customerId;
       if (chitGroupId) filter.chitGroupId = chitGroupId;
       if (chitId) filter.chitId = chitId;
 
-      const receipts = await Receipt.find(filter)
-        .sort({ receiptDate: -1, createdAt: -1 })
-        .limit(200);
+      const [receipts, deletedSubs] = await Promise.all([
+        Receipt.find(filter)
+          .sort({ receiptDate: -1, createdAt: -1 })
+          .limit(500),
+        AuditService.getDeletedIds('CHIT_SUBSCRIPTION'),
+      ]);
 
-      res.status(200).json({ success: true, data: receipts });
+      const activeReceipts = receipts.filter((r: any) => {
+        const rChit = String(r.chitId || '').trim();
+        return !(rChit && deletedSubs.has(rChit.toLowerCase()));
+      });
+
+      res.status(200).json({ success: true, data: activeReceipts });
     } catch (error) {
       next(error);
     }
@@ -235,6 +250,7 @@ export class ReceiptController {
         }
       }
 
+      await AuditService.markDeleted('PAYMENT', existing.receiptNumber, 'Admin');
       await AuditService.log({
         action: 'PAYMENT_DELETE',
         entityType: 'Receipt',
