@@ -2,7 +2,10 @@ import mongoose from 'mongoose';
 import { Payment } from '../payments/payment.model';
 import { Installment } from '../installments/installment.model';
 import { ChitMember } from '../chit-members/chit-member.model';
+import { ChitSubscription } from '../chit-subscriptions/chit-subscription.model';
+import { Receipt } from '../receipts/receipt.model';
 import { Ledger } from '../ledgers/ledger.model';
+import { FinancialService } from '../financials/financial.service';
 
 export class AnalyticsService {
   static async getDashboardMetrics(filters: { branchId?: string; startDate?: string; endDate?: string }) {
@@ -15,31 +18,52 @@ export class AnalyticsService {
       if (endDate) matchQuery.paymentDate.$lte = new Date(endDate);
     }
 
-    // 1. Total Collections
-    const collections = await Payment.aggregate([
-      { $match: { ...matchQuery, status: 'SUCCESS' } },
-      { $group: { _id: null, totalCollected: { $sum: '$amount' } } }
-    ]);
+    const receiptMatch: any = { status: { $ne: 'CANCELLED' } };
+    if (startDate || endDate) {
+      receiptMatch.receiptDate = {};
+      if (startDate) receiptMatch.receiptDate.$gte = new Date(startDate);
+      if (endDate) receiptMatch.receiptDate.$lte = new Date(endDate);
+    }
 
-    // 2. Overdue Rates
-    const overdueInstallments = await Installment.aggregate([
-      { $match: { status: 'OVERDUE' } },
-      { $group: { _id: null, totalOverdue: { $sum: '$pendingAmount' } } }
-    ]);
+    const [receiptCollections, paymentCollections, overdueSummary, activeSubs, activeMembers, revenue] =
+      await Promise.all([
+        Receipt.aggregate([
+          { $match: receiptMatch },
+          { $group: { _id: null, totalCollected: { $sum: '$amount' } } },
+        ]),
+        Payment.aggregate([
+          { $match: { ...matchQuery, status: 'SUCCESS' } },
+          { $group: { _id: null, totalCollected: { $sum: '$amount' } } },
+        ]),
+        FinancialService.getGlobalOverdueReport().catch(async () => {
+          const fallback = await Installment.aggregate([
+            { $match: { status: 'OVERDUE' } },
+            { $group: { _id: null, totalOverdue: { $sum: '$pendingAmount' } } },
+          ]);
+          return {
+            totalOverdueAmount: fallback[0]?.totalOverdue || 0,
+            totalOverdueMonths: 0,
+            items: [],
+          };
+        }),
+        ChitSubscription.countDocuments({ isDeleted: { $ne: true }, status: 'ACTIVE' }),
+        ChitMember.countDocuments({ status: 'ACTIVE' }),
+        Ledger.aggregate([
+          { $match: { accountType: 'COMMISSION' } },
+          { $group: { _id: null, totalRevenue: { $sum: '$credit' } } },
+        ]),
+      ]);
 
-    // 3. Active Members Count
-    const activeMembers = await ChitMember.countDocuments({ status: 'ACTIVE' });
-
-    // 4. Company Revenue (Commission)
-    const revenue = await Ledger.aggregate([
-      { $match: { accountType: 'COMMISSION' } },
-      { $group: { _id: null, totalRevenue: { $sum: '$credit' } } }
-    ]);
+    const totalCollected =
+      (receiptCollections[0]?.totalCollected || 0) > 0
+        ? receiptCollections[0]?.totalCollected || 0
+        : paymentCollections[0]?.totalCollected || 0;
 
     return {
-      totalCollected: collections[0]?.totalCollected || 0,
-      totalOverdue: overdueInstallments[0]?.totalOverdue || 0,
-      activeMembers,
+      totalCollected,
+      totalOverdue: overdueSummary.totalOverdueAmount || 0,
+      totalOverdueMonths: overdueSummary.totalOverdueMonths || 0,
+      activeMembers: activeSubs || activeMembers,
       totalRevenue: revenue[0]?.totalRevenue || 0,
     };
   }

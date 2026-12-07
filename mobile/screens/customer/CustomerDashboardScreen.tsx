@@ -65,6 +65,7 @@ export const CustomerDashboardScreen: React.FC<{ navigation: any }> = ({ navigat
 
   // Modals state
   const [paymentModalChit, setPaymentModalChit] = useState<any | null>(null);
+  const [paymentModalMonth, setPaymentModalMonth] = useState<number>(1);
   const [isAdvancePayment, setIsAdvancePayment] = useState(false);
   const [payAmount, setPayAmount] = useState<string>('');
   const [payMode, setPayMode] = useState<'UPI' | 'Bank Transfer' | 'Cash'>('UPI');
@@ -168,7 +169,7 @@ export const CustomerDashboardScreen: React.FC<{ navigation: any }> = ({ navigat
                 (found && (t.customerId === found.id || t.reference?.includes(found.name)))
             );
           }
-        } catch {}
+        } catch { }
       }
       setTransactions(userTrx);
 
@@ -244,8 +245,14 @@ export const CustomerDashboardScreen: React.FC<{ navigation: any }> = ({ navigat
   };
 
   // Payment Submission
-  const handleOpenPay = (chit: any, isAdvance: boolean = false, suggestedAmount?: number) => {
+  const handleOpenPay = (
+    chit: any,
+    isAdvance: boolean = false,
+    suggestedAmount?: number,
+    monthNumber?: number
+  ) => {
     setPaymentModalChit(chit);
+    setPaymentModalMonth(Number(monthNumber || chit.currentMonth || chit.month || 1));
     setIsAdvancePayment(isAdvance);
     setPayAmount(String(suggestedAmount || chit.monthlyInstallment || 5000));
     setPayMode('UPI');
@@ -268,7 +275,8 @@ export const CustomerDashboardScreen: React.FC<{ navigation: any }> = ({ navigat
     try {
       const activeBank = companyBank || allCompanyBanks[0];
       const resolvedPlan = paymentModalChit?.scheme || paymentModalChit?.planName || 'Regular';
-      const resolvedMonth = paymentModalChit?.currentMonth || paymentModalChit?.month || 1;
+      const resolvedMonth = paymentModalMonth || paymentModalChit?.currentMonth || paymentModalChit?.month || 1;
+      const resolvedChitId = paymentModalChit?.chitId || paymentModalChit?.id || paymentModalChit?.groupId;
 
       const newReq = {
         id: `PAY-${Date.now().toString().slice(-6)}`,
@@ -277,6 +285,7 @@ export const CustomerDashboardScreen: React.FC<{ navigation: any }> = ({ navigat
         customerMobile: user?.phone || user?.mobile || '',
         groupId: paymentModalChit?.groupId || 'CHIT-GROUP',
         groupName: paymentModalChit?.groupName || paymentModalChit?.groupId,
+        chitId: resolvedChitId,
         planName: resolvedPlan,
         scheme: resolvedPlan,
         monthNumber: resolvedMonth,
@@ -288,7 +297,7 @@ export const CustomerDashboardScreen: React.FC<{ navigation: any }> = ({ navigat
         bankName: activeBank?.bankName || 'Company Bank',
         requestedAt: new Date().toISOString(),
         status: 'PENDING' as const,
-        adminNotes: isAdvancePayment 
+        adminNotes: isAdvancePayment
           ? `[${resolvedPlan} Plan - Month ${resolvedMonth} Advance Payment] Submitted from mobile app via ${payMode}`
           : `[${resolvedPlan} Plan - Month ${resolvedMonth}] Submitted from mobile app via ${payMode}`,
       };
@@ -391,1543 +400,1544 @@ export const CustomerDashboardScreen: React.FC<{ navigation: any }> = ({ navigat
   return (
     <View style={{ flex: 1, backgroundColor: '#F8FAFC' }}>
       <ScrollView
-      style={styles.container}
-      contentContainerStyle={styles.scrollContentContainer}
-      showsVerticalScrollIndicator={false}
-      refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={Colors.gold.primary} />}
-    >
-      <StatusBar barStyle="dark-content" />
-
-      {/* Top Welcome Brand Greeting Bar */}
-      <View style={styles.topGreetingBar}>
-        <View style={{ flex: 1 }}>
-          <Text style={styles.topGreetingBrand}>JENISTA CHITS</Text>
-          <Text style={styles.topGreetingHeading}>
-            Welcome, <Text style={styles.topGreetingName}>{customerRecord?.name || user?.name || 'Valued Member'}</Text> 👋
-          </Text>
-        </View>
-        <View style={styles.activeSubscriberBadge}>
-          <Ionicons name="shield-checkmark" size={13} color="#059669" />
-          <Text style={styles.activeSubscriberBadgeText}>Verified</Text>
-        </View>
-      </View>
-
-      {/* 1. Account Hero Card (Screenshot 2 Match) */}
-      <View style={styles.heroCardScreenshot2}>
-        <View style={styles.heroTopScreenshot2}>
-          <View style={styles.avatarCircleScreenshot2}>
-            <Text style={styles.avatarTextScreenshot2}>
-              {(customerRecord?.name || user?.name || 'C').charAt(0).toUpperCase()}
-            </Text>
-          </View>
-
-          <View style={{ flex: 1, marginLeft: 12 }}>
-            <View style={styles.welcomePillWrap}>
-              <Text style={styles.welcomeSalutationText}>WELCOME BACK</Text>
-            </View>
-            <Text style={styles.clientNameScreenshot2} numberOfLines={1}>
-              {customerRecord?.name || user?.name || 'Valued Member'}
-            </Text>
-            <View style={styles.clientMetaRow}>
-              <Ionicons name="card-outline" size={12} color="#102B63" />
-              <Text style={styles.clientMetaText}>ID: {customerRecord?.id || user?.id || '2 - 9840123'}</Text>
-            </View>
-            <View style={styles.clientMetaRow}>
-              <Ionicons name="call-outline" size={12} color="#102B63" />
-              <Text style={styles.clientMetaText}>{customerRecord?.phone || user?.phone || '456'}</Text>
-            </View>
-          </View>
-
-          {/* Right Action Icons Row */}
-          <View style={styles.heroActionsRow}>
-            <TouchableOpacity
-              style={styles.heroIconBtn}
-              onPress={() => setShowNotifModal(true)}
-              activeOpacity={0.8}
-            >
-              <Ionicons name="notifications-outline" size={18} color="#102B63" />
-              {notifications.filter((n) => !n.isRead).length > 0 && (
-                <View style={styles.heroDotBadge} />
-              )}
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              style={styles.heroReferBtn}
-              onPress={() => setIsReferModalOpen(true)}
-              activeOpacity={0.8}
-            >
-              <Ionicons name="gift-outline" size={14} color="#102B63" />
-              <Text style={styles.heroReferText}>Refer & Earn</Text>
-            </TouchableOpacity>
-
-            <TouchableOpacity style={styles.heroLogoutBtn} onPress={logout} activeOpacity={0.8}>
-              <Ionicons name="exit-outline" size={18} color="#EF4444" />
-            </TouchableOpacity>
-          </View>
-        </View>
-      </View>
-
-      {/* 1.1 Jenista Chits Stories Tray (Where customer sees admin posted stories) */}
-      <View style={styles.storiesContainerSection}>
-        <View style={styles.storiesSectionHeader}>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-            <Ionicons name="sparkles" size={14} color="#D7A928" />
-            <Text style={styles.storiesSectionTitle}>JENISTA CHITS STORIES</Text>
-          </View>
-          <View style={styles.storiesLiveBadge}>
-            <View style={styles.storiesLiveDot} />
-            <Text style={styles.storiesLiveText}>UPDATES</Text>
-          </View>
-        </View>
-        <JenistaStoriesTray navigation={navigation} />
-      </View>
-
-      {/* 4-Stat Metric Cards Grid (Screenshot 2 Match) */}
-      <View style={styles.metricsGridScreenshot2}>
-        {/* Card 1: Active Chits */}
-        <TouchableOpacity
-          style={styles.metricCardScreenshot2}
-          activeOpacity={0.85}
-          onPress={() => setActiveTab('myChits')}
-        >
-          <View style={[styles.metricIconCircle, { backgroundColor: '#DBEAFE' }]}>
-            <Ionicons name="people" size={18} color="#2563EB" />
-          </View>
-          <View style={{ flex: 1, marginLeft: 10 }}>
-            <Text style={styles.metricLabelScreenshot2}>ACTIVE CHITS</Text>
-            <Text style={[styles.metricValScreenshot2, { color: '#102B63' }]}>{chits.length}</Text>
-          </View>
-          <View style={[styles.chevronCircle, { backgroundColor: '#EFF6FF' }]}>
-            <Ionicons name="chevron-forward" size={14} color="#2563EB" />
-          </View>
-        </TouchableOpacity>
-
-        {/* Card 2: Total Invested */}
-        <TouchableOpacity
-          style={styles.metricCardScreenshot2}
-          activeOpacity={0.85}
-          onPress={() => setShowStatementsModal(true)}
-        >
-          <View style={[styles.metricIconCircle, { backgroundColor: '#D1FAE5' }]}>
-            <Ionicons name="cash" size={18} color="#059669" />
-          </View>
-          <View style={{ flex: 1, marginLeft: 10 }}>
-            <Text style={styles.metricLabelScreenshot2}>TOTAL INVESTED</Text>
-            <Text style={[styles.metricValScreenshot2, { color: '#059669' }]}>{formatCurrency(totalInvested)}</Text>
-          </View>
-          <View style={[styles.chevronCircle, { backgroundColor: '#ECFDF5' }]}>
-            <Ionicons name="chevron-forward" size={14} color="#059669" />
-          </View>
-        </TouchableOpacity>
-
-        {/* Card 3: Total Withdrawn */}
-        <TouchableOpacity
-          style={styles.metricCardScreenshot2}
-          activeOpacity={0.85}
-          onPress={() => setActiveTab('prizesRewards')}
-        >
-          <View style={[styles.metricIconCircle, { backgroundColor: '#EDE9FE' }]}>
-            <Ionicons name="wallet" size={18} color="#7C3AED" />
-          </View>
-          <View style={{ flex: 1, marginLeft: 10 }}>
-            <Text style={styles.metricLabelScreenshot2}>TOTAL WITHDRAWN</Text>
-            <Text style={[styles.metricValScreenshot2, { color: '#7C3AED' }]}>{formatCurrency(totalWithdrawnAmount)}</Text>
-          </View>
-          <View style={[styles.chevronCircle, { backgroundColor: '#F5F3FF' }]}>
-            <Ionicons name="chevron-forward" size={14} color="#7C3AED" />
-          </View>
-        </TouchableOpacity>
-
-        {/* Card 4: Next Due */}
-        <TouchableOpacity
-          style={styles.metricCardScreenshot2}
-          activeOpacity={0.85}
-          onPress={() => {
-            if (chits.length > 0) {
-              setPaymentModalChit(chits[0]);
-              setPayAmount(String(upcomingDueThisMonth > 0 ? upcomingDueThisMonth : (chits[0]?.monthlyInstallment || 5000)));
-            }
-          }}
-        >
-          <View style={[styles.metricIconCircle, { backgroundColor: '#FFEDD5' }]}>
-            <Ionicons name="calendar" size={18} color="#D97706" />
-          </View>
-          <View style={{ flex: 1, marginLeft: 10 }}>
-            <Text style={styles.metricLabelScreenshot2}>NEXT DUE</Text>
-            <Text style={[styles.metricValScreenshot2, { color: '#D97706' }]}>
-              {formatCurrency(upcomingDueThisMonth > 0 ? upcomingDueThisMonth : (chits[0]?.monthlyInstallment || 0))}
-            </Text>
-          </View>
-          <View style={[styles.chevronCircle, { backgroundColor: '#FFFBEB' }]}>
-            <Ionicons name="chevron-forward" size={14} color="#D97706" />
-          </View>
-        </TouchableOpacity>
-      </View>
-
-      {/* 2. Web-Style Segment Tabs Bar */}
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        contentContainerStyle={styles.tabsScrollContent}
-        style={styles.tabsScroll}
+        style={styles.container}
+        contentContainerStyle={styles.scrollContentContainer}
+        showsVerticalScrollIndicator={false}
+        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={Colors.gold.primary} />}
       >
-        <TouchableOpacity
-          style={[styles.tabButtonScreenshot2, activeTab === 'myChits' && styles.tabButtonActiveScreenshot2]}
-          onPress={() => setActiveTab('myChits')}
-          activeOpacity={0.8}
-        >
-          <Ionicons
-            name="pie-chart"
-            size={15}
-            color={activeTab === 'myChits' ? '#FFFFFF' : '#102B63'}
-          />
-          <Text style={[styles.tabButtonTextScreenshot2, activeTab === 'myChits' && styles.tabButtonTextActiveScreenshot2]}>
-            My Portfolio
-          </Text>
-        </TouchableOpacity>
+        <StatusBar barStyle="dark-content" />
 
-        <TouchableOpacity
-          style={[styles.tabButton, activeTab === 'regularPlan' && styles.tabButtonActive]}
-          onPress={() => setActiveTab('regularPlan')}
-          activeOpacity={0.8}
-        >
-          <Ionicons
-            name="calendar"
-            size={15}
-            color={activeTab === 'regularPlan' ? Colors.gold.dark : Colors.textSecondary}
-          />
-          <Text style={[styles.tabButtonText, activeTab === 'regularPlan' && styles.tabButtonTextActive]}>
-            Regular (20M)
-          </Text>
-        </TouchableOpacity>
-
-        <TouchableOpacity
-          style={[styles.tabButton, activeTab === 'fixedPlan' && styles.tabButtonActive]}
-          onPress={() => setActiveTab('fixedPlan')}
-          activeOpacity={0.8}
-        >
-          <Ionicons
-            name="grid"
-            size={15}
-            color={activeTab === 'fixedPlan' ? Colors.gold.dark : Colors.textSecondary}
-          />
-          <Text style={[styles.tabButtonText, activeTab === 'fixedPlan' && styles.tabButtonTextActive]}>
-            Fixed (20M)
-          </Text>
-        </TouchableOpacity>
-
-        <TouchableOpacity
-          style={[styles.tabButton, activeTab === 'auctionPlan' && styles.tabButtonActive]}
-          onPress={() => setActiveTab('auctionPlan')}
-          activeOpacity={0.8}
-        >
-          <Ionicons
-            name="hammer"
-            size={15}
-            color={activeTab === 'auctionPlan' ? Colors.gold.dark : Colors.textSecondary}
-          />
-          <Text style={[styles.tabButtonText, activeTab === 'auctionPlan' && styles.tabButtonTextActive]}>
-            Auction (20M)
-          </Text>
-        </TouchableOpacity>
-
-        <TouchableOpacity
-          style={[styles.tabButton, activeTab === 'prizesRewards' && styles.tabButtonActive]}
-          onPress={() => setActiveTab('prizesRewards')}
-          activeOpacity={0.8}
-        >
-          <Ionicons
-            name="trophy"
-            size={15}
-            color={activeTab === 'prizesRewards' ? Colors.gold.dark : Colors.textSecondary}
-          />
-          <Text style={[styles.tabButtonText, activeTab === 'prizesRewards' && styles.tabButtonTextActive]}>
-            Prizes & Notices
-          </Text>
-        </TouchableOpacity>
-      </ScrollView>
-
-      {/* TAB 1: MY PORTFOLIO */}
-      {activeTab === 'myChits' && (
-        <View style={{ gap: 14 }}>
-          {/* Pending Verifications Banner */}
-          {pendingRequests.filter((r) => r.status === 'PENDING').length > 0 && (
-            <View style={styles.pendingVerifyBanner}>
-              <View style={styles.pulsingDot} />
-              <View style={{ flex: 1 }}>
-                <Text style={styles.pendingVerifyTitle}>
-                  Pending Payment Verifications ({pendingRequests.filter((r) => r.status === 'PENDING').length})
-                </Text>
-                <Text style={styles.pendingVerifySub}>
-                  Awaiting branch admin verification. Receipts will update immediately upon approval.
-                </Text>
-              </View>
-            </View>
-          )}
-
-          {/* Quick Pay CTA Bar when due */}
-          {upcomingDueThisMonth > 0 ? (
-            <View style={styles.alertBanner}>
-              <Ionicons name="information-circle" size={20} color="#c2410c" />
-              <View style={{ flex: 1 }}>
-                <Text style={styles.alertTitle}>Installment Payment Due</Text>
-                <Text style={styles.alertText}>
-                  You have {formatCurrency(upcomingDueThisMonth)} due for this month (Upcoming Due: 15th). Pay online via UPI or Bank Transfer.
-                  {pendingDues > upcomingDueThisMonth && ` (Total balance: ${formatCurrency(pendingDues)})`}
-                </Text>
-              </View>
-            </View>
-          ) : pendingDues > 0 ? (
-            <View style={styles.alertBanner}>
-              <Ionicons name="information-circle" size={20} color="#c2410c" />
-              <View style={{ flex: 1 }}>
-                <Text style={styles.alertTitle}>Installment Payment Due</Text>
-                <Text style={styles.alertText}>
-                  You have {formatCurrency(pendingDues)} outstanding dues. Pay online via UPI or Bank Transfer.
-                </Text>
-              </View>
-            </View>
-          ) : null}
-
-          {/* Section: My Chit Groups */}
-          <View style={styles.sectionHeader}>
-            <Text style={styles.sectionTitle}>My Chit Enrollments ({chits.length})</Text>
-            <TouchableOpacity
-              style={styles.statementsActionPill}
-              onPress={() => setShowStatementsModal(true)}
-              activeOpacity={0.8}
-            >
-              <Ionicons name="document-text-outline" size={13} color={Colors.navy.primary} />
-              <Text style={styles.statementsActionText}>All Statements</Text>
-            </TouchableOpacity>
+        {/* Top Welcome Brand Greeting Bar */}
+        <View style={styles.topGreetingBar}>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.topGreetingBrand}>JENISTA CHITS</Text>
+            <Text style={styles.topGreetingHeading}>
+              Welcome, <Text style={styles.topGreetingName}>{customerRecord?.name || user?.name || 'Valued Member'}</Text> 👋
+            </Text>
           </View>
-
-          <View style={styles.chitsList}>
-            {chits.length === 0 ? (
-              <View style={styles.emptyCardScreenshot2}>
-                {/* Illustrated Clipboard Card */}
-                <View style={styles.clipboardGraphicBox}>
-                  <View style={styles.clipboardLeavesBg}>
-                    <Ionicons name="leaf" size={28} color="#93C5FD" style={{ transform: [{ rotate: '-25deg' }] }} />
-                    <Ionicons name="leaf" size={32} color="#60A5FA" style={{ transform: [{ rotate: '35deg' }], marginLeft: 14 }} />
-                  </View>
-                  <View style={styles.clipboardBody}>
-                    <View style={styles.clipboardTopClip} />
-                    <View style={styles.clipboardRowLine}>
-                      <Ionicons name="checkmark-circle" size={14} color="#2563EB" />
-                      <View style={styles.clipboardLine} />
-                    </View>
-                    <View style={styles.clipboardRowLine}>
-                      <Ionicons name="checkmark-circle" size={14} color="#2563EB" />
-                      <View style={styles.clipboardLine} />
-                    </View>
-                    <View style={styles.clipboardRowLine}>
-                      <Ionicons name="checkmark-circle" size={14} color="#2563EB" />
-                      <View style={styles.clipboardLine} />
-                    </View>
-                  </View>
-                  <View style={styles.clipboardPlusBadge}>
-                    <Ionicons name="add" size={18} color="#FFFFFF" />
-                  </View>
-                </View>
-
-                <Text style={styles.emptyTitleScreenshot2}>No Active Chit Enrollments</Text>
-                <Text style={styles.emptySubScreenshot2}>
-                  You are not currently enrolled in any chit groups. Contact admin to join a savings scheme.
-                </Text>
-
-                <TouchableOpacity
-                  style={styles.chatSupportQuickBtn}
-                  onPress={() => navigation.navigate('ChatScreen')}
-                  activeOpacity={0.85}
-                >
-                  <Ionicons name="chatbubbles" size={16} color="#FFFFFF" />
-                  <Text style={styles.chatSupportQuickBtnText}>Chat with Customer Desk</Text>
-                </TouchableOpacity>
-              </View>
-            ) : (
-              chits.map((item, idx) => {
-                const chitVal = item.chitValue || 100000;
-                const prizeVal = chitVal * 0.95;
-                const wReq = pendingWithdrawals.find((w) => w.groupId === item.groupId);
-                const isDisbursed = item.isWithdrawn || (wReq && wReq.status === 'DISBURSED');
-                const isPending = wReq && wReq.status === 'PENDING_ADMIN_DISBURSAL';
-
-                const scheduleSummary = buildCustomerChitSchedule({
-                  customer: customerRecord || user,
-                  chit: item,
-                  ledgerTransactions: transactions,
-                });
-                const firstUnpaidRow = scheduleSummary.schedule.find((r) => r.status !== 'PAID');
-                const isCurrentMonthPaid =
-                  !firstUnpaidRow ||
-                  (firstUnpaidRow.monthNumber > 1 && item.paymentStatus === 'PAID') ||
-                  (item.paymentStatus === 'PAID' && scheduleSummary.remainingBalanceDue === 0);
-                const targetRow = firstUnpaidRow || scheduleSummary.schedule[scheduleSummary.schedule.length - 1];
-                const nextDueStr = targetRow ? targetRow.dueDate : (item as any)?.dueDate || '15 Oct, 2026';
-                const amountDueForChit = targetRow ? targetRow.revisedDue : item.monthlyInstallment || 5000;
-                const gDetails = getGroupDetails(item.groupId, item.groupName);
-                const duration = Number(item.duration || scheduleSummary.totalDurationMonths || 20);
-                const baseMonthlyDue = Math.round(chitVal / duration);
-                const monthlyInterest = Math.round(chitVal * 0.01); // 1% per month post-disbursal fee
-                const postDrawDue = baseMonthlyDue + monthlyInterest;
-
-                return (
-                  <View key={idx} style={styles.chitCard}>
-                    {/* Header Row */}
-                    <View style={styles.chitHeader}>
-                      <View style={{ flex: 1 }}>
-                        <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
-                          <Text style={styles.groupTitle}>{item.groupName}</Text>
-                          {isCurrentMonthPaid && (
-                            <View style={styles.currentMonthPaidBadge}>
-                              <Text style={styles.currentMonthPaidBadgeText}>✓ CURRENT MONTH PAID</Text>
-                            </View>
-                          )}
-                        </View>
-                        <Text style={styles.ticketSubtitle}>
-                          Ticket #{item.ticketNumber} • {scheduleSummary.scheme || item.scheme || 'Fixed'} Plan ({duration}M)
-                        </Text>
-                        
-                        {/* Group Total Members Badge */}
-                        <View style={styles.groupMembersPill}>
-                          <Ionicons name="people" size={11} color="#92400e" />
-                          <Text style={styles.groupMembersPillText}>
-                            Total Members: {gDetails.totalMembers} ({gDetails.enrolledCount} Enrolled)
-                          </Text>
-                        </View>
-                      </View>
-                      <View style={[styles.activePlanBadge, isCurrentMonthPaid && { backgroundColor: '#d1fae5' }]}>
-                        <Text style={[styles.activePlanText, isCurrentMonthPaid && { color: '#065f46' }]}>
-                          {isCurrentMonthPaid ? 'ADVANCE ELIGIBLE' : item.paymentStatus || 'ACTIVE'}
-                        </Text>
-                      </View>
-                    </View>
-
-                    <View style={styles.cardDivider} />
-
-                    {/* Disbursed Prize & 1% Interest Repayment Breakdown Box */}
-                    <View style={styles.disbursalCardMobile}>
-                      <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start' }}>
-                        <View>
-                          <Text style={styles.disbursalLabel}>
-                            {isDisbursed ? 'DISBURSED PRIZE (95%)' : 'ELIGIBLE PRIZE (95%)'}
-                          </Text>
-                          <Text style={styles.disbursalValGold}>{formatCurrency(prizeVal)}</Text>
-                          <Text style={styles.disbursalNote}>Net after 5% foreman fee</Text>
-                        </View>
-                        <View style={{ alignItems: 'flex-end' }}>
-                          <Text style={styles.disbursalLabel}>REPAYMENT (+1% INT)</Text>
-                          <Text style={styles.disbursalValWhite}>{formatCurrency(postDrawDue)}/mo</Text>
-                          <Text style={styles.disbursalNote}>Base due + 1% interest</Text>
-                        </View>
-                      </View>
-
-                      <View style={styles.disbursalSubDivider} />
-
-                      <View style={styles.disbursalSubRow}>
-                        <View>
-                          <Text style={styles.disbursalSubLabel}>TOTAL PAYABLE</Text>
-                          <Text style={styles.disbursalSubVal}>{formatCurrency(scheduleSummary.totalDueAmount)}</Text>
-                        </View>
-                        <View style={{ alignItems: 'center' }}>
-                          <Text style={styles.disbursalSubLabel}>TOTAL PAID</Text>
-                          <Text style={[styles.disbursalSubVal, { color: '#059669' }]}>
-                            {formatCurrency(scheduleSummary.totalPaidAmount)}
-                          </Text>
-                        </View>
-                        <View style={{ alignItems: 'flex-end' }}>
-                          <Text style={styles.disbursalSubLabel}>REMAINING BALANCE</Text>
-                          <Text style={[styles.disbursalSubVal, { color: '#dc2626' }]}>
-                            {formatCurrency(scheduleSummary.remainingBalanceDue)}
-                          </Text>
-                        </View>
-                      </View>
-                    </View>
-
-                    {/* Action Bar (Pay Now / Pay in Advance, Due Chart, Claim Prize) */}
-                    <View style={styles.cardActionRow}>
-                      <TouchableOpacity
-                        style={[styles.payNowBtn, isCurrentMonthPaid && { backgroundColor: '#d97706' }]}
-                        onPress={() => handleOpenPay(item, isCurrentMonthPaid, amountDueForChit)}
-                        activeOpacity={0.85}
-                      >
-                        <Ionicons name={isCurrentMonthPaid ? "arrow-forward-circle-outline" : "card-outline"} size={14} color={Colors.white} />
-                        <Text style={styles.payNowBtnText}>
-                          {isCurrentMonthPaid ? 'Pay in Advance' : 'Pay Now'}
-                        </Text>
-                      </TouchableOpacity>
-
-                      <TouchableOpacity
-                        style={styles.scheduleBtn}
-                        onPress={() =>
-                          navigation.navigate('CustomerSchedule', {
-                            customer: customerRecord,
-                            chit: item,
-                          })
-                        }
-                        activeOpacity={0.8}
-                      >
-                        <Ionicons name="calendar-outline" size={13} color={Colors.text} />
-                        <Text style={styles.scheduleBtnText}>Due Chart</Text>
-                      </TouchableOpacity>
-
-                      {isDisbursed ? (
-                        <View style={styles.disbursedPill}>
-                          <Ionicons name="checkmark-circle" size={13} color="#065f46" />
-                          <Text style={styles.disbursedText}>Disbursed</Text>
-                        </View>
-                      ) : isPending ? (
-                        <View style={styles.pendingClaimPill}>
-                          <Text style={styles.pendingClaimText}>In Review</Text>
-                        </View>
-                      ) : (
-                        <TouchableOpacity
-                          style={styles.claimPrizeBtn}
-                          onPress={() => handleOpenWithdraw(item)}
-                          activeOpacity={0.8}
-                        >
-                          <Ionicons name="trophy-outline" size={13} color={Colors.gold.dark} />
-                          <Text style={styles.claimPrizeBtnText}>Claim</Text>
-                        </TouchableOpacity>
-                      )}
-                    </View>
-                  </View>
-                );
-              })
-            )}
+          <View style={styles.activeSubscriberBadge}>
+            <Ionicons name="shield-checkmark" size={13} color="#059669" />
+            <Text style={styles.activeSubscriberBadgeText}>Verified</Text>
           </View>
+        </View>
 
-          {/* Official Company Bank & UPI Transfer Card */}
-          <View style={styles.bankCard}>
-            <View style={styles.bankTopRow}>
-              <View style={styles.bankIconCircle}>
-                <Ionicons name="shield-checkmark" size={20} color={Colors.navy.primary} />
+        {/* 1. Account Hero Card (Screenshot 2 Match) */}
+        <View style={styles.heroCardScreenshot2}>
+          <View style={styles.heroTopScreenshot2}>
+            <View style={styles.avatarCircleScreenshot2}>
+              <Text style={styles.avatarTextScreenshot2}>
+                {(customerRecord?.name || user?.name || 'C').charAt(0).toUpperCase()}
+              </Text>
+            </View>
+
+            <View style={{ flex: 1, marginLeft: 12 }}>
+              <View style={styles.welcomePillWrap}>
+                <Text style={styles.welcomeSalutationText}>WELCOME BACK</Text>
               </View>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.bankCardTitle}>Official Payment Account</Text>
-                <Text style={styles.bankCardSub}>{companyBank?.bankName || 'HDFC Bank'} • Verified Direct Deposit</Text>
+              <Text style={styles.clientNameScreenshot2} numberOfLines={1}>
+                {customerRecord?.name || user?.name || 'Valued Member'}
+              </Text>
+              <View style={styles.clientMetaRow}>
+                <Ionicons name="card-outline" size={12} color="#102B63" />
+                <Text style={styles.clientMetaText}>ID: {customerRecord?.id || user?.id || '2 - 9840123'}</Text>
               </View>
+              <View style={styles.clientMetaRow}>
+                <Ionicons name="call-outline" size={12} color="#102B63" />
+                <Text style={styles.clientMetaText}>{customerRecord?.phone || user?.phone || '456'}</Text>
+              </View>
+            </View>
+
+            {/* Right Action Icons Row */}
+            <View style={styles.heroActionsRow}>
               <TouchableOpacity
-                style={styles.viewQrPill}
-                onPress={() => setShowQrModal(companyBank)}
+                style={styles.heroIconBtn}
+                onPress={() => setShowNotifModal(true)}
                 activeOpacity={0.8}
               >
-                <Ionicons name="qr-code-outline" size={14} color={Colors.navy.primary} />
-                <Text style={styles.viewQrPillText}>QR</Text>
+                <Ionicons name="notifications-outline" size={18} color="#102B63" />
+                {notifications.filter((n) => !n.isRead).length > 0 && (
+                  <View style={styles.heroDotBadge} />
+                )}
               </TouchableOpacity>
-            </View>
 
-            <View style={styles.bankGrid}>
-              <View style={styles.bankDetailItem}>
-                <Text style={styles.bLabel}>HOLDER</Text>
-                <Text style={styles.bVal}>{companyBank?.accountHolderName || 'Jenista Chits Pvt Ltd'}</Text>
-              </View>
-              <View style={styles.bankDetailItem}>
-                <Text style={styles.bLabel}>A/C NUMBER</Text>
-                <TouchableOpacity
-                  style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}
-                  onPress={() => copyToClipboard(companyBank?.accountNumber || '', 'acc')}
-                >
-                  <Text style={styles.bValMono}>{companyBank?.accountNumber || '50200084729104'}</Text>
-                  <Ionicons name="copy-outline" size={12} color={Colors.navy.primary} />
-                </TouchableOpacity>
-              </View>
-              <View style={styles.bankDetailItem}>
-                <Text style={styles.bLabel}>IFSC</Text>
-                <TouchableOpacity
-                  style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}
-                  onPress={() => copyToClipboard(companyBank?.ifscCode || companyBank?.ifsc || '', 'ifsc')}
-                >
-                  <Text style={styles.bValMono}>{companyBank?.ifscCode || companyBank?.ifsc || 'HDFC0000123'}</Text>
-                  <Ionicons name="copy-outline" size={12} color={Colors.navy.primary} />
-                </TouchableOpacity>
-              </View>
-              <View style={styles.bankDetailItem}>
-                <Text style={styles.bLabel}>UPI ID</Text>
-                <TouchableOpacity
-                  style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}
-                  onPress={() => copyToClipboard(companyBank?.upiId || 'jenistachits@hdfcbank', 'upi')}
-                >
-                  <Text style={styles.bValGold}>{companyBank?.upiId || 'jenistachits@hdfcbank'}</Text>
-                  <Ionicons name="copy-outline" size={12} color={Colors.gold.dark} />
-                </TouchableOpacity>
-              </View>
+              <TouchableOpacity
+                style={styles.heroReferBtn}
+                onPress={() => setIsReferModalOpen(true)}
+                activeOpacity={0.8}
+              >
+                <Ionicons name="gift-outline" size={14} color="#102B63" />
+                <Text style={styles.heroReferText}>Refer & Earn</Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity style={styles.heroLogoutBtn} onPress={logout} activeOpacity={0.8}>
+                <Ionicons name="exit-outline" size={18} color="#EF4444" />
+              </TouchableOpacity>
             </View>
           </View>
+        </View>
 
-          {/* Recent Transactions List with Print Receipt */}
-          <View style={{ paddingHorizontal: 16 }}>
-            <View style={styles.sectionHeader}>
-              <Text style={styles.sectionTitle}>Recent Receipts ({transactions.length})</Text>
-              <TouchableOpacity onPress={() => setShowStatementsModal(true)}>
-                <Text style={styles.viewAllText}>View All</Text>
-              </TouchableOpacity>
+        {/* 1.1 Jenista Chits Stories Tray (Where customer sees admin posted stories) */}
+        <View style={styles.storiesContainerSection}>
+          <View style={styles.storiesSectionHeader}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+              <Ionicons name="sparkles" size={14} color="#D7A928" />
+              <Text style={styles.storiesSectionTitle}>JENISTA CHITS STORIES</Text>
             </View>
+            <View style={styles.storiesLiveBadge}>
+              <View style={styles.storiesLiveDot} />
+              <Text style={styles.storiesLiveText}>UPDATES</Text>
+            </View>
+          </View>
+          <JenistaStoriesTray navigation={navigation} />
+        </View>
 
-            {transactions.length === 0 ? (
-              <View style={styles.emptyCardSmall}>
-                <Text style={{ fontSize: 12, color: Colors.textMuted }}>No transactions recorded yet.</Text>
-              </View>
-            ) : (
-              transactions.slice(0, 5).map((t, idx) => (
-                <View key={idx} style={styles.trxRow}>
-                  <View style={{ flex: 1 }}>
-                    <Text style={styles.trxTitle} numberOfLines={1}>
-                      {t.description || 'Chit Installment Payment'}
-                    </Text>
-                    <Text style={styles.trxMeta}>
-                      {formatDate(t.date)} • Ref: {t.id}
-                    </Text>
-                  </View>
-                  <View style={{ alignItems: 'flex-end', gap: 4 }}>
-                    <Text style={styles.trxAmount}>+{formatCurrency(t.amount)}</Text>
-                    <TouchableOpacity
-                      style={styles.printReceiptBtn}
-                      onPress={() =>
-                        generateAndShareReceipt({
-                          receiptNo: t.id,
-                          date: t.date,
-                          customerName: user?.name,
-                          customerId: user?.id,
-                          customerMobile: user?.phone,
-                          amount: t.amount,
-                          description: t.description,
-                          referenceNo: t.reference,
-                        })
-                      }
-                      activeOpacity={0.8}
-                    >
-                      <Ionicons name="print-outline" size={11} color={Colors.navy.primary} />
-                      <Text style={styles.printReceiptText}>Receipt</Text>
-                    </TouchableOpacity>
-                  </View>
+        {/* 4-Stat Metric Cards Grid (Screenshot 2 Match) */}
+        <View style={styles.metricsGridScreenshot2}>
+          {/* Card 1: Active Chits */}
+          <TouchableOpacity
+            style={styles.metricCardScreenshot2}
+            activeOpacity={0.85}
+            onPress={() => setActiveTab('myChits')}
+          >
+            <View style={[styles.metricIconCircle, { backgroundColor: '#DBEAFE' }]}>
+              <Ionicons name="people" size={18} color="#2563EB" />
+            </View>
+            <View style={{ flex: 1, marginLeft: 10 }}>
+              <Text style={styles.metricLabelScreenshot2}>ACTIVE CHITS</Text>
+              <Text style={[styles.metricValScreenshot2, { color: '#102B63' }]}>{chits.length}</Text>
+            </View>
+            <View style={[styles.chevronCircle, { backgroundColor: '#EFF6FF' }]}>
+              <Ionicons name="chevron-forward" size={14} color="#2563EB" />
+            </View>
+          </TouchableOpacity>
+
+          {/* Card 2: Total Invested */}
+          <TouchableOpacity
+            style={styles.metricCardScreenshot2}
+            activeOpacity={0.85}
+            onPress={() => setShowStatementsModal(true)}
+          >
+            <View style={[styles.metricIconCircle, { backgroundColor: '#D1FAE5' }]}>
+              <Ionicons name="cash" size={18} color="#059669" />
+            </View>
+            <View style={{ flex: 1, marginLeft: 10 }}>
+              <Text style={styles.metricLabelScreenshot2}>TOTAL INVESTED</Text>
+              <Text style={[styles.metricValScreenshot2, { color: '#059669' }]}>{formatCurrency(totalInvested)}</Text>
+            </View>
+            <View style={[styles.chevronCircle, { backgroundColor: '#ECFDF5' }]}>
+              <Ionicons name="chevron-forward" size={14} color="#059669" />
+            </View>
+          </TouchableOpacity>
+
+          {/* Card 3: Total Withdrawn */}
+          <TouchableOpacity
+            style={styles.metricCardScreenshot2}
+            activeOpacity={0.85}
+            onPress={() => setActiveTab('prizesRewards')}
+          >
+            <View style={[styles.metricIconCircle, { backgroundColor: '#EDE9FE' }]}>
+              <Ionicons name="wallet" size={18} color="#7C3AED" />
+            </View>
+            <View style={{ flex: 1, marginLeft: 10 }}>
+              <Text style={styles.metricLabelScreenshot2}>TOTAL WITHDRAWN</Text>
+              <Text style={[styles.metricValScreenshot2, { color: '#7C3AED' }]}>{formatCurrency(totalWithdrawnAmount)}</Text>
+            </View>
+            <View style={[styles.chevronCircle, { backgroundColor: '#F5F3FF' }]}>
+              <Ionicons name="chevron-forward" size={14} color="#7C3AED" />
+            </View>
+          </TouchableOpacity>
+
+          {/* Card 4: Next Due */}
+          <TouchableOpacity
+            style={styles.metricCardScreenshot2}
+            activeOpacity={0.85}
+            onPress={() => {
+              if (chits.length > 0) {
+                setPaymentModalChit(chits[0]);
+                setPayAmount(String(upcomingDueThisMonth > 0 ? upcomingDueThisMonth : (chits[0]?.monthlyInstallment || 5000)));
+              }
+            }}
+          >
+            <View style={[styles.metricIconCircle, { backgroundColor: '#FFEDD5' }]}>
+              <Ionicons name="calendar" size={18} color="#D97706" />
+            </View>
+            <View style={{ flex: 1, marginLeft: 10 }}>
+              <Text style={styles.metricLabelScreenshot2}>NEXT DUE</Text>
+              <Text style={[styles.metricValScreenshot2, { color: '#D97706' }]}>
+                {formatCurrency(upcomingDueThisMonth > 0 ? upcomingDueThisMonth : (chits[0]?.monthlyInstallment || 0))}
+              </Text>
+            </View>
+            <View style={[styles.chevronCircle, { backgroundColor: '#FFFBEB' }]}>
+              <Ionicons name="chevron-forward" size={14} color="#D97706" />
+            </View>
+          </TouchableOpacity>
+        </View>
+
+        {/* 2. Web-Style Segment Tabs Bar */}
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.tabsScrollContent}
+          style={styles.tabsScroll}
+        >
+          <TouchableOpacity
+            style={[styles.tabButtonScreenshot2, activeTab === 'myChits' && styles.tabButtonActiveScreenshot2]}
+            onPress={() => setActiveTab('myChits')}
+            activeOpacity={0.8}
+          >
+            <Ionicons
+              name="pie-chart"
+              size={15}
+              color={activeTab === 'myChits' ? '#FFFFFF' : '#102B63'}
+            />
+            <Text style={[styles.tabButtonTextScreenshot2, activeTab === 'myChits' && styles.tabButtonTextActiveScreenshot2]}>
+              My Portfolio
+            </Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={[styles.tabButton, activeTab === 'regularPlan' && styles.tabButtonActive]}
+            onPress={() => setActiveTab('regularPlan')}
+            activeOpacity={0.8}
+          >
+            <Ionicons
+              name="calendar"
+              size={15}
+              color={activeTab === 'regularPlan' ? Colors.gold.dark : Colors.textSecondary}
+            />
+            <Text style={[styles.tabButtonText, activeTab === 'regularPlan' && styles.tabButtonTextActive]}>
+              Regular (20M)
+            </Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={[styles.tabButton, activeTab === 'fixedPlan' && styles.tabButtonActive]}
+            onPress={() => setActiveTab('fixedPlan')}
+            activeOpacity={0.8}
+          >
+            <Ionicons
+              name="grid"
+              size={15}
+              color={activeTab === 'fixedPlan' ? Colors.gold.dark : Colors.textSecondary}
+            />
+            <Text style={[styles.tabButtonText, activeTab === 'fixedPlan' && styles.tabButtonTextActive]}>
+              Fixed (20M)
+            </Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={[styles.tabButton, activeTab === 'auctionPlan' && styles.tabButtonActive]}
+            onPress={() => setActiveTab('auctionPlan')}
+            activeOpacity={0.8}
+          >
+            <Ionicons
+              name="hammer"
+              size={15}
+              color={activeTab === 'auctionPlan' ? Colors.gold.dark : Colors.textSecondary}
+            />
+            <Text style={[styles.tabButtonText, activeTab === 'auctionPlan' && styles.tabButtonTextActive]}>
+              Auction (20M)
+            </Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={[styles.tabButton, activeTab === 'prizesRewards' && styles.tabButtonActive]}
+            onPress={() => setActiveTab('prizesRewards')}
+            activeOpacity={0.8}
+          >
+            <Ionicons
+              name="trophy"
+              size={15}
+              color={activeTab === 'prizesRewards' ? Colors.gold.dark : Colors.textSecondary}
+            />
+            <Text style={[styles.tabButtonText, activeTab === 'prizesRewards' && styles.tabButtonTextActive]}>
+              Prizes & Notices
+            </Text>
+          </TouchableOpacity>
+        </ScrollView>
+
+        {/* TAB 1: MY PORTFOLIO */}
+        {activeTab === 'myChits' && (
+          <View style={{ gap: 14 }}>
+            {/* Pending Verifications Banner */}
+            {pendingRequests.filter((r) => r.status === 'PENDING').length > 0 && (
+              <View style={styles.pendingVerifyBanner}>
+                <View style={styles.pulsingDot} />
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.pendingVerifyTitle}>
+                    Pending Payment Verifications ({pendingRequests.filter((r) => r.status === 'PENDING').length})
+                  </Text>
+                  <Text style={styles.pendingVerifySub}>
+                    Awaiting branch admin verification. Receipts will update immediately upon approval.
+                  </Text>
                 </View>
-              ))
+              </View>
             )}
-          </View>
-        </View>
-      )}
 
-      {/* TAB 2: REGULAR PLAN SCHEDULE (20M) */}
-      {activeTab === 'regularPlan' && (
-        <View style={styles.planScheduleContainer}>
-          <View style={styles.planHeaderCard}>
-            <Text style={styles.planHeaderBadge}>OFFICIAL BROCHURE PLAN</Text>
-            <Text style={styles.planHeaderTitle}>Regular Scheme (20 Months)</Text>
-            <Text style={styles.planHeaderSub}>
-              Low dues starting from 3.75%, guaranteed prize payouts up to 95%, total dues capped at 84.35%.
-            </Text>
-
-            {/* Category Pills */}
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginTop: 12 }}>
-              {defaultRegularCategories.map((cat) => (
-                <TouchableOpacity
-                  key={cat.id}
-                  style={[styles.catPill, selectedRegularCat === cat.value && styles.catPillActive]}
-                  onPress={() => setSelectedRegularCat(cat.value)}
-                >
-                  <Text
-                    style={[styles.catPillText, selectedRegularCat === cat.value && styles.catPillTextActive]}
-                  >
-                    {formatCurrency(cat.value)}
+            {/* Quick Pay CTA Bar when due */}
+            {upcomingDueThisMonth > 0 ? (
+              <View style={styles.alertBanner}>
+                <Ionicons name="information-circle" size={20} color="#c2410c" />
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.alertTitle}>Installment Payment Due</Text>
+                  <Text style={styles.alertText}>
+                    You have {formatCurrency(upcomingDueThisMonth)} due for this month (Upcoming Due: 15th). Pay online via UPI or Bank Transfer.
+                    {pendingDues > upcomingDueThisMonth && ` (Total balance: ${formatCurrency(pendingDues)})`}
                   </Text>
-                </TouchableOpacity>
-              ))}
-            </ScrollView>
-          </View>
-
-          {/* Schedule Table */}
-          <View style={styles.scheduleTableCard}>
-            <View style={styles.scheduleTableHeader}>
-              <Text style={[styles.scheduleThText, { width: 50 }]}>MONTH</Text>
-              <Text style={[styles.scheduleThText, { flex: 1, textAlign: 'center' }]}>INSTALLMENT</Text>
-              <Text style={[styles.scheduleThText, { flex: 1, textAlign: 'right' }]}>PRIZE MONEY</Text>
-            </View>
-            {regularPlan.schedule.map((row) => (
-              <View key={row.month} style={styles.scheduleTableRow}>
-                <Text style={[styles.scheduleTdText, { width: 50, fontWeight: '800' }]}>M{row.month}</Text>
-                <Text style={[styles.scheduleTdText, { flex: 1, textAlign: 'center', color: Colors.navy.primary }]}>
-                  {formatCurrency(row.due)}
-                </Text>
-                <Text style={[styles.scheduleTdText, { flex: 1, textAlign: 'right', color: Colors.gold.dark, fontWeight: '800' }]}>
-                  {row.isCompany ? 'Company' : formatCurrency(row.payment)}
-                </Text>
+                </View>
               </View>
-            ))}
-            {/* TOTAL Row */}
-            <View style={[styles.scheduleTableRow, { backgroundColor: '#fef3c7', borderTopWidth: 2, borderTopColor: '#f59e0b' }]}>
-              <Text style={[styles.scheduleTdText, { width: 50, fontWeight: '900', color: Colors.navy.primary }]}>TOTAL</Text>
-              <Text style={[styles.scheduleTdText, { flex: 1, textAlign: 'center', color: Colors.navy.primary, fontWeight: '900' }]}>
-                {formatCurrency(regularPlan.totalDue)}
-              </Text>
-              <Text style={[styles.scheduleTdText, { flex: 1, textAlign: 'right', color: Colors.gold.dark, fontWeight: '900' }]}>
-                {formatCurrency(regularPlan.maxPayout)}
-              </Text>
-            </View>
-          </View>
-        </View>
-      )}
-
-      {/* TAB 3: FIXED PLAN SCHEDULE (20M) */}
-      {activeTab === 'fixedPlan' && (
-        <View style={styles.planScheduleContainer}>
-          <View style={[styles.planHeaderCard, { backgroundColor: '#064e3b' }]}>
-            <Text style={[styles.planHeaderBadge, { backgroundColor: '#a7f3d0', color: '#065f46' }]}>
-              FIXED PLAN SCHEME
-            </Text>
-            <Text style={styles.planHeaderTitle}>Fixed Plan (20 Months)</Text>
-            <Text style={styles.planHeaderSub}>
-              Predetermined fixed monthly installments with increasing payout multipliers up to 114%.
-            </Text>
-
-            {/* Category Pills */}
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginTop: 12 }}>
-              {defaultFixedCategories.map((cat) => (
-                <TouchableOpacity
-                  key={cat.id}
-                  style={[styles.catPill, selectedFixedCat === cat.value && styles.catPillActive]}
-                  onPress={() => setSelectedFixedCat(cat.value)}
-                >
-                  <Text
-                    style={[styles.catPillText, selectedFixedCat === cat.value && styles.catPillTextActive]}
-                  >
-                    {formatCurrency(cat.value)}
+            ) : pendingDues > 0 ? (
+              <View style={styles.alertBanner}>
+                <Ionicons name="information-circle" size={20} color="#c2410c" />
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.alertTitle}>Installment Payment Due</Text>
+                  <Text style={styles.alertText}>
+                    You have {formatCurrency(pendingDues)} outstanding dues. Pay online via UPI or Bank Transfer.
                   </Text>
-                </TouchableOpacity>
-              ))}
-            </ScrollView>
-          </View>
-
-          {/* Schedule Table */}
-          <View style={styles.scheduleTableCard}>
-            <View style={styles.scheduleTableHeader}>
-              <Text style={[styles.scheduleThText, { width: 50 }]}>MONTH</Text>
-              <Text style={[styles.scheduleThText, { flex: 1, textAlign: 'center' }]}>FIXED DUE</Text>
-              <Text style={[styles.scheduleThText, { flex: 1, textAlign: 'right' }]}>PAYOUT</Text>
-            </View>
-            {fixedPlan.schedule.map((row) => (
-              <View key={row.month} style={styles.scheduleTableRow}>
-                <Text style={[styles.scheduleTdText, { width: 50, fontWeight: '800' }]}>M{row.month}</Text>
-                <Text style={[styles.scheduleTdText, { flex: 1, textAlign: 'center', color: Colors.navy.primary }]}>
-                  {formatCurrency(row.due)}
-                </Text>
-                <Text style={[styles.scheduleTdText, { flex: 1, textAlign: 'right', color: row.isCompany ? '#1e293b' : '#047857', fontWeight: '800' }]}>
-                  {row.isCompany ? 'COMPANY' : formatCurrency(row.payout)}
-                </Text>
+                </View>
               </View>
-            ))}
-            {/* TOTAL Row */}
-            <View style={[styles.scheduleTableRow, { backgroundColor: '#f1f5f9', borderTopWidth: 2, borderTopColor: '#cbd5e1' }]}>
-              <Text style={[styles.scheduleTdText, { width: 50, fontWeight: '900', color: Colors.navy.primary }]}>TOTAL</Text>
-              <Text style={[styles.scheduleTdText, { flex: 1, textAlign: 'center', color: Colors.navy.primary, fontWeight: '900' }]}>
-                {formatCurrency(fixedPlan.totalDue)}
-              </Text>
-              <Text style={[styles.scheduleTdText, { flex: 1, textAlign: 'right', color: '#047857', fontWeight: '900' }]}>
-                {formatCurrency(fixedPlan.maxPayout)}
-              </Text>
+            ) : null}
+
+            {/* Section: My Chit Groups */}
+            <View style={styles.sectionHeader}>
+              <Text style={styles.sectionTitle}>My Chit Enrollments ({chits.length})</Text>
+              <TouchableOpacity
+                style={styles.statementsActionPill}
+                onPress={() => setShowStatementsModal(true)}
+                activeOpacity={0.8}
+              >
+                <Ionicons name="document-text-outline" size={13} color={Colors.navy.primary} />
+                <Text style={styles.statementsActionText}>All Statements</Text>
+              </TouchableOpacity>
             </View>
-          </View>
-        </View>
-      )}
 
-      {/* TAB 4: AUCTION PLAN SCHEDULE (20M) */}
-      {activeTab === 'auctionPlan' && (
-        <View style={styles.planScheduleContainer}>
-          <View style={[styles.planHeaderCard, { backgroundColor: '#581c87' }]}>
-            <Text style={[styles.planHeaderBadge, { backgroundColor: '#e9d5ff', color: '#6b21a8' }]}>
-              AUCTION REVERSE BID
-            </Text>
-            <Text style={styles.planHeaderTitle}>Auction Scheme (20 Months)</Text>
-            <Text style={styles.planHeaderSub}>
-              Transparent reverse bidding capped at 30% discount. Dividends distributed to members monthly.
-            </Text>
-
-            {/* Category Pills */}
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginTop: 12 }}>
-              {defaultAuctionCategories.map((cat) => (
-                <TouchableOpacity
-                  key={cat.id}
-                  style={[styles.catPill, selectedAuctionCat === cat.value && styles.catPillActive]}
-                  onPress={() => setSelectedAuctionCat(cat.value)}
-                >
-                  <Text
-                    style={[styles.catPillText, selectedAuctionCat === cat.value && styles.catPillTextActive]}
-                  >
-                    {formatCurrency(cat.value)}
-                  </Text>
-                </TouchableOpacity>
-              ))}
-            </ScrollView>
-          </View>
-
-          {/* Schedule Table */}
-          <View style={styles.scheduleTableCard}>
-            <View style={styles.scheduleTableHeader}>
-              <Text style={[styles.scheduleThText, { width: 45 }]}>MO</Text>
-              <Text style={[styles.scheduleThText, { flex: 1, textAlign: 'center' }]}>NET DUE</Text>
-              <Text style={[styles.scheduleThText, { flex: 0.9, textAlign: 'center' }]}>DIVIDEND</Text>
-              <Text style={[styles.scheduleThText, { flex: 1, textAlign: 'right' }]}>PRIZE</Text>
-            </View>
-            {auctionPlan.schedule.map((row) => (
-              <View key={row.month} style={styles.scheduleTableRow}>
-                <Text style={[styles.scheduleTdText, { width: 45, fontWeight: '800' }]}>M{row.month}</Text>
-                <Text style={[styles.scheduleTdText, { flex: 1, textAlign: 'center', color: Colors.navy.primary }]}>
-                  {formatCurrency(row.netDue)}
-                </Text>
-                <Text style={[styles.scheduleTdText, { flex: 0.9, textAlign: 'center', color: '#047857' }]}>
-                  {row.dividend > 0 ? `+${formatCurrency(row.dividend)}` : '—'}
-                </Text>
-                <Text style={[styles.scheduleTdText, { flex: 1, textAlign: 'right', color: '#6b21a8', fontWeight: '800' }]}>
-                  {formatCurrency(row.payout)}
-                </Text>
-              </View>
-            ))}
-          </View>
-        </View>
-      )}
-
-      {/* TAB 5: PRIZES, REWARDS & ANNOUNCEMENTS */}
-      {activeTab === 'prizesRewards' && (
-        <View style={styles.prizesRewardsContainer}>
-          {/* Festive Dividend Promotion Banner */}
-          <View style={styles.festivePromoCard}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-              <View style={styles.trophyCircle}>
-                <Ionicons name="sparkles" size={20} color={Colors.gold.primary} />
-              </View>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.festivePromoTag}>FESTIVAL PRIVILEGE 2026</Text>
-                <Text style={styles.festivePromoTitle}>1% Festive Dividend Credit</Text>
-                <Text style={styles.festivePromoSub}>
-                  Pay before the 10th of every month to receive direct dividend cashback applied to your account.
-                </Text>
-              </View>
-            </View>
-          </View>
-
-          {/* Prize Claims & Disbursals Section */}
-          <View style={styles.sectionHeader}>
-            <Text style={styles.sectionTitle}>Prize Money Claims & Disbursals</Text>
-          </View>
-
-          {chits.length === 0 && pendingWithdrawals.length === 0 ? (
-            <View style={styles.emptyCard}>
-              <Ionicons name="trophy-outline" size={36} color={Colors.textMuted} />
-              <Text style={styles.emptyTitle}>No Prize Claims Yet</Text>
-              <Text style={styles.emptySub}>
-                When you win an auction or complete a fixed plan, claim your prize payout here.
-              </Text>
-            </View>
-          ) : (
-            <View style={{ gap: 10, paddingHorizontal: 16 }}>
-              {chits.map((item, idx) => {
-                const chitVal = item.chitValue || 100000;
-                const netPrize = chitVal * 0.95;
-                const wReq = pendingWithdrawals.find((w) => w.groupId === item.groupId);
-                const isDisbursed = item.isWithdrawn || (wReq && wReq.status === 'DISBURSED');
-                const isPending = wReq && wReq.status === 'PENDING_ADMIN_DISBURSAL';
-
-                return (
-                  <View key={`prize-${idx}`} style={styles.prizeCard}>
-                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-                      <View style={{ flex: 1 }}>
-                        <Text style={styles.prizeCardTitle}>{item.groupName}</Text>
-                        <Text style={styles.prizeCardSub}>
-                          Ticket #{item.ticketNumber} • Value: {formatCurrency(chitVal)}
-                        </Text>
+            <View style={styles.chitsList}>
+              {chits.length === 0 ? (
+                <View style={styles.emptyCardScreenshot2}>
+                  {/* Illustrated Clipboard Card */}
+                  <View style={styles.clipboardGraphicBox}>
+                    <View style={styles.clipboardLeavesBg}>
+                      <Ionicons name="leaf" size={28} color="#93C5FD" style={{ transform: [{ rotate: '-25deg' }] }} />
+                      <Ionicons name="leaf" size={32} color="#60A5FA" style={{ transform: [{ rotate: '35deg' }], marginLeft: 14 }} />
+                    </View>
+                    <View style={styles.clipboardBody}>
+                      <View style={styles.clipboardTopClip} />
+                      <View style={styles.clipboardRowLine}>
+                        <Ionicons name="checkmark-circle" size={14} color="#2563EB" />
+                        <View style={styles.clipboardLine} />
                       </View>
-                      <View
-                        style={[
-                          styles.prizeStatusPill,
-                          isDisbursed
-                            ? styles.prizeStatusDisbursed
-                            : isPending
-                            ? styles.prizeStatusPending
-                            : styles.prizeStatusReady,
-                        ]}
-                      >
-                        <Text
-                          style={[
-                            styles.prizeStatusText,
-                            isDisbursed
-                              ? { color: '#065f46' }
-                              : isPending
-                              ? { color: '#92400e' }
-                              : { color: Colors.navy.primary },
-                          ]}
-                        >
-                          {isDisbursed ? '✓ DISBURSED' : isPending ? '⏳ UNDER REVIEW' : 'ELIGIBLE'}
-                        </Text>
+                      <View style={styles.clipboardRowLine}>
+                        <Ionicons name="checkmark-circle" size={14} color="#2563EB" />
+                        <View style={styles.clipboardLine} />
+                      </View>
+                      <View style={styles.clipboardRowLine}>
+                        <Ionicons name="checkmark-circle" size={14} color="#2563EB" />
+                        <View style={styles.clipboardLine} />
                       </View>
                     </View>
+                    <View style={styles.clipboardPlusBadge}>
+                      <Ionicons name="add" size={18} color="#FFFFFF" />
+                    </View>
+                  </View>
 
-                    <View style={styles.prizeCardDivider} />
+                  <Text style={styles.emptyTitleScreenshot2}>No Active Chit Enrollments</Text>
+                  <Text style={styles.emptySubScreenshot2}>
+                    You are not currently enrolled in any chit groups. Contact admin to join a savings scheme.
+                  </Text>
 
-                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-                      <View>
-                        <Text style={styles.subLabel}>NET PRIZE (95%)</Text>
-                        <Text style={[styles.mainVal, { color: Colors.gold.dark }]}>{formatCurrency(netPrize)}</Text>
-                      </View>
+                  <TouchableOpacity
+                    style={styles.chatSupportQuickBtn}
+                    onPress={() => navigation.navigate('ChatScreen')}
+                    activeOpacity={0.85}
+                  >
+                    <Ionicons name="chatbubbles" size={16} color="#FFFFFF" />
+                    <Text style={styles.chatSupportQuickBtnText}>Chat with Customer Desk</Text>
+                  </TouchableOpacity>
+                </View>
+              ) : (
+                chits.map((item, idx) => {
+                  const chitVal = item.chitValue || 100000;
+                  const prizeVal = chitVal * 0.95;
+                  const wReq = pendingWithdrawals.find((w) => w.groupId === item.groupId);
+                  const isDisbursed = item.isWithdrawn || (wReq && wReq.status === 'DISBURSED');
+                  const isPending = wReq && wReq.status === 'PENDING_ADMIN_DISBURSAL';
 
-                      {!isDisbursed && !isPending && (
-                        <TouchableOpacity
-                          style={styles.claimPrizeActionBtn}
-                          onPress={() => handleOpenWithdraw(item)}
-                          activeOpacity={0.85}
-                        >
-                          <Ionicons name="wallet-outline" size={14} color={Colors.white} />
-                          <Text style={styles.claimPrizeActionText}>Claim Prize</Text>
-                        </TouchableOpacity>
-                      )}
+                  const gDetails = getGroupDetails(item.groupId, item.groupName);
+                  const scheduleSummary = buildCustomerChitSchedule({
+                    customer: customerRecord || user,
+                    chit: item,
+                    group: gDetails.group,
+                    ledgerTransactions: transactions,
+                  });
+                  const firstUnpaidRow = scheduleSummary.schedule.find((r) => r.status !== 'PAID');
+                  const isCurrentMonthPaid =
+                    !firstUnpaidRow ||
+                    (firstUnpaidRow.monthNumber > 1 && item.paymentStatus === 'PAID') ||
+                    (item.paymentStatus === 'PAID' && scheduleSummary.remainingBalanceDue === 0);
+                  const targetRow = firstUnpaidRow || scheduleSummary.schedule[scheduleSummary.schedule.length - 1];
+                  const nextDueStr = targetRow ? targetRow.dueDate : (item as any)?.dueDate || '15 Oct, 2026';
+                  const amountDueForChit = targetRow ? targetRow.revisedDue : item.monthlyInstallment || 5000;
+                  const duration = Number(item.duration || scheduleSummary.totalDurationMonths || 20);
+                  const baseMonthlyDue = Math.round(chitVal / duration);
+                  const monthlyInterest = Math.round(chitVal * 0.01); // 1% per month post-disbursal fee
+                  const postDrawDue = baseMonthlyDue + monthlyInterest;
 
-                      {isPending && (
-                        <Text style={styles.pendingReviewNotice}>
-                          Payment details submitted. Disbursal in progress.
-                        </Text>
-                      )}
-
-                      {isDisbursed && (
-                        <View style={{ alignItems: 'flex-end' }}>
-                          <Text style={{ fontSize: 11, color: '#059669', fontWeight: '800' }}>
-                            Transferred to Bank/UPI
+                  return (
+                    <View key={idx} style={styles.chitCard}>
+                      {/* Header Row */}
+                      <View style={styles.chitHeader}>
+                        <View style={{ flex: 1 }}>
+                          <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+                            <Text style={styles.groupTitle}>{item.groupName}</Text>
+                            {isCurrentMonthPaid && (
+                              <View style={styles.currentMonthPaidBadge}>
+                                <Text style={styles.currentMonthPaidBadgeText}>✓ CURRENT MONTH PAID</Text>
+                              </View>
+                            )}
+                          </View>
+                          <Text style={styles.ticketSubtitle}>
+                            Ticket #{item.ticketNumber} • {scheduleSummary.scheme || item.scheme || 'Fixed'} Plan ({duration}M)
                           </Text>
-                          <Text style={{ fontSize: 10, color: Colors.textMuted }}>
-                            Ref: {wReq?.id || 'DISBURSED'}
+
+                          {/* Group Total Members Badge */}
+                          <View style={styles.groupMembersPill}>
+                            <Ionicons name="people" size={11} color="#92400e" />
+                            <Text style={styles.groupMembersPillText}>
+                              Total Members: {gDetails.totalMembers} ({gDetails.enrolledCount} Enrolled)
+                            </Text>
+                          </View>
+                        </View>
+                        <View style={[styles.activePlanBadge, isCurrentMonthPaid && { backgroundColor: '#d1fae5' }]}>
+                          <Text style={[styles.activePlanText, isCurrentMonthPaid && { color: '#065f46' }]}>
+                            {isCurrentMonthPaid ? 'ADVANCE ELIGIBLE' : item.paymentStatus || 'ACTIVE'}
                           </Text>
                         </View>
-                      )}
-                    </View>
-                  </View>
-                );
-              })}
-            </View>
-          )}
+                      </View>
 
-          {/* Company Announcements & Circulars */}
-          <View style={[styles.sectionHeader, { marginTop: 14 }]}>
-            <Text style={styles.sectionTitle}>Company Notices & Broadcasts</Text>
-            <View style={styles.annBadge}>
-              <Text style={styles.annBadgeText}>{announcements.length} Active</Text>
-            </View>
-          </View>
+                      <View style={styles.cardDivider} />
 
-          <View style={{ gap: 10, paddingHorizontal: 16 }}>
-            {announcements.map((ann) => (
-              <View key={ann.id} style={styles.announcementCard}>
-                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <View style={styles.annCategoryPill}>
-                    <Text style={styles.annCategoryText}>{ann.category.replace('_', ' ')}</Text>
-                  </View>
-                  <Text style={styles.annDateText}>{formatDate(ann.publishedAt)}</Text>
-                </View>
-                <Text style={styles.annTitle}>{ann.title}</Text>
-                <Text style={styles.annContent}>{ann.content}</Text>
-                <View style={styles.annFooter}>
-                  <Ionicons name="shield-checkmark" size={12} color={Colors.gold.dark} />
-                  <Text style={styles.annAuthor}>Verified Notice by {ann.author}</Text>
-                </View>
-              </View>
-            ))}
-          </View>
-
-          {/* Member Referral Reward Card */}
-          <View style={styles.referralHeroCard}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-              <View style={[styles.trophyCircle, { backgroundColor: '#3b82f6' }]}>
-                <Ionicons name="gift" size={20} color={Colors.white} />
-              </View>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.referralHeroTitle}>Member Referral Rewards</Text>
-                <Text style={styles.referralHeroSub}>
-                  Earn 0.5% dividend bonus credit for every friend or colleague who joins Jenista Chits through your link.
-                </Text>
-              </View>
-            </View>
-            <TouchableOpacity
-              style={styles.referralHeroCopyBtn}
-              onPress={() => copyToClipboard(`https://jenistachits.com/register?ref=${user?.id}`, 'ref-link-tab')}
-              activeOpacity={0.8}
-            >
-              <Ionicons name="share-social-outline" size={15} color={Colors.white} />
-              <Text style={styles.referralHeroCopyText}>
-                {copiedKey === 'ref-link-tab' ? '✓ Link Copied' : 'Share My Referral Link'}
-              </Text>
-            </TouchableOpacity>
-          </View>
-        </View>
-      )}
-
-      {/* 3. MODAL: SUBMIT PAYMENT */}
-      {paymentModalChit && (
-        <Modal visible transparent animationType="fade" onRequestClose={() => setPaymentModalChit(null)}>
-          <View style={styles.modalOverlay}>
-            <View style={styles.modalCard}>
-              <View style={styles.modalHeader}>
-                <View>
-                  <Text style={styles.modalTitle}>
-                    {isAdvancePayment ? 'Pay in Advance' : 'Submit Payment'}
-                  </Text>
-                  <Text style={styles.modalSubtitle}>
-                    {paymentModalChit.groupName} • Ticket #{paymentModalChit.ticketNumber}
-                    {isAdvancePayment ? ' • Advance Pay' : ''}
-                  </Text>
-                </View>
-                <TouchableOpacity onPress={() => setPaymentModalChit(null)}>
-                  <Ionicons name="close" size={22} color={Colors.textSecondary} />
-                </TouchableOpacity>
-              </View>
-
-              <ScrollView style={{ maxHeight: 420 }} showsVerticalScrollIndicator={false}>
-                <Text style={styles.inputLabel}>
-                  {isAdvancePayment ? 'ADVANCE PAYMENT AMOUNT (₹)' : 'PAYMENT AMOUNT (₹)'}
-                </Text>
-                <TextInput
-                  style={styles.modalInput}
-                  keyboardType="numeric"
-                  value={payAmount}
-                  onChangeText={setPayAmount}
-                  placeholder="Installment amount"
-                />
-
-                <Text style={[styles.inputLabel, { marginTop: 12 }]}>PAYMENT METHOD</Text>
-                <View style={styles.modeRow}>
-                  {(['UPI', 'Bank Transfer', 'Cash'] as const).map((m) => (
-                    <TouchableOpacity
-                      key={m}
-                      style={[styles.modePill, payMode === m && styles.modePillActive]}
-                      onPress={() => setPayMode(m)}
-                    >
-                      <Text style={[styles.modeText, payMode === m && styles.modeTextActive]}>{m}</Text>
-                    </TouchableOpacity>
-                  ))}
-                </View>
-
-                {payMode !== 'Cash' && (
-                  <>
-                    <Text style={[styles.inputLabel, { marginTop: 12 }]}>
-                      TRANSACTION / UTR REFERENCE NUMBER (12 DIGITS) <Text style={{ color: Colors.danger }}>*</Text>
-                    </Text>
-                    <TextInput
-                      style={styles.modalInput}
-                      value={payRefNo}
-                      onChangeText={(text) => setPayRefNo(sanitizeUtr(text, 12))}
-                      placeholder="e.g. 12-digit numeric UTR 329048102948"
-                      keyboardType="numeric"
-                      maxLength={12}
-                    />
-                  </>
-                )}
-
-                {/* Admin-Configured Receiving Bank Account & QR */}
-                {companyBank && (
-                  <View style={styles.modalBankBox}>
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 8, paddingBottom: 6, borderBottomWidth: 1, borderColor: Colors.borderLight }}>
-                      <Ionicons name="shield-checkmark" size={15} color={Colors.navy.primary} />
-                      <Text style={styles.modalBankBoxTitle}>Receiving Company Bank Account (Admin Configured)</Text>
-                    </View>
-
-                    {/* UPI QR Display */}
-                    {payMode === 'UPI' && (
-                      <View style={{ alignItems: 'center', paddingVertical: 8 }}>
-                        {companyBank.qrCodeUrl || companyBank.qrCode ? (
-                          <Image
-                            source={{ uri: companyBank.qrCodeUrl || companyBank.qrCode }}
-                            style={{ width: 140, height: 140, borderRadius: 10, borderWidth: 1, borderColor: '#e2e8f0', backgroundColor: '#FFFFFF' }}
-                            resizeMode="contain"
-                          />
-                        ) : (
-                          <View style={{ width: 110, height: 110, backgroundColor: '#f1f5f9', borderRadius: 10, alignItems: 'center', justifyContent: 'center' }}>
-                            <Ionicons name="qr-code" size={54} color={Colors.navy.primary} />
+                      {/* Disbursed Prize & 1% Interest Repayment Breakdown Box */}
+                      <View style={styles.disbursalCardMobile}>
+                        <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+                          <View>
+                            <Text style={styles.disbursalLabel}>
+                              {isDisbursed ? 'DISBURSED PRIZE (95%)' : 'ELIGIBLE PRIZE (95%)'}
+                            </Text>
+                            <Text style={styles.disbursalValGold}>{formatCurrency(prizeVal)}</Text>
+                            <Text style={styles.disbursalNote}>Net after 5% foreman fee</Text>
                           </View>
-                        )}
-                        <Text style={{ fontSize: 10, color: Colors.textSecondary, marginTop: 6 }}>
-                          Scan UPI QR via GPay, PhonePe, Paytm, or BHIM
-                        </Text>
+                          <View style={{ alignItems: 'flex-end' }}>
+                            <Text style={styles.disbursalLabel}>REPAYMENT (+1% INT)</Text>
+                            <Text style={styles.disbursalValWhite}>{formatCurrency(postDrawDue)}/mo</Text>
+                            <Text style={styles.disbursalNote}>Base due + 1% interest</Text>
+                          </View>
+                        </View>
 
-                        {/* UPI ID with Copy */}
+                        <View style={styles.disbursalSubDivider} />
+
+                        <View style={styles.disbursalSubRow}>
+                          <View>
+                            <Text style={styles.disbursalSubLabel}>TOTAL PAYABLE</Text>
+                            <Text style={styles.disbursalSubVal}>{formatCurrency(scheduleSummary.totalDueAmount)}</Text>
+                          </View>
+                          <View style={{ alignItems: 'center' }}>
+                            <Text style={styles.disbursalSubLabel}>TOTAL PAID</Text>
+                            <Text style={[styles.disbursalSubVal, { color: '#059669' }]}>
+                              {formatCurrency(scheduleSummary.totalPaidAmount)}
+                            </Text>
+                          </View>
+                          <View style={{ alignItems: 'flex-end' }}>
+                            <Text style={styles.disbursalSubLabel}>REMAINING BALANCE</Text>
+                            <Text style={[styles.disbursalSubVal, { color: '#dc2626' }]}>
+                              {formatCurrency(scheduleSummary.remainingBalanceDue)}
+                            </Text>
+                          </View>
+                        </View>
+                      </View>
+
+                      {/* Action Bar (Pay Now / Pay in Advance, Due Chart, Claim Prize) */}
+                      <View style={styles.cardActionRow}>
                         <TouchableOpacity
-                          style={{ flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#fde68a', paddingHorizontal: 10, paddingVertical: 5, borderRadius: 8, marginTop: 6 }}
-                          onPress={() => copyToClipboard(companyBank.upiId || 'jenistachits@hdfcbank', 'modal-upi')}
+                          style={[styles.payNowBtn, isCurrentMonthPaid && { backgroundColor: '#d97706' }]}
+                          onPress={() => handleOpenPay(item, isCurrentMonthPaid, amountDueForChit, targetRow?.monthNumber)}
+                          activeOpacity={0.85}
+                        >
+                          <Ionicons name={isCurrentMonthPaid ? "arrow-forward-circle-outline" : "card-outline"} size={14} color={Colors.white} />
+                          <Text style={styles.payNowBtnText}>
+                            {isCurrentMonthPaid ? 'Pay in Advance' : 'Pay Now'}
+                          </Text>
+                        </TouchableOpacity>
+
+                        <TouchableOpacity
+                          style={styles.scheduleBtn}
+                          onPress={() =>
+                            navigation.navigate('CustomerSchedule', {
+                              customer: customerRecord,
+                              chit: item,
+                            })
+                          }
                           activeOpacity={0.8}
                         >
-                          <Text style={{ fontSize: 11, fontWeight: '800', color: '#92400e' }}>
-                            {companyBank.upiId || 'jenistachits@hdfcbank'}
-                          </Text>
-                          <Ionicons name="copy-outline" size={13} color={Colors.gold.dark} />
+                          <Ionicons name="calendar-outline" size={13} color={Colors.text} />
+                          <Text style={styles.scheduleBtnText}>Due Chart</Text>
                         </TouchableOpacity>
-                      </View>
-                    )}
 
-                    {/* Bank Transfer Details with Copy */}
-                    <View style={{ gap: 4, marginTop: 4 }}>
-                      <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-                        <Text style={{ fontSize: 10, fontWeight: '700', color: Colors.textSecondary }}>BANK</Text>
-                        <Text style={{ fontSize: 11, fontWeight: '800', color: Colors.text }}>{companyBank?.bankName}</Text>
-                      </View>
-                      <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-                        <Text style={{ fontSize: 10, fontWeight: '700', color: Colors.textSecondary }}>A/C NUMBER</Text>
-                        <TouchableOpacity
-                          style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}
-                          onPress={() => copyToClipboard(companyBank?.accountNumber, 'modal-acc')}
-                        >
-                          <Text style={{ fontSize: 11, fontWeight: '800', fontFamily: 'monospace', color: Colors.navy.primary }}>
-                            {companyBank?.accountNumber}
-                          </Text>
-                          <Ionicons name="copy-outline" size={12} color={Colors.navy.primary} />
-                        </TouchableOpacity>
-                      </View>
-                      <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-                        <Text style={{ fontSize: 10, fontWeight: '700', color: Colors.textSecondary }}>IFSC</Text>
-                        <TouchableOpacity
-                          style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}
-                          onPress={() => copyToClipboard(companyBank?.ifscCode || companyBank?.ifsc, 'modal-ifsc')}
-                        >
-                          <Text style={{ fontSize: 11, fontWeight: '800', fontFamily: 'monospace', color: Colors.navy.primary }}>
-                            {companyBank?.ifscCode || companyBank?.ifsc}
-                          </Text>
-                          <Ionicons name="copy-outline" size={12} color={Colors.navy.primary} />
-                        </TouchableOpacity>
-                      </View>
-                      <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-                        <Text style={{ fontSize: 10, fontWeight: '700', color: Colors.textSecondary }}>BENEFICIARY</Text>
-                        <Text style={{ fontSize: 11, fontWeight: '700', color: Colors.text }}>
-                          {companyBank?.accountHolderName || 'Jenista Chits Pvt Ltd'}
-                        </Text>
+                        {isDisbursed ? (
+                          <View style={styles.disbursedPill}>
+                            <Ionicons name="checkmark-circle" size={13} color="#065f46" />
+                            <Text style={styles.disbursedText}>Disbursed</Text>
+                          </View>
+                        ) : isPending ? (
+                          <View style={styles.pendingClaimPill}>
+                            <Text style={styles.pendingClaimText}>In Review</Text>
+                          </View>
+                        ) : (
+                          <TouchableOpacity
+                            style={styles.claimPrizeBtn}
+                            onPress={() => handleOpenWithdraw(item)}
+                            activeOpacity={0.8}
+                          >
+                            <Ionicons name="trophy-outline" size={13} color={Colors.gold.dark} />
+                            <Text style={styles.claimPrizeBtnText}>Claim</Text>
+                          </TouchableOpacity>
+                        )}
                       </View>
                     </View>
-                  </View>
-                )}
-
-                <TouchableOpacity
-                  style={[styles.submitActionBtn, paySubmitting && { opacity: 0.6 }]}
-                  onPress={submitPaymentRequest}
-                  disabled={paySubmitting}
-                >
-                  <Text style={styles.submitActionBtnText}>
-                    {paySubmitting ? 'Submitting...' : 'Submit Payment for Verification'}
-                  </Text>
-                </TouchableOpacity>
-              </ScrollView>
+                  );
+                })
+              )}
             </View>
-          </View>
-        </Modal>
-      )}
 
-      {/* 4. MODAL: CLAIM PRIZE / WITHDRAW */}
-      {withdrawModalChit && (
-        <Modal visible transparent animationType="fade" onRequestClose={() => setWithdrawModalChit(null)}>
-          <View style={styles.modalOverlay}>
-            <View style={styles.modalCard}>
-              <View style={styles.modalHeader}>
-                <View>
-                  <Text style={styles.modalTitle}>Claim Chit Prize Money</Text>
-                  <Text style={styles.modalSubtitle}>
-                    {withdrawModalChit.groupName} • Ticket #{withdrawModalChit.ticketNumber}
-                  </Text>
+            {/* Official Company Bank & UPI Transfer Card */}
+            <View style={styles.bankCard}>
+              <View style={styles.bankTopRow}>
+                <View style={styles.bankIconCircle}>
+                  <Ionicons name="shield-checkmark" size={20} color={Colors.navy.primary} />
                 </View>
-                <TouchableOpacity onPress={() => setWithdrawModalChit(null)}>
-                  <Ionicons name="close" size={22} color={Colors.textSecondary} />
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.bankCardTitle}>Official Payment Account</Text>
+                  <Text style={styles.bankCardSub}>{companyBank?.bankName || 'HDFC Bank'} • Verified Direct Deposit</Text>
+                </View>
+                <TouchableOpacity
+                  style={styles.viewQrPill}
+                  onPress={() => setShowQrModal(companyBank)}
+                  activeOpacity={0.8}
+                >
+                  <Ionicons name="qr-code-outline" size={14} color={Colors.navy.primary} />
+                  <Text style={styles.viewQrPillText}>QR</Text>
                 </TouchableOpacity>
               </View>
 
-              <ScrollView style={{ maxHeight: 420 }} showsVerticalScrollIndicator={false}>
-                {/* Prize Breakdown */}
-                <View style={styles.prizeBanner}>
-                  <Text style={styles.prizeBannerLabel}>Net Payout (95% after 5% foreman fee):</Text>
-                  <Text style={styles.prizeBannerAmount}>
-                    {formatCurrency((withdrawModalChit.chitValue || 100000) * 0.95)}
-                  </Text>
+              <View style={styles.bankGrid}>
+                <View style={styles.bankDetailItem}>
+                  <Text style={styles.bLabel}>HOLDER</Text>
+                  <Text style={styles.bVal}>{companyBank?.accountHolderName || 'Jenista Chits Pvt Ltd'}</Text>
                 </View>
-
-                <Text style={styles.inputLabel}>RECEIVING METHOD</Text>
-                <View style={styles.modeRow}>
-                  {(['Bank Transfer', 'UPI'] as const).map((m) => (
-                    <TouchableOpacity
-                      key={m}
-                      style={[styles.modePill, withdrawPayoutMethod === m && styles.modePillActive]}
-                      onPress={() => setWithdrawPayoutMethod(m)}
-                    >
-                      <Text style={[styles.modeText, withdrawPayoutMethod === m && styles.modeTextActive]}>
-                        {m}
-                      </Text>
-                    </TouchableOpacity>
-                  ))}
-                </View>
-
-                {withdrawPayoutMethod === 'Bank Transfer' ? (
-                  <>
-                    <Text style={[styles.inputLabel, { marginTop: 10 }]}>BANK NAME</Text>
-                    <TextInput
-                      style={styles.modalInput}
-                      value={bankName}
-                      onChangeText={setBankName}
-                      placeholder="e.g. State Bank of India"
-                    />
-
-                    <Text style={[styles.inputLabel, { marginTop: 10 }]}>ACCOUNT NUMBER *</Text>
-                    <TextInput
-                      style={styles.modalInput}
-                      value={accNo}
-                      onChangeText={setAccNo}
-                      keyboardType="numeric"
-                      placeholder="Your bank account number"
-                    />
-
-                    <Text style={[styles.inputLabel, { marginTop: 10 }]}>IFSC CODE *</Text>
-                    <TextInput
-                      style={styles.modalInput}
-                      value={ifsc}
-                      onChangeText={setIfsc}
-                      placeholder="Bank IFSC code"
-                      autoCapitalize="characters"
-                    />
-                  </>
-                ) : (
-                  <>
-                    <Text style={[styles.inputLabel, { marginTop: 10 }]}>UPI ID *</Text>
-                    <TextInput
-                      style={styles.modalInput}
-                      value={upiId}
-                      onChangeText={setUpiId}
-                      placeholder="e.g. yourname@okaxis"
-                      autoCapitalize="none"
-                    />
-                  </>
-                )}
-
-                <TouchableOpacity
-                  style={[styles.submitActionBtn, withdrawSubmitting && { opacity: 0.6 }]}
-                  onPress={submitWithdrawalRequest}
-                  disabled={withdrawSubmitting}
-                >
-                  <Text style={styles.submitActionBtnText}>
-                    {withdrawSubmitting ? 'Submitting Claim...' : 'Submit Claim Request'}
-                  </Text>
-                </TouchableOpacity>
-              </ScrollView>
-            </View>
-          </View>
-        </Modal>
-      )}
-
-      {/* 5. MODAL: ALL STATEMENTS & RECEIPTS */}
-      {showStatementsModal && (
-        <Modal visible transparent animationType="slide" onRequestClose={() => setShowStatementsModal(false)}>
-          <View style={styles.modalOverlay}>
-            <View style={[styles.modalCard, { maxHeight: '90%' }]}>
-              <View style={styles.modalHeader}>
-                <View>
-                  <Text style={styles.modalTitle}>All Receipts & Statements</Text>
-                  <Text style={styles.modalSubtitle}>{transactions.length} total payment record(s)</Text>
-                </View>
-                <TouchableOpacity onPress={() => setShowStatementsModal(false)}>
-                  <Ionicons name="close" size={22} color={Colors.textSecondary} />
-                </TouchableOpacity>
-              </View>
-
-              {/* Filter Pills */}
-              <View style={[styles.modeRow, { paddingVertical: 10 }]}>
-                {(['ALL', 'CASH', 'ONLINE'] as const).map((f) => (
+                <View style={styles.bankDetailItem}>
+                  <Text style={styles.bLabel}>A/C NUMBER</Text>
                   <TouchableOpacity
-                    key={f}
-                    style={[styles.modePill, statementFilter === f && styles.modePillActive]}
-                    onPress={() => setStatementFilter(f)}
+                    style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}
+                    onPress={() => copyToClipboard(companyBank?.accountNumber || '', 'acc')}
                   >
-                    <Text style={[styles.modeText, statementFilter === f && styles.modeTextActive]}>
-                      {f === 'ALL' ? 'All' : f === 'CASH' ? 'Cash' : 'Online'}
-                    </Text>
+                    <Text style={styles.bValMono}>{companyBank?.accountNumber || '50200084729104'}</Text>
+                    <Ionicons name="copy-outline" size={12} color={Colors.navy.primary} />
                   </TouchableOpacity>
-                ))}
+                </View>
+                <View style={styles.bankDetailItem}>
+                  <Text style={styles.bLabel}>IFSC</Text>
+                  <TouchableOpacity
+                    style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}
+                    onPress={() => copyToClipboard(companyBank?.ifscCode || companyBank?.ifsc || '', 'ifsc')}
+                  >
+                    <Text style={styles.bValMono}>{companyBank?.ifscCode || companyBank?.ifsc || 'HDFC0000123'}</Text>
+                    <Ionicons name="copy-outline" size={12} color={Colors.navy.primary} />
+                  </TouchableOpacity>
+                </View>
+                <View style={styles.bankDetailItem}>
+                  <Text style={styles.bLabel}>UPI ID</Text>
+                  <TouchableOpacity
+                    style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}
+                    onPress={() => copyToClipboard(companyBank?.upiId || 'jenistachits@hdfcbank', 'upi')}
+                  >
+                    <Text style={styles.bValGold}>{companyBank?.upiId || 'jenistachits@hdfcbank'}</Text>
+                    <Ionicons name="copy-outline" size={12} color={Colors.gold.dark} />
+                  </TouchableOpacity>
+                </View>
+              </View>
+            </View>
+
+            {/* Recent Transactions List with Print Receipt */}
+            <View style={{ paddingHorizontal: 16 }}>
+              <View style={styles.sectionHeader}>
+                <Text style={styles.sectionTitle}>Recent Receipts ({transactions.length})</Text>
+                <TouchableOpacity onPress={() => setShowStatementsModal(true)}>
+                  <Text style={styles.viewAllText}>View All</Text>
+                </TouchableOpacity>
               </View>
 
-              <FlatList
-                data={transactions.filter((t) => {
-                  const isCash = (t.description || '').toLowerCase().includes('cash') || (t.paymentMode || '').toLowerCase().includes('cash');
-                  if (statementFilter === 'CASH' && !isCash) return false;
-                  if (statementFilter === 'ONLINE' && isCash) return false;
-                  if (statementSearch) {
-                    const q = statementSearch.toLowerCase();
-                    return (t.id || '').toLowerCase().includes(q) || (t.description || '').toLowerCase().includes(q);
-                  }
-                  return true;
-                })}
-                keyExtractor={(item: any, idx: number) => `${item.id}-${idx}`}
-                renderItem={({ item }: { item: any }) => (
-                  <View style={styles.statementItemRow}>
+              {transactions.length === 0 ? (
+                <View style={styles.emptyCardSmall}>
+                  <Text style={{ fontSize: 12, color: Colors.textMuted }}>No transactions recorded yet.</Text>
+                </View>
+              ) : (
+                transactions.slice(0, 5).map((t, idx) => (
+                  <View key={idx} style={styles.trxRow}>
                     <View style={{ flex: 1 }}>
-                      <Text style={styles.statementItemTitle}>{item.description || 'Payment'}</Text>
-                      <Text style={styles.statementItemMeta}>
-                        {formatDate(item.date)} • Ref: {item.id}
+                      <Text style={styles.trxTitle} numberOfLines={1}>
+                        {t.description || 'Chit Installment Payment'}
+                      </Text>
+                      <Text style={styles.trxMeta}>
+                        {formatDate(t.date)} • Ref: {t.id}
                       </Text>
                     </View>
                     <View style={{ alignItems: 'flex-end', gap: 4 }}>
-                      <Text style={styles.statementItemAmount}>+{formatCurrency(item.amount)}</Text>
+                      <Text style={styles.trxAmount}>+{formatCurrency(t.amount)}</Text>
                       <TouchableOpacity
                         style={styles.printReceiptBtn}
                         onPress={() =>
                           generateAndShareReceipt({
-                            receiptNo: item.id,
-                            date: item.date,
+                            receiptNo: t.id,
+                            date: t.date,
                             customerName: user?.name,
                             customerId: user?.id,
                             customerMobile: user?.phone,
-                            amount: item.amount,
-                            description: item.description,
-                            referenceNo: item.reference,
+                            amount: t.amount,
+                            description: t.description,
+                            referenceNo: t.reference,
                           })
                         }
+                        activeOpacity={0.8}
                       >
                         <Ionicons name="print-outline" size={11} color={Colors.navy.primary} />
                         <Text style={styles.printReceiptText}>Receipt</Text>
                       </TouchableOpacity>
                     </View>
                   </View>
-                )}
-                ListEmptyComponent={
-                  <View style={{ padding: 30, alignItems: 'center' }}>
-                    <Text style={{ fontSize: 13, color: Colors.textMuted }}>No statements found.</Text>
-                  </View>
-                }
-              />
+                ))
+              )}
             </View>
           </View>
-        </Modal>
-      )}
+        )}
 
-      {/* 6. MODAL: QR CODE PREVIEW */}
-      {showQrModal && (
-        <Modal visible transparent animationType="fade" onRequestClose={() => setShowQrModal(null)}>
-          <View style={styles.modalOverlay}>
-            <View style={[styles.modalCard, { alignItems: 'center' }]}>
-              <View style={{ flexDirection: 'row', width: '100%', justifyContent: 'space-between', marginBottom: 12 }}>
-                <Text style={styles.modalTitle}>Scan & Pay via UPI</Text>
-                <TouchableOpacity onPress={() => setShowQrModal(null)}>
-                  <Ionicons name="close" size={22} color={Colors.textSecondary} />
-                </TouchableOpacity>
-              </View>
+        {/* TAB 2: REGULAR PLAN SCHEDULE (20M) */}
+        {activeTab === 'regularPlan' && (
+          <View style={styles.planScheduleContainer}>
+            <View style={styles.planHeaderCard}>
+              <Text style={styles.planHeaderBadge}>OFFICIAL BROCHURE PLAN</Text>
+              <Text style={styles.planHeaderTitle}>Regular Scheme (20 Months)</Text>
+              <Text style={styles.planHeaderSub}>
+                Low dues starting from 3.75%, guaranteed prize payouts up to 95%, total dues capped at 84.35%.
+              </Text>
 
-              <View style={styles.qrImageBox}>
-                <Ionicons name="qr-code-outline" size={120} color={Colors.navy.primary} />
-              </View>
-
-              <Text style={styles.qrAccountName}>{showQrModal.accountHolderName || 'Jenista Chits Pvt Ltd'}</Text>
-              <Text style={styles.qrUpiId}>{showQrModal.upiId || 'jenistachits@hdfcbank'}</Text>
-              <Text style={styles.qrBankSub}>{showQrModal.bankName} • Thoothukudi Branch</Text>
-
-              <TouchableOpacity
-                style={styles.copyUpiBtn}
-                onPress={() => copyToClipboard(showQrModal.upiId || '', 'qr-upi')}
-              >
-                <Ionicons name="copy-outline" size={14} color={Colors.white} />
-                <Text style={styles.copyUpiBtnText}>Copy UPI ID</Text>
-              </TouchableOpacity>
-            </View>
-          </View>
-        </Modal>
-      )}
-
-      {/* 5. MODAL: NOTIFICATIONS & ANNOUNCEMENTS SLIDE-UP */}
-      <Modal visible={showNotifModal} transparent animationType="slide" onRequestClose={() => setShowNotifModal(false)}>
-        <View style={styles.modalOverlay}>
-          <View style={[styles.modalCard, { maxHeight: '82%' }]}>
-            <View style={styles.modalHeader}>
-              <View>
-                <Text style={styles.modalTitle}>Notifications & Notices</Text>
-                <Text style={styles.modalSubtitle}>
-                  {notifications.filter((n) => !n.isRead).length} unread updates
-                </Text>
-              </View>
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-                {notifications.some((n) => !n.isRead) && (
+              {/* Category Pills */}
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginTop: 12 }}>
+                {defaultRegularCategories.map((cat) => (
                   <TouchableOpacity
-                    onPress={async () => {
-                      await MobileNotificationsManager.markAllAsRead();
-                      setNotifications((prev) => prev.map((n) => ({ ...n, isRead: true })));
-                    }}
+                    key={cat.id}
+                    style={[styles.catPill, selectedRegularCat === cat.value && styles.catPillActive]}
+                    onPress={() => setSelectedRegularCat(cat.value)}
                   >
-                    <Text style={{ fontSize: 12, fontWeight: '700', color: Colors.gold.dark }}>
-                      Mark all read
+                    <Text
+                      style={[styles.catPillText, selectedRegularCat === cat.value && styles.catPillTextActive]}
+                    >
+                      {formatCurrency(cat.value)}
                     </Text>
                   </TouchableOpacity>
-                )}
-                <TouchableOpacity onPress={() => setShowNotifModal(false)}>
-                  <Ionicons name="close" size={22} color={Colors.textSecondary} />
-                </TouchableOpacity>
-              </View>
+                ))}
+              </ScrollView>
             </View>
 
-            <ScrollView style={{ marginTop: 8 }} showsVerticalScrollIndicator={false}>
-              {notifications.length === 0 ? (
-                <View style={{ alignItems: 'center', paddingVertical: 40 }}>
-                  <Ionicons name="notifications-off-outline" size={40} color={Colors.textMuted} />
-                  <Text style={{ marginTop: 8, fontSize: 14, fontWeight: '700', color: Colors.textMuted }}>
-                    No notifications right now
+            {/* Schedule Table */}
+            <View style={styles.scheduleTableCard}>
+              <View style={styles.scheduleTableHeader}>
+                <Text style={[styles.scheduleThText, { width: 50 }]}>MONTH</Text>
+                <Text style={[styles.scheduleThText, { flex: 1, textAlign: 'center' }]}>INSTALLMENT</Text>
+                <Text style={[styles.scheduleThText, { flex: 1, textAlign: 'right' }]}>PRIZE MONEY</Text>
+              </View>
+              {regularPlan.schedule.map((row) => (
+                <View key={row.month} style={styles.scheduleTableRow}>
+                  <Text style={[styles.scheduleTdText, { width: 50, fontWeight: '800' }]}>M{row.month}</Text>
+                  <Text style={[styles.scheduleTdText, { flex: 1, textAlign: 'center', color: Colors.navy.primary }]}>
+                    {formatCurrency(row.due)}
+                  </Text>
+                  <Text style={[styles.scheduleTdText, { flex: 1, textAlign: 'right', color: Colors.gold.dark, fontWeight: '800' }]}>
+                    {row.isCompany ? 'Company' : formatCurrency(row.payment)}
                   </Text>
                 </View>
-              ) : (
-                notifications.map((item) => {
-                  const isPayment = item.type.includes('PAYMENT');
-                  const isPrize = item.type.includes('PRIZE');
-                  return (
-                    <TouchableOpacity
-                      key={item.id}
-                      style={[styles.notifItemCard, !item.isRead && styles.notifItemUnread]}
-                      onPress={async () => {
-                        await MobileNotificationsManager.markAsRead(item.id);
-                        setNotifications((prev) =>
-                          prev.map((n) => (n.id === item.id ? { ...n, isRead: true } : n))
-                        );
-                      }}
-                      activeOpacity={0.8}
-                    >
-                      <View
-                        style={[
-                          styles.notifIconCircle,
-                          {
-                            backgroundColor: isPayment
-                              ? '#d1fae5'
-                              : isPrize
-                              ? '#fef3c7'
-                              : '#e0e7ff',
-                          },
-                        ]}
-                      >
-                        <Ionicons
-                          name={
-                            isPayment
-                              ? 'checkmark-circle'
-                              : isPrize
-                              ? 'trophy'
-                              : 'notifications'
-                          }
-                          size={18}
-                          color={
-                            isPayment
-                              ? '#059669'
-                              : isPrize
-                              ? Colors.gold.dark
-                              : Colors.navy.primary
-                          }
-                        />
-                      </View>
-                      <View style={{ flex: 1 }}>
-                        <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-                          <Text style={styles.notifItemTitle}>{item.title}</Text>
-                          {!item.isRead && <View style={styles.unreadDot} />}
-                        </View>
-                        <Text style={styles.notifItemMessage}>{item.message}</Text>
-                        <Text style={styles.notifItemTime}>{formatDate(item.timestamp)}</Text>
-                      </View>
-                    </TouchableOpacity>
-                  );
-                })
-              )}
-            </ScrollView>
-          </View>
-        </View>
-      </Modal>
-
-      {/* Refer & Earn Modal */}
-      <Modal
-        visible={isReferModalOpen}
-        transparent={true}
-        animationType="slide"
-        onRequestClose={() => setIsReferModalOpen(false)}
-      >
-        <View style={styles.modalOverlay}>
-          <View style={styles.referModalCard}>
-            <View style={styles.referModalHeader}>
-              <View style={{ flex: 1 }}>
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                  <Ionicons name="gift" size={20} color="#D7A928" />
-                  <Text style={styles.referModalTitle}>Refer & Earn Dividends</Text>
-                </View>
-                <Text style={styles.referModalSub}>
-                  Invite friends to join Jenista Chit Funds and receive bonus payouts!
+              ))}
+              {/* TOTAL Row */}
+              <View style={[styles.scheduleTableRow, { backgroundColor: '#fef3c7', borderTopWidth: 2, borderTopColor: '#f59e0b' }]}>
+                <Text style={[styles.scheduleTdText, { width: 50, fontWeight: '900', color: Colors.navy.primary }]}>TOTAL</Text>
+                <Text style={[styles.scheduleTdText, { flex: 1, textAlign: 'center', color: Colors.navy.primary, fontWeight: '900' }]}>
+                  {formatCurrency(regularPlan.totalDue)}
+                </Text>
+                <Text style={[styles.scheduleTdText, { flex: 1, textAlign: 'right', color: Colors.gold.dark, fontWeight: '900' }]}>
+                  {formatCurrency(regularPlan.maxPayout)}
                 </Text>
               </View>
-              <TouchableOpacity
-                onPress={() => setIsReferModalOpen(false)}
-                style={{ padding: 4 }}
-                hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-              >
-                <Ionicons name="close" size={22} color="#0F172A" />
-              </TouchableOpacity>
+            </View>
+          </View>
+        )}
+
+        {/* TAB 3: FIXED PLAN SCHEDULE (20M) */}
+        {activeTab === 'fixedPlan' && (
+          <View style={styles.planScheduleContainer}>
+            <View style={[styles.planHeaderCard, { backgroundColor: '#064e3b' }]}>
+              <Text style={[styles.planHeaderBadge, { backgroundColor: '#a7f3d0', color: '#065f46' }]}>
+                FIXED PLAN SCHEME
+              </Text>
+              <Text style={styles.planHeaderTitle}>Fixed Plan (20 Months)</Text>
+              <Text style={styles.planHeaderSub}>
+                Predetermined fixed monthly installments with increasing payout multipliers up to 114%.
+              </Text>
+
+              {/* Category Pills */}
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginTop: 12 }}>
+                {defaultFixedCategories.map((cat) => (
+                  <TouchableOpacity
+                    key={cat.id}
+                    style={[styles.catPill, selectedFixedCat === cat.value && styles.catPillActive]}
+                    onPress={() => setSelectedFixedCat(cat.value)}
+                  >
+                    <Text
+                      style={[styles.catPillText, selectedFixedCat === cat.value && styles.catPillTextActive]}
+                    >
+                      {formatCurrency(cat.value)}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </ScrollView>
             </View>
 
-            <View style={styles.referCardBody}>
-              {/* Gift Badge */}
-              <View style={styles.referGiftBadgeBox}>
-                <Ionicons name="sparkles" size={24} color="#D7A928" />
-                <Text style={styles.referRewardText}>Earn ₹500 Bonus Dividend</Text>
-                <Text style={styles.referRewardSub}>
-                  Credited directly to your active chit ledger when your referred member enrolls!
+            {/* Schedule Table */}
+            <View style={styles.scheduleTableCard}>
+              <View style={styles.scheduleTableHeader}>
+                <Text style={[styles.scheduleThText, { width: 50 }]}>MONTH</Text>
+                <Text style={[styles.scheduleThText, { flex: 1, textAlign: 'center' }]}>FIXED DUE</Text>
+                <Text style={[styles.scheduleThText, { flex: 1, textAlign: 'right' }]}>PAYOUT</Text>
+              </View>
+              {fixedPlan.schedule.map((row) => (
+                <View key={row.month} style={styles.scheduleTableRow}>
+                  <Text style={[styles.scheduleTdText, { width: 50, fontWeight: '800' }]}>M{row.month}</Text>
+                  <Text style={[styles.scheduleTdText, { flex: 1, textAlign: 'center', color: Colors.navy.primary }]}>
+                    {formatCurrency(row.due)}
+                  </Text>
+                  <Text style={[styles.scheduleTdText, { flex: 1, textAlign: 'right', color: row.isCompany ? '#1e293b' : '#047857', fontWeight: '800' }]}>
+                    {row.isCompany ? 'COMPANY' : formatCurrency(row.payout)}
+                  </Text>
+                </View>
+              ))}
+              {/* TOTAL Row */}
+              <View style={[styles.scheduleTableRow, { backgroundColor: '#f1f5f9', borderTopWidth: 2, borderTopColor: '#cbd5e1' }]}>
+                <Text style={[styles.scheduleTdText, { width: 50, fontWeight: '900', color: Colors.navy.primary }]}>TOTAL</Text>
+                <Text style={[styles.scheduleTdText, { flex: 1, textAlign: 'center', color: Colors.navy.primary, fontWeight: '900' }]}>
+                  {formatCurrency(fixedPlan.totalDue)}
+                </Text>
+                <Text style={[styles.scheduleTdText, { flex: 1, textAlign: 'right', color: '#047857', fontWeight: '900' }]}>
+                  {formatCurrency(fixedPlan.maxPayout)}
                 </Text>
               </View>
+            </View>
+          </View>
+        )}
 
-              {/* Unique Code Box */}
-              <Text style={styles.referCodeLabel}>YOUR EXCLUSIVE REFERRAL CODE</Text>
-              <View style={styles.referCodeBox}>
-                <Text style={styles.referCodeText}>
-                  {`JC-${((user?.phone || user?.id || '8921').replace(/\D/g, '')).slice(-4) || '8921'}`}
+        {/* TAB 4: AUCTION PLAN SCHEDULE (20M) */}
+        {activeTab === 'auctionPlan' && (
+          <View style={styles.planScheduleContainer}>
+            <View style={[styles.planHeaderCard, { backgroundColor: '#581c87' }]}>
+              <Text style={[styles.planHeaderBadge, { backgroundColor: '#e9d5ff', color: '#6b21a8' }]}>
+                AUCTION REVERSE BID
+              </Text>
+              <Text style={styles.planHeaderTitle}>Auction Scheme (20 Months)</Text>
+              <Text style={styles.planHeaderSub}>
+                Transparent reverse bidding capped at 30% discount. Dividends distributed to members monthly.
+              </Text>
+
+              {/* Category Pills */}
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginTop: 12 }}>
+                {defaultAuctionCategories.map((cat) => (
+                  <TouchableOpacity
+                    key={cat.id}
+                    style={[styles.catPill, selectedAuctionCat === cat.value && styles.catPillActive]}
+                    onPress={() => setSelectedAuctionCat(cat.value)}
+                  >
+                    <Text
+                      style={[styles.catPillText, selectedAuctionCat === cat.value && styles.catPillTextActive]}
+                    >
+                      {formatCurrency(cat.value)}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </ScrollView>
+            </View>
+
+            {/* Schedule Table */}
+            <View style={styles.scheduleTableCard}>
+              <View style={styles.scheduleTableHeader}>
+                <Text style={[styles.scheduleThText, { width: 45 }]}>MO</Text>
+                <Text style={[styles.scheduleThText, { flex: 1, textAlign: 'center' }]}>NET DUE</Text>
+                <Text style={[styles.scheduleThText, { flex: 0.9, textAlign: 'center' }]}>DIVIDEND</Text>
+                <Text style={[styles.scheduleThText, { flex: 1, textAlign: 'right' }]}>PRIZE</Text>
+              </View>
+              {auctionPlan.schedule.map((row) => (
+                <View key={row.month} style={styles.scheduleTableRow}>
+                  <Text style={[styles.scheduleTdText, { width: 45, fontWeight: '800' }]}>M{row.month}</Text>
+                  <Text style={[styles.scheduleTdText, { flex: 1, textAlign: 'center', color: Colors.navy.primary }]}>
+                    {formatCurrency(row.netDue)}
+                  </Text>
+                  <Text style={[styles.scheduleTdText, { flex: 0.9, textAlign: 'center', color: '#047857' }]}>
+                    {row.dividend > 0 ? `+${formatCurrency(row.dividend)}` : '—'}
+                  </Text>
+                  <Text style={[styles.scheduleTdText, { flex: 1, textAlign: 'right', color: '#6b21a8', fontWeight: '800' }]}>
+                    {formatCurrency(row.payout)}
+                  </Text>
+                </View>
+              ))}
+            </View>
+          </View>
+        )}
+
+        {/* TAB 5: PRIZES, REWARDS & ANNOUNCEMENTS */}
+        {activeTab === 'prizesRewards' && (
+          <View style={styles.prizesRewardsContainer}>
+            {/* Festive Dividend Promotion Banner */}
+            <View style={styles.festivePromoCard}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                <View style={styles.trophyCircle}>
+                  <Ionicons name="sparkles" size={20} color={Colors.gold.primary} />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.festivePromoTag}>FESTIVAL PRIVILEGE 2026</Text>
+                  <Text style={styles.festivePromoTitle}>1% Festive Dividend Credit</Text>
+                  <Text style={styles.festivePromoSub}>
+                    Pay before the 10th of every month to receive direct dividend cashback applied to your account.
+                  </Text>
+                </View>
+              </View>
+            </View>
+
+            {/* Prize Claims & Disbursals Section */}
+            <View style={styles.sectionHeader}>
+              <Text style={styles.sectionTitle}>Prize Money Claims & Disbursals</Text>
+            </View>
+
+            {chits.length === 0 && pendingWithdrawals.length === 0 ? (
+              <View style={styles.emptyCard}>
+                <Ionicons name="trophy-outline" size={36} color={Colors.textMuted} />
+                <Text style={styles.emptyTitle}>No Prize Claims Yet</Text>
+                <Text style={styles.emptySub}>
+                  When you win an auction or complete a fixed plan, claim your prize payout here.
                 </Text>
+              </View>
+            ) : (
+              <View style={{ gap: 10, paddingHorizontal: 16 }}>
+                {chits.map((item, idx) => {
+                  const chitVal = item.chitValue || 100000;
+                  const netPrize = chitVal * 0.95;
+                  const wReq = pendingWithdrawals.find((w) => w.groupId === item.groupId);
+                  const isDisbursed = item.isWithdrawn || (wReq && wReq.status === 'DISBURSED');
+                  const isPending = wReq && wReq.status === 'PENDING_ADMIN_DISBURSAL';
+
+                  return (
+                    <View key={`prize-${idx}`} style={styles.prizeCard}>
+                      <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                        <View style={{ flex: 1 }}>
+                          <Text style={styles.prizeCardTitle}>{item.groupName}</Text>
+                          <Text style={styles.prizeCardSub}>
+                            Ticket #{item.ticketNumber} • Value: {formatCurrency(chitVal)}
+                          </Text>
+                        </View>
+                        <View
+                          style={[
+                            styles.prizeStatusPill,
+                            isDisbursed
+                              ? styles.prizeStatusDisbursed
+                              : isPending
+                                ? styles.prizeStatusPending
+                                : styles.prizeStatusReady,
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              styles.prizeStatusText,
+                              isDisbursed
+                                ? { color: '#065f46' }
+                                : isPending
+                                  ? { color: '#92400e' }
+                                  : { color: Colors.navy.primary },
+                            ]}
+                          >
+                            {isDisbursed ? '✓ DISBURSED' : isPending ? '⏳ UNDER REVIEW' : 'ELIGIBLE'}
+                          </Text>
+                        </View>
+                      </View>
+
+                      <View style={styles.prizeCardDivider} />
+
+                      <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                        <View>
+                          <Text style={styles.subLabel}>NET PRIZE (95%)</Text>
+                          <Text style={[styles.mainVal, { color: Colors.gold.dark }]}>{formatCurrency(netPrize)}</Text>
+                        </View>
+
+                        {!isDisbursed && !isPending && (
+                          <TouchableOpacity
+                            style={styles.claimPrizeActionBtn}
+                            onPress={() => handleOpenWithdraw(item)}
+                            activeOpacity={0.85}
+                          >
+                            <Ionicons name="wallet-outline" size={14} color={Colors.white} />
+                            <Text style={styles.claimPrizeActionText}>Claim Prize</Text>
+                          </TouchableOpacity>
+                        )}
+
+                        {isPending && (
+                          <Text style={styles.pendingReviewNotice}>
+                            Payment details submitted. Disbursal in progress.
+                          </Text>
+                        )}
+
+                        {isDisbursed && (
+                          <View style={{ alignItems: 'flex-end' }}>
+                            <Text style={{ fontSize: 11, color: '#059669', fontWeight: '800' }}>
+                              Transferred to Bank/UPI
+                            </Text>
+                            <Text style={{ fontSize: 10, color: Colors.textMuted }}>
+                              Ref: {wReq?.id || 'DISBURSED'}
+                            </Text>
+                          </View>
+                        )}
+                      </View>
+                    </View>
+                  );
+                })}
+              </View>
+            )}
+
+            {/* Company Announcements & Circulars */}
+            <View style={[styles.sectionHeader, { marginTop: 14 }]}>
+              <Text style={styles.sectionTitle}>Company Notices & Broadcasts</Text>
+              <View style={styles.annBadge}>
+                <Text style={styles.annBadgeText}>{announcements.length} Active</Text>
+              </View>
+            </View>
+
+            <View style={{ gap: 10, paddingHorizontal: 16 }}>
+              {announcements.map((ann) => (
+                <View key={ann.id} style={styles.announcementCard}>
+                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <View style={styles.annCategoryPill}>
+                      <Text style={styles.annCategoryText}>{ann.category.replace('_', ' ')}</Text>
+                    </View>
+                    <Text style={styles.annDateText}>{formatDate(ann.publishedAt)}</Text>
+                  </View>
+                  <Text style={styles.annTitle}>{ann.title}</Text>
+                  <Text style={styles.annContent}>{ann.content}</Text>
+                  <View style={styles.annFooter}>
+                    <Ionicons name="shield-checkmark" size={12} color={Colors.gold.dark} />
+                    <Text style={styles.annAuthor}>Verified Notice by {ann.author}</Text>
+                  </View>
+                </View>
+              ))}
+            </View>
+
+            {/* Member Referral Reward Card */}
+            <View style={styles.referralHeroCard}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                <View style={[styles.trophyCircle, { backgroundColor: '#3b82f6' }]}>
+                  <Ionicons name="gift" size={20} color={Colors.white} />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.referralHeroTitle}>Member Referral Rewards</Text>
+                  <Text style={styles.referralHeroSub}>
+                    Earn 0.5% dividend bonus credit for every friend or colleague who joins Jenista Chits through your link.
+                  </Text>
+                </View>
+              </View>
+              <TouchableOpacity
+                style={styles.referralHeroCopyBtn}
+                onPress={() => copyToClipboard(`https://jenistachits.com/register?ref=${user?.id}`, 'ref-link-tab')}
+                activeOpacity={0.8}
+              >
+                <Ionicons name="share-social-outline" size={15} color={Colors.white} />
+                <Text style={styles.referralHeroCopyText}>
+                  {copiedKey === 'ref-link-tab' ? '✓ Link Copied' : 'Share My Referral Link'}
+                </Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        )}
+
+        {/* 3. MODAL: SUBMIT PAYMENT */}
+        {paymentModalChit && (
+          <Modal visible transparent animationType="fade" onRequestClose={() => setPaymentModalChit(null)}>
+            <View style={styles.modalOverlay}>
+              <View style={styles.modalCard}>
+                <View style={styles.modalHeader}>
+                  <View>
+                    <Text style={styles.modalTitle}>
+                      {isAdvancePayment ? 'Pay in Advance' : 'Submit Payment'}
+                    </Text>
+                    <Text style={styles.modalSubtitle}>
+                      {paymentModalChit.groupName} • Ticket #{paymentModalChit.ticketNumber}
+                      {isAdvancePayment ? ' • Advance Pay' : ''}
+                    </Text>
+                  </View>
+                  <TouchableOpacity onPress={() => setPaymentModalChit(null)}>
+                    <Ionicons name="close" size={22} color={Colors.textSecondary} />
+                  </TouchableOpacity>
+                </View>
+
+                <ScrollView style={{ maxHeight: 420 }} showsVerticalScrollIndicator={false}>
+                  <Text style={styles.inputLabel}>
+                    {isAdvancePayment ? 'ADVANCE PAYMENT AMOUNT (₹)' : 'PAYMENT AMOUNT (₹)'}
+                  </Text>
+                  <TextInput
+                    style={styles.modalInput}
+                    keyboardType="numeric"
+                    value={payAmount}
+                    onChangeText={setPayAmount}
+                    placeholder="Installment amount"
+                  />
+
+                  <Text style={[styles.inputLabel, { marginTop: 12 }]}>PAYMENT METHOD</Text>
+                  <View style={styles.modeRow}>
+                    {(['UPI', 'Bank Transfer', 'Cash'] as const).map((m) => (
+                      <TouchableOpacity
+                        key={m}
+                        style={[styles.modePill, payMode === m && styles.modePillActive]}
+                        onPress={() => setPayMode(m)}
+                      >
+                        <Text style={[styles.modeText, payMode === m && styles.modeTextActive]}>{m}</Text>
+                      </TouchableOpacity>
+                    ))}
+                  </View>
+
+                  {payMode !== 'Cash' && (
+                    <>
+                      <Text style={[styles.inputLabel, { marginTop: 12 }]}>
+                        TRANSACTION / UTR REFERENCE NUMBER (12 DIGITS) <Text style={{ color: Colors.danger }}>*</Text>
+                      </Text>
+                      <TextInput
+                        style={styles.modalInput}
+                        value={payRefNo}
+                        onChangeText={(text) => setPayRefNo(sanitizeUtr(text, 12))}
+                        placeholder="e.g. 12-digit numeric UTR 329048102948"
+                        keyboardType="numeric"
+                        maxLength={12}
+                      />
+                    </>
+                  )}
+
+                  {/* Admin-Configured Receiving Bank Account & QR */}
+                  {companyBank && (
+                    <View style={styles.modalBankBox}>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 8, paddingBottom: 6, borderBottomWidth: 1, borderColor: Colors.borderLight }}>
+                        <Ionicons name="shield-checkmark" size={15} color={Colors.navy.primary} />
+                        <Text style={styles.modalBankBoxTitle}>Receiving Company Bank Account (Admin Configured)</Text>
+                      </View>
+
+                      {/* UPI QR Display */}
+                      {payMode === 'UPI' && (
+                        <View style={{ alignItems: 'center', paddingVertical: 8 }}>
+                          {companyBank.qrCodeUrl || companyBank.qrCode ? (
+                            <Image
+                              source={{ uri: companyBank.qrCodeUrl || companyBank.qrCode }}
+                              style={{ width: 140, height: 140, borderRadius: 10, borderWidth: 1, borderColor: '#e2e8f0', backgroundColor: '#FFFFFF' }}
+                              resizeMode="contain"
+                            />
+                          ) : (
+                            <View style={{ width: 110, height: 110, backgroundColor: '#f1f5f9', borderRadius: 10, alignItems: 'center', justifyContent: 'center' }}>
+                              <Ionicons name="qr-code" size={54} color={Colors.navy.primary} />
+                            </View>
+                          )}
+                          <Text style={{ fontSize: 10, color: Colors.textSecondary, marginTop: 6 }}>
+                            Scan UPI QR via GPay, PhonePe, Paytm, or BHIM
+                          </Text>
+
+                          {/* UPI ID with Copy */}
+                          <TouchableOpacity
+                            style={{ flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#fde68a', paddingHorizontal: 10, paddingVertical: 5, borderRadius: 8, marginTop: 6 }}
+                            onPress={() => copyToClipboard(companyBank.upiId || 'jenistachits@hdfcbank', 'modal-upi')}
+                            activeOpacity={0.8}
+                          >
+                            <Text style={{ fontSize: 11, fontWeight: '800', color: '#92400e' }}>
+                              {companyBank.upiId || 'jenistachits@hdfcbank'}
+                            </Text>
+                            <Ionicons name="copy-outline" size={13} color={Colors.gold.dark} />
+                          </TouchableOpacity>
+                        </View>
+                      )}
+
+                      {/* Bank Transfer Details with Copy */}
+                      <View style={{ gap: 4, marginTop: 4 }}>
+                        <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                          <Text style={{ fontSize: 10, fontWeight: '700', color: Colors.textSecondary }}>BANK</Text>
+                          <Text style={{ fontSize: 11, fontWeight: '800', color: Colors.text }}>{companyBank?.bankName}</Text>
+                        </View>
+                        <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                          <Text style={{ fontSize: 10, fontWeight: '700', color: Colors.textSecondary }}>A/C NUMBER</Text>
+                          <TouchableOpacity
+                            style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}
+                            onPress={() => copyToClipboard(companyBank?.accountNumber, 'modal-acc')}
+                          >
+                            <Text style={{ fontSize: 11, fontWeight: '800', fontFamily: 'monospace', color: Colors.navy.primary }}>
+                              {companyBank?.accountNumber}
+                            </Text>
+                            <Ionicons name="copy-outline" size={12} color={Colors.navy.primary} />
+                          </TouchableOpacity>
+                        </View>
+                        <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                          <Text style={{ fontSize: 10, fontWeight: '700', color: Colors.textSecondary }}>IFSC</Text>
+                          <TouchableOpacity
+                            style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}
+                            onPress={() => copyToClipboard(companyBank?.ifscCode || companyBank?.ifsc, 'modal-ifsc')}
+                          >
+                            <Text style={{ fontSize: 11, fontWeight: '800', fontFamily: 'monospace', color: Colors.navy.primary }}>
+                              {companyBank?.ifscCode || companyBank?.ifsc}
+                            </Text>
+                            <Ionicons name="copy-outline" size={12} color={Colors.navy.primary} />
+                          </TouchableOpacity>
+                        </View>
+                        <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                          <Text style={{ fontSize: 10, fontWeight: '700', color: Colors.textSecondary }}>BENEFICIARY</Text>
+                          <Text style={{ fontSize: 11, fontWeight: '700', color: Colors.text }}>
+                            {companyBank?.accountHolderName || 'Jenista Chits Pvt Ltd'}
+                          </Text>
+                        </View>
+                      </View>
+                    </View>
+                  )}
+
+                  <TouchableOpacity
+                    style={[styles.submitActionBtn, paySubmitting && { opacity: 0.6 }]}
+                    onPress={submitPaymentRequest}
+                    disabled={paySubmitting}
+                  >
+                    <Text style={styles.submitActionBtnText}>
+                      {paySubmitting ? 'Submitting...' : 'Submit Payment for Verification'}
+                    </Text>
+                  </TouchableOpacity>
+                </ScrollView>
+              </View>
+            </View>
+          </Modal>
+        )}
+
+        {/* 4. MODAL: CLAIM PRIZE / WITHDRAW */}
+        {withdrawModalChit && (
+          <Modal visible transparent animationType="fade" onRequestClose={() => setWithdrawModalChit(null)}>
+            <View style={styles.modalOverlay}>
+              <View style={styles.modalCard}>
+                <View style={styles.modalHeader}>
+                  <View>
+                    <Text style={styles.modalTitle}>Claim Chit Prize Money</Text>
+                    <Text style={styles.modalSubtitle}>
+                      {withdrawModalChit.groupName} • Ticket #{withdrawModalChit.ticketNumber}
+                    </Text>
+                  </View>
+                  <TouchableOpacity onPress={() => setWithdrawModalChit(null)}>
+                    <Ionicons name="close" size={22} color={Colors.textSecondary} />
+                  </TouchableOpacity>
+                </View>
+
+                <ScrollView style={{ maxHeight: 420 }} showsVerticalScrollIndicator={false}>
+                  {/* Prize Breakdown */}
+                  <View style={styles.prizeBanner}>
+                    <Text style={styles.prizeBannerLabel}>Net Payout (95% after 5% foreman fee):</Text>
+                    <Text style={styles.prizeBannerAmount}>
+                      {formatCurrency((withdrawModalChit.chitValue || 100000) * 0.95)}
+                    </Text>
+                  </View>
+
+                  <Text style={styles.inputLabel}>RECEIVING METHOD</Text>
+                  <View style={styles.modeRow}>
+                    {(['Bank Transfer', 'UPI'] as const).map((m) => (
+                      <TouchableOpacity
+                        key={m}
+                        style={[styles.modePill, withdrawPayoutMethod === m && styles.modePillActive]}
+                        onPress={() => setWithdrawPayoutMethod(m)}
+                      >
+                        <Text style={[styles.modeText, withdrawPayoutMethod === m && styles.modeTextActive]}>
+                          {m}
+                        </Text>
+                      </TouchableOpacity>
+                    ))}
+                  </View>
+
+                  {withdrawPayoutMethod === 'Bank Transfer' ? (
+                    <>
+                      <Text style={[styles.inputLabel, { marginTop: 10 }]}>BANK NAME</Text>
+                      <TextInput
+                        style={styles.modalInput}
+                        value={bankName}
+                        onChangeText={setBankName}
+                        placeholder="e.g. State Bank of India"
+                      />
+
+                      <Text style={[styles.inputLabel, { marginTop: 10 }]}>ACCOUNT NUMBER *</Text>
+                      <TextInput
+                        style={styles.modalInput}
+                        value={accNo}
+                        onChangeText={setAccNo}
+                        keyboardType="numeric"
+                        placeholder="Your bank account number"
+                      />
+
+                      <Text style={[styles.inputLabel, { marginTop: 10 }]}>IFSC CODE *</Text>
+                      <TextInput
+                        style={styles.modalInput}
+                        value={ifsc}
+                        onChangeText={setIfsc}
+                        placeholder="Bank IFSC code"
+                        autoCapitalize="characters"
+                      />
+                    </>
+                  ) : (
+                    <>
+                      <Text style={[styles.inputLabel, { marginTop: 10 }]}>UPI ID *</Text>
+                      <TextInput
+                        style={styles.modalInput}
+                        value={upiId}
+                        onChangeText={setUpiId}
+                        placeholder="e.g. yourname@okaxis"
+                        autoCapitalize="none"
+                      />
+                    </>
+                  )}
+
+                  <TouchableOpacity
+                    style={[styles.submitActionBtn, withdrawSubmitting && { opacity: 0.6 }]}
+                    onPress={submitWithdrawalRequest}
+                    disabled={withdrawSubmitting}
+                  >
+                    <Text style={styles.submitActionBtnText}>
+                      {withdrawSubmitting ? 'Submitting Claim...' : 'Submit Claim Request'}
+                    </Text>
+                  </TouchableOpacity>
+                </ScrollView>
+              </View>
+            </View>
+          </Modal>
+        )}
+
+        {/* 5. MODAL: ALL STATEMENTS & RECEIPTS */}
+        {showStatementsModal && (
+          <Modal visible transparent animationType="slide" onRequestClose={() => setShowStatementsModal(false)}>
+            <View style={styles.modalOverlay}>
+              <View style={[styles.modalCard, { maxHeight: '90%' }]}>
+                <View style={styles.modalHeader}>
+                  <View>
+                    <Text style={styles.modalTitle}>All Receipts & Statements</Text>
+                    <Text style={styles.modalSubtitle}>{transactions.length} total payment record(s)</Text>
+                  </View>
+                  <TouchableOpacity onPress={() => setShowStatementsModal(false)}>
+                    <Ionicons name="close" size={22} color={Colors.textSecondary} />
+                  </TouchableOpacity>
+                </View>
+
+                {/* Filter Pills */}
+                <View style={[styles.modeRow, { paddingVertical: 10 }]}>
+                  {(['ALL', 'CASH', 'ONLINE'] as const).map((f) => (
+                    <TouchableOpacity
+                      key={f}
+                      style={[styles.modePill, statementFilter === f && styles.modePillActive]}
+                      onPress={() => setStatementFilter(f)}
+                    >
+                      <Text style={[styles.modeText, statementFilter === f && styles.modeTextActive]}>
+                        {f === 'ALL' ? 'All' : f === 'CASH' ? 'Cash' : 'Online'}
+                      </Text>
+                    </TouchableOpacity>
+                  ))}
+                </View>
+
+                <FlatList
+                  data={transactions.filter((t) => {
+                    const isCash = (t.description || '').toLowerCase().includes('cash') || (t.paymentMode || '').toLowerCase().includes('cash');
+                    if (statementFilter === 'CASH' && !isCash) return false;
+                    if (statementFilter === 'ONLINE' && isCash) return false;
+                    if (statementSearch) {
+                      const q = statementSearch.toLowerCase();
+                      return (t.id || '').toLowerCase().includes(q) || (t.description || '').toLowerCase().includes(q);
+                    }
+                    return true;
+                  })}
+                  keyExtractor={(item: any, idx: number) => `${item.id}-${idx}`}
+                  renderItem={({ item }: { item: any }) => (
+                    <View style={styles.statementItemRow}>
+                      <View style={{ flex: 1 }}>
+                        <Text style={styles.statementItemTitle}>{item.description || 'Payment'}</Text>
+                        <Text style={styles.statementItemMeta}>
+                          {formatDate(item.date)} • Ref: {item.id}
+                        </Text>
+                      </View>
+                      <View style={{ alignItems: 'flex-end', gap: 4 }}>
+                        <Text style={styles.statementItemAmount}>+{formatCurrency(item.amount)}</Text>
+                        <TouchableOpacity
+                          style={styles.printReceiptBtn}
+                          onPress={() =>
+                            generateAndShareReceipt({
+                              receiptNo: item.id,
+                              date: item.date,
+                              customerName: user?.name,
+                              customerId: user?.id,
+                              customerMobile: user?.phone,
+                              amount: item.amount,
+                              description: item.description,
+                              referenceNo: item.reference,
+                            })
+                          }
+                        >
+                          <Ionicons name="print-outline" size={11} color={Colors.navy.primary} />
+                          <Text style={styles.printReceiptText}>Receipt</Text>
+                        </TouchableOpacity>
+                      </View>
+                    </View>
+                  )}
+                  ListEmptyComponent={
+                    <View style={{ padding: 30, alignItems: 'center' }}>
+                      <Text style={{ fontSize: 13, color: Colors.textMuted }}>No statements found.</Text>
+                    </View>
+                  }
+                />
+              </View>
+            </View>
+          </Modal>
+        )}
+
+        {/* 6. MODAL: QR CODE PREVIEW */}
+        {showQrModal && (
+          <Modal visible transparent animationType="fade" onRequestClose={() => setShowQrModal(null)}>
+            <View style={styles.modalOverlay}>
+              <View style={[styles.modalCard, { alignItems: 'center' }]}>
+                <View style={{ flexDirection: 'row', width: '100%', justifyContent: 'space-between', marginBottom: 12 }}>
+                  <Text style={styles.modalTitle}>Scan & Pay via UPI</Text>
+                  <TouchableOpacity onPress={() => setShowQrModal(null)}>
+                    <Ionicons name="close" size={22} color={Colors.textSecondary} />
+                  </TouchableOpacity>
+                </View>
+
+                <View style={styles.qrImageBox}>
+                  <Ionicons name="qr-code-outline" size={120} color={Colors.navy.primary} />
+                </View>
+
+                <Text style={styles.qrAccountName}>{showQrModal.accountHolderName || 'Jenista Chits Pvt Ltd'}</Text>
+                <Text style={styles.qrUpiId}>{showQrModal.upiId || 'jenistachits@hdfcbank'}</Text>
+                <Text style={styles.qrBankSub}>{showQrModal.bankName} • Thoothukudi Branch</Text>
+
                 <TouchableOpacity
-                  style={styles.copyCodeBtn}
-                  onPress={() => {
-                    const code = `JC-${((user?.phone || user?.id || '8921').replace(/\D/g, '')).slice(-4) || '8921'}`;
-                    copyToClipboard(code, 'ref-code');
-                  }}
-                  activeOpacity={0.8}
+                  style={styles.copyUpiBtn}
+                  onPress={() => copyToClipboard(showQrModal.upiId || '', 'qr-upi')}
                 >
-                  <Ionicons name="copy-outline" size={16} color="#102B63" />
-                  <Text style={styles.copyCodeBtnText}>Copy</Text>
+                  <Ionicons name="copy-outline" size={14} color={Colors.white} />
+                  <Text style={styles.copyUpiBtnText}>Copy UPI ID</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          </Modal>
+        )}
+
+        {/* 5. MODAL: NOTIFICATIONS & ANNOUNCEMENTS SLIDE-UP */}
+        <Modal visible={showNotifModal} transparent animationType="slide" onRequestClose={() => setShowNotifModal(false)}>
+          <View style={styles.modalOverlay}>
+            <View style={[styles.modalCard, { maxHeight: '82%' }]}>
+              <View style={styles.modalHeader}>
+                <View>
+                  <Text style={styles.modalTitle}>Notifications & Notices</Text>
+                  <Text style={styles.modalSubtitle}>
+                    {notifications.filter((n) => !n.isRead).length} unread updates
+                  </Text>
+                </View>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                  {notifications.some((n) => !n.isRead) && (
+                    <TouchableOpacity
+                      onPress={async () => {
+                        await MobileNotificationsManager.markAllAsRead();
+                        setNotifications((prev) => prev.map((n) => ({ ...n, isRead: true })));
+                      }}
+                    >
+                      <Text style={{ fontSize: 12, fontWeight: '700', color: Colors.gold.dark }}>
+                        Mark all read
+                      </Text>
+                    </TouchableOpacity>
+                  )}
+                  <TouchableOpacity onPress={() => setShowNotifModal(false)}>
+                    <Ionicons name="close" size={22} color={Colors.textSecondary} />
+                  </TouchableOpacity>
+                </View>
+              </View>
+
+              <ScrollView style={{ marginTop: 8 }} showsVerticalScrollIndicator={false}>
+                {notifications.length === 0 ? (
+                  <View style={{ alignItems: 'center', paddingVertical: 40 }}>
+                    <Ionicons name="notifications-off-outline" size={40} color={Colors.textMuted} />
+                    <Text style={{ marginTop: 8, fontSize: 14, fontWeight: '700', color: Colors.textMuted }}>
+                      No notifications right now
+                    </Text>
+                  </View>
+                ) : (
+                  notifications.map((item) => {
+                    const isPayment = item.type.includes('PAYMENT');
+                    const isPrize = item.type.includes('PRIZE');
+                    return (
+                      <TouchableOpacity
+                        key={item.id}
+                        style={[styles.notifItemCard, !item.isRead && styles.notifItemUnread]}
+                        onPress={async () => {
+                          await MobileNotificationsManager.markAsRead(item.id);
+                          setNotifications((prev) =>
+                            prev.map((n) => (n.id === item.id ? { ...n, isRead: true } : n))
+                          );
+                        }}
+                        activeOpacity={0.8}
+                      >
+                        <View
+                          style={[
+                            styles.notifIconCircle,
+                            {
+                              backgroundColor: isPayment
+                                ? '#d1fae5'
+                                : isPrize
+                                  ? '#fef3c7'
+                                  : '#e0e7ff',
+                            },
+                          ]}
+                        >
+                          <Ionicons
+                            name={
+                              isPayment
+                                ? 'checkmark-circle'
+                                : isPrize
+                                  ? 'trophy'
+                                  : 'notifications'
+                            }
+                            size={18}
+                            color={
+                              isPayment
+                                ? '#059669'
+                                : isPrize
+                                  ? Colors.gold.dark
+                                  : Colors.navy.primary
+                            }
+                          />
+                        </View>
+                        <View style={{ flex: 1 }}>
+                          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                            <Text style={styles.notifItemTitle}>{item.title}</Text>
+                            {!item.isRead && <View style={styles.unreadDot} />}
+                          </View>
+                          <Text style={styles.notifItemMessage}>{item.message}</Text>
+                          <Text style={styles.notifItemTime}>{formatDate(item.timestamp)}</Text>
+                        </View>
+                      </TouchableOpacity>
+                    );
+                  })
+                )}
+              </ScrollView>
+            </View>
+          </View>
+        </Modal>
+
+        {/* Refer & Earn Modal */}
+        <Modal
+          visible={isReferModalOpen}
+          transparent={true}
+          animationType="slide"
+          onRequestClose={() => setIsReferModalOpen(false)}
+        >
+          <View style={styles.modalOverlay}>
+            <View style={styles.referModalCard}>
+              <View style={styles.referModalHeader}>
+                <View style={{ flex: 1 }}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                    <Ionicons name="gift" size={20} color="#D7A928" />
+                    <Text style={styles.referModalTitle}>Refer & Earn Dividends</Text>
+                  </View>
+                  <Text style={styles.referModalSub}>
+                    Invite friends to join Jenista Chit Funds and receive bonus payouts!
+                  </Text>
+                </View>
+                <TouchableOpacity
+                  onPress={() => setIsReferModalOpen(false)}
+                  style={{ padding: 4 }}
+                  hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+                >
+                  <Ionicons name="close" size={22} color="#0F172A" />
                 </TouchableOpacity>
               </View>
 
-              {/* Share via Native Apps Button */}
-              <TouchableOpacity
-                style={styles.shareReferralBtn}
-                onPress={handleShareReferral}
-                activeOpacity={0.88}
-              >
-                <Ionicons name="share-social" size={18} color="#FFFFFF" />
-                <Text style={styles.shareReferralBtnText}>Share via WhatsApp / Social</Text>
-              </TouchableOpacity>
+              <View style={styles.referCardBody}>
+                {/* Gift Badge */}
+                <View style={styles.referGiftBadgeBox}>
+                  <Ionicons name="sparkles" size={24} color="#D7A928" />
+                  <Text style={styles.referRewardText}>Earn ₹500 Bonus Dividend</Text>
+                  <Text style={styles.referRewardSub}>
+                    Credited directly to your active chit ledger when your referred member enrolls!
+                  </Text>
+                </View>
 
-              {/* 3 Step Workflow */}
-              <View style={styles.referWorkflowBox}>
-                <View style={styles.referStepRow}>
-                  <View style={styles.stepNumBubble}><Text style={styles.stepNumText}>1</Text></View>
-                  <Text style={styles.stepDescText}>Share your link or referral code with relatives and friends.</Text>
+                {/* Unique Code Box */}
+                <Text style={styles.referCodeLabel}>YOUR EXCLUSIVE REFERRAL CODE</Text>
+                <View style={styles.referCodeBox}>
+                  <Text style={styles.referCodeText}>
+                    {`JC-${((user?.phone || user?.id || '8921').replace(/\D/g, '')).slice(-4) || '8921'}`}
+                  </Text>
+                  <TouchableOpacity
+                    style={styles.copyCodeBtn}
+                    onPress={() => {
+                      const code = `JC-${((user?.phone || user?.id || '8921').replace(/\D/g, '')).slice(-4) || '8921'}`;
+                      copyToClipboard(code, 'ref-code');
+                    }}
+                    activeOpacity={0.8}
+                  >
+                    <Ionicons name="copy-outline" size={16} color="#102B63" />
+                    <Text style={styles.copyCodeBtnText}>Copy</Text>
+                  </TouchableOpacity>
                 </View>
-                <View style={styles.referStepRow}>
-                  <View style={styles.stepNumBubble}><Text style={styles.stepNumText}>2</Text></View>
-                  <Text style={styles.stepDescText}>They download the app or register via link on Web.</Text>
-                </View>
-                <View style={styles.referStepRow}>
-                  <View style={styles.stepNumBubble}><Text style={styles.stepNumText}>3</Text></View>
-                  <Text style={styles.stepDescText}>You both unlock dividend credits on their first installment.</Text>
+
+                {/* Share via Native Apps Button */}
+                <TouchableOpacity
+                  style={styles.shareReferralBtn}
+                  onPress={handleShareReferral}
+                  activeOpacity={0.88}
+                >
+                  <Ionicons name="share-social" size={18} color="#FFFFFF" />
+                  <Text style={styles.shareReferralBtnText}>Share via WhatsApp / Social</Text>
+                </TouchableOpacity>
+
+                {/* 3 Step Workflow */}
+                <View style={styles.referWorkflowBox}>
+                  <View style={styles.referStepRow}>
+                    <View style={styles.stepNumBubble}><Text style={styles.stepNumText}>1</Text></View>
+                    <Text style={styles.stepDescText}>Share your link or referral code with relatives and friends.</Text>
+                  </View>
+                  <View style={styles.referStepRow}>
+                    <View style={styles.stepNumBubble}><Text style={styles.stepNumText}>2</Text></View>
+                    <Text style={styles.stepDescText}>They download the app or register via link on Web.</Text>
+                  </View>
+                  <View style={styles.referStepRow}>
+                    <View style={styles.stepNumBubble}><Text style={styles.stepNumText}>3</Text></View>
+                    <Text style={styles.stepDescText}>You both unlock dividend credits on their first installment.</Text>
+                  </View>
                 </View>
               </View>
             </View>
           </View>
-        </View>
-      </Modal>
+        </Modal>
 
-      <View style={{ height: 40 }} />
-    </ScrollView>
+        <View style={{ height: 40 }} />
+      </ScrollView>
 
-    {/* Floating Customer Support Chat Button */}
-    <TouchableOpacity
-      style={styles.floatingChatFab}
-      onPress={() => navigation.navigate('ChatScreen')}
-      activeOpacity={0.88}
-    >
-      <Ionicons name="chatbubbles" size={20} color="#FFFFFF" />
-      <Text style={styles.floatingChatFabText}>Support Chat</Text>
-    </TouchableOpacity>
-  </View>
+      {/* Floating Customer Support Chat Button */}
+      <TouchableOpacity
+        style={styles.floatingChatFab}
+        onPress={() => navigation.navigate('ChatScreen')}
+        activeOpacity={0.88}
+      >
+        <Ionicons name="chatbubbles" size={20} color="#FFFFFF" />
+        <Text style={styles.floatingChatFabText}>Support Chat</Text>
+      </TouchableOpacity>
+    </View>
   );
 };
 

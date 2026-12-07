@@ -56,6 +56,7 @@ import { addSystemNotification } from '../../utils/notificationsData';
 import { cascadeDeleteGroup, isGroupDeleted, isCustomerOrLeadDeleted, isSameTicket, isWithdrawalDeleted, cascadeDeleteWithdrawalRequest } from '../../utils/cascadeDelete';
 import { mergeCustomerChitsSafely, syncGroupsWithBackend, syncLocalCustomersToBackend, syncDeletedTombstonesFromBackend, syncReceiptsWithBackend } from '../../utils/serverSync';
 import { isRealChitId, buildSeatCompositeKey, normalizePhone10, doesTxnMatchSeat, purgePaymentsForSeat } from '../../utils/seatKey';
+import { buildCustomerChitSchedule, extractStrictMonthNumber } from '../../utils/customerChitSchedule';
 import {
   getStoredBankAccounts,
   resolveBankForPayment
@@ -157,6 +158,9 @@ export const AdminDashboard = () => {
   const [selectedMonthForTracking, setSelectedMonthForTracking] = useState<number>(1);
   const [monthStatusFilter, setMonthStatusFilter] = useState<'ALL' | 'PAID' | 'UNPAID'>('ALL');
   const [groupMemberQuery, setGroupMemberQuery] = useState('');
+  const [backendOverdueReport, setBackendOverdueReport] = useState<any | null>(null);
+  const [isGlobalOverdueModalOpen, setIsGlobalOverdueModalOpen] = useState(false);
+  const [overdueSearchQuery, setOverdueSearchQuery] = useState('');
 
   // Bank Allocation Metrics & Interactive Filter States
   const [isBankAllocationModalOpen, setIsBankAllocationModalOpen] = useState(false);
@@ -768,6 +772,11 @@ export const AdminDashboard = () => {
         syncAndLoadAllGroups();
         return Promise.all([
           syncReceiptsWithBackend().catch(() => {}),
+          fetchClient('/financials/overdue')
+            .then((res: any) => {
+              if (res?.data) setBackendOverdueReport(res.data);
+            })
+            .catch(() => {}),
           fetchClient('/chit-groups')
             .then((res: any) => {
               if (res && res.data && Array.isArray(res.data)) {
@@ -1637,10 +1646,10 @@ export const AdminDashboard = () => {
         const dueAmt = chit?.monthlyInstallment || standardMonthlyDue;
         monthTotalDue += dueAmt;
 
-        // Specific ledger match for targetMonth + this exact chit/ticket
+        // Specific ledger match for targetMonth + this exact chit/ticket (word-boundary strict)
         const monthTxn = groupCredits.find((t: any) =>
           doesTxnMatchChit(t, custTargetId, cust.id, cPhone, chit, cleanTkt) &&
-          (t.month === targetMonth || (t.description || '').toLowerCase().includes(`month ${targetMonth}`) || (t.reference || '').toLowerCase().includes(`month ${targetMonth}`))
+          extractStrictMonthNumber(t, groupDuration) === targetMonth
         );
 
         // Cumulative total for THIS chit/ticket
@@ -1784,7 +1793,7 @@ export const AdminDashboard = () => {
           const m = i + 1;
           const monthTxn = groupCredits.find((t: any) =>
             doesTxnMatchChit(t, custTargetId, cust.id, cPhone, chit, cleanTkt) &&
-            (t.month === m || (t.description || '').toLowerCase().includes(`month ${m}`) || (t.reference || '').toLowerCase().includes(`month ${m}`))
+            extractStrictMonthNumber(t, groupDuration) === m
           );
           const isPaid = !!monthTxn || custTotalPaid >= (dueAmt * m) || (chit?.paymentStatus === 'PAID' && m === 1);
           return isPaid ? `PAID (${formatCurrency(monthTxn?.amount || dueAmt)})` : `DUE (${formatCurrency(dueAmt)})`;
@@ -2860,7 +2869,7 @@ export const AdminDashboard = () => {
                           const m = i + 1;
                           const monthTxn = groupCredits.find((t: any) =>
                             (t.customerId === custTargetId || t.customerId === cust.id || t.reference?.includes(custTargetId) || t.description?.includes(custTargetId)) &&
-                            (t.month === m || (t.description || '').toLowerCase().includes(`month ${m}`) || (t.reference || '').toLowerCase().includes(`month ${m}`))
+                            extractStrictMonthNumber(t, groupDuration) === m
                           );
                           const isPaid = !!monthTxn || custTotalPaid >= (dueAmt * m) || (chit?.paymentStatus === 'PAID' && m === 1);
 
@@ -4521,6 +4530,131 @@ export const AdminDashboard = () => {
         </div>
       </div>
 
+      {/* 2.1. Financial Overdue & Collections Monitor (Clickable Total Overdue KPI) */}
+      {(() => {
+        const ledger = JSON.parse(localStorage.getItem('ledgerTransactions') || '[]');
+        const localOverdueItems: any[] = [];
+        let localOverdueTotal = 0;
+        let localExpectedTotal = 0;
+        let localCollectedTotal = 0;
+        const affectedCustSet = new Set<string>();
+
+        customers.filter((c: any) => !isMockCustomer(c) && !isCustomerOrLeadDeleted(c.id, c.mobile, c.name)).forEach((cust: any) => {
+          (cust.chits || []).forEach((chit: any) => {
+            const matchedGrp = chitGroups.find((g: any) =>
+              (chit.groupId && (g.id === chit.groupId || g.code === chit.groupId)) ||
+              (chit.groupName && (g.name === chit.groupName || g.id === chit.groupName))
+            );
+            const summary = buildCustomerChitSchedule({
+              customer: cust,
+              chit,
+              group: matchedGrp,
+              ledgerTransactions: ledger,
+            });
+            localExpectedTotal += summary.totalDueAmount;
+            localCollectedTotal += summary.totalPaidAmount;
+            summary.schedule.forEach((row) => {
+              if (row.status === 'OVERDUE' && row.outstandingDue > 0) {
+                localOverdueTotal += row.outstandingDue;
+                affectedCustSet.add(summary.customerId);
+                localOverdueItems.push({
+                  customerId: summary.customerId,
+                  customerName: summary.customerName,
+                  mobile: summary.mobile,
+                  chitId: summary.chitId || '',
+                  groupId: summary.groupId,
+                  groupName: summary.groupName,
+                  scheme: summary.scheme,
+                  ticketNumber: summary.ticketNumber,
+                  monthNumber: row.monthNumber,
+                  monthName: row.monthName,
+                  dueDate: row.dueDate,
+                  originalDue: row.originalDue,
+                  interestCharge: row.interestCharge,
+                  revisedDue: row.revisedDue,
+                  amountPaid: row.amountPaid,
+                  outstandingDue: row.outstandingDue,
+                  overdueDays: row.overdueDays || 1,
+                  status: row.status,
+                });
+              }
+            });
+          });
+        });
+
+        const useBackendOverdue = backendOverdueReport && Array.isArray(backendOverdueReport.items) && (backendOverdueReport.items.length > 0 || localOverdueItems.length === 0);
+        const totalOverdueAmount = useBackendOverdue ? Number(backendOverdueReport.totalOverdueAmount || 0) : localOverdueTotal;
+        const totalOverdueMonths = useBackendOverdue ? Number(backendOverdueReport.totalOverdueMonths || 0) : localOverdueItems.length;
+        const affectedCustomersCount = useBackendOverdue ? Number(backendOverdueReport.affectedCustomersCount || 0) : affectedCustSet.size;
+        const totalCollectedDisplay = useBackendOverdue && Number(backendOverdueReport.totalCollected || 0) > 0
+          ? Number(backendOverdueReport.totalCollected)
+          : localCollectedTotal;
+
+        return (
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <button
+              type="button"
+              onClick={() => setIsGlobalOverdueModalOpen(true)}
+              className="text-left rounded-2xl p-5 bg-rose-50/70 border border-rose-200 hover:border-rose-400 hover:shadow-md transition-all cursor-pointer group"
+              title="Click to open month-wise overdue breakdown across all customers"
+            >
+              <div className="flex items-center justify-between mb-2">
+                <span className="text-xs font-bold uppercase tracking-wider text-rose-800">
+                  Total Overdue Amount
+                </span>
+                <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black bg-rose-100 text-rose-800 border border-rose-300">
+                  {totalOverdueMonths} Overdue Month{totalOverdueMonths === 1 ? '' : 's'}
+                </span>
+              </div>
+              <div className="text-2xl sm:text-3xl font-black text-rose-700">
+                {formatCurrency(totalOverdueAmount)}
+              </div>
+              <p className="text-xs font-semibold text-rose-600 mt-1.5 flex items-center justify-between">
+                <span>{affectedCustomersCount} customer{affectedCustomersCount === 1 ? '' : 's'} with past-due installments</span>
+                <span className="underline group-hover:translate-x-0.5 transition-transform">View Breakdown →</span>
+              </p>
+            </button>
+
+            <div className="rounded-2xl p-5 bg-emerald-50/60 border border-emerald-200">
+              <div className="flex items-center justify-between mb-2">
+                <span className="text-xs font-bold uppercase tracking-wider text-emerald-800">
+                  Verified Schedule Collections
+                </span>
+                <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300">
+                  Month-Linked
+                </span>
+              </div>
+              <div className="text-2xl sm:text-3xl font-black text-emerald-800">
+                {formatCurrency(totalCollectedDisplay)}
+              </div>
+              <p className="text-xs text-emerald-700 mt-1.5">
+                Active installment collections across all chits
+              </p>
+            </div>
+
+            <div
+              onClick={() => navigate('/admin/reports/non-payers')}
+              className="rounded-2xl p-5 bg-amber-50/60 border border-amber-200 hover:border-amber-400 hover:shadow-md transition-all cursor-pointer"
+            >
+              <div className="flex items-center justify-between mb-2">
+                <span className="text-xs font-bold uppercase tracking-wider text-amber-800">
+                  Total Expected Receivable
+                </span>
+                <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-300">
+                  All Active Plans
+                </span>
+              </div>
+              <div className="text-2xl sm:text-3xl font-black text-amber-900">
+                {formatCurrency(useBackendOverdue && Number(backendOverdueReport.totalExpected || 0) > 0 ? Number(backendOverdueReport.totalExpected) : localExpectedTotal)}
+              </div>
+              <p className="text-xs text-amber-700 mt-1.5 underline">
+                Open Non-Payers & Defaulters Report →
+              </p>
+            </div>
+          </div>
+        );
+      })()}
+
       {/* 2.3. Prize Money Disbursement Requests & Tracker */}
       {(() => {
         const pendingClaims = withdrawalRequests.filter((w: any) => w.status === 'PENDING_ADMIN_DISBURSAL');
@@ -5705,6 +5839,163 @@ export const AdminDashboard = () => {
           </div>
         </div>
       )}
+
+      {/* Global Month-Wise Overdue Breakdown Modal */}
+      {isGlobalOverdueModalOpen && (() => {
+        const ledger = JSON.parse(localStorage.getItem('ledgerTransactions') || '[]');
+        const localItems: any[] = [];
+        customers.filter((c: any) => !isMockCustomer(c) && !isCustomerOrLeadDeleted(c.id, c.mobile, c.name)).forEach((cust: any) => {
+          (cust.chits || []).forEach((chit: any) => {
+            const matchedGrp = chitGroups.find((g: any) =>
+              (chit.groupId && (g.id === chit.groupId || g.code === chit.groupId)) ||
+              (chit.groupName && (g.name === chit.groupName || g.id === chit.groupName))
+            );
+            const summary = buildCustomerChitSchedule({
+              customer: cust,
+              chit,
+              group: matchedGrp,
+              ledgerTransactions: ledger,
+            });
+            summary.schedule.forEach((row) => {
+              if (row.status === 'OVERDUE' && row.outstandingDue > 0) {
+                localItems.push({
+                  customerId: summary.customerId,
+                  customerName: summary.customerName,
+                  mobile: summary.mobile,
+                  chitId: summary.chitId || '',
+                  groupId: summary.groupId,
+                  groupName: summary.groupName,
+                  scheme: summary.scheme,
+                  ticketNumber: summary.ticketNumber,
+                  monthNumber: row.monthNumber,
+                  monthName: row.monthName,
+                  dueDate: row.dueDate,
+                  originalDue: row.originalDue,
+                  interestCharge: row.interestCharge,
+                  revisedDue: row.revisedDue,
+                  amountPaid: row.amountPaid,
+                  outstandingDue: row.outstandingDue,
+                  overdueDays: row.overdueDays || 1,
+                  status: row.status,
+                });
+              }
+            });
+          });
+        });
+        const itemsSource = (backendOverdueReport && Array.isArray(backendOverdueReport.items) && (backendOverdueReport.items.length > 0 || localItems.length === 0))
+          ? backendOverdueReport.items.map((it: any) => ({
+              ...it,
+              scheme: it.scheme || it.chitPlan || 'Regular',
+              originalDue: Number(it.originalDue ?? it.originalAmount ?? 0),
+              interestCharge: Number(it.interestCharge ?? 0),
+              revisedDue: Number(it.revisedDue ?? it.dueAmount ?? 0),
+              amountPaid: Number(it.amountPaid ?? it.paidAmount ?? 0),
+              outstandingDue: Number(it.outstandingDue ?? it.outstandingAmount ?? 0),
+            }))
+          : localItems;
+        const q = overdueSearchQuery.trim().toLowerCase();
+        const filteredItems = itemsSource.filter((it: any) =>
+          !q ||
+          String(it.customerName || '').toLowerCase().includes(q) ||
+          String(it.groupName || '').toLowerCase().includes(q) ||
+          String(it.monthName || '').toLowerCase().includes(q) ||
+          `m${it.monthNumber}`.includes(q)
+        );
+        const totalOutstanding = filteredItems.reduce((s: number, it: any) => s + Number(it.outstandingDue || 0), 0);
+
+        return (
+          <div className="fixed inset-0 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4 z-50">
+            <div className="bg-white rounded-2xl shadow-2xl w-full max-w-5xl max-h-[88vh] flex flex-col overflow-hidden border border-rose-200">
+              <div className="px-6 py-4 bg-rose-50 border-b border-rose-100 flex items-center justify-between gap-4">
+                <div>
+                  <h3 className="text-base font-bold text-rose-950 flex items-center gap-2">
+                    <AlertTriangle className="w-5 h-5 text-rose-600" />
+                    Month-Wise Overdue Installments Breakdown
+                  </h3>
+                  <p className="text-xs text-rose-700 mt-0.5">
+                    {filteredItems.length} overdue installment row{filteredItems.length === 1 ? '' : 's'} · Total Outstanding: {formatCurrency(totalOutstanding)}. Click any row to open that month&apos;s payment screen.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setIsGlobalOverdueModalOpen(false)}
+                  className="text-rose-700 hover:bg-rose-100 p-1.5 rounded-lg font-bold"
+                >
+                  ✕
+                </button>
+              </div>
+              <div className="px-6 py-3 border-b border-slate-100 bg-slate-50/50">
+                <input
+                  type="text"
+                  value={overdueSearchQuery}
+                  onChange={(e) => setOverdueSearchQuery(e.target.value)}
+                  placeholder="Search by customer name, chit group, or month (e.g. Oct, M2)..."
+                  className="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-xs font-medium bg-white focus:outline-none focus:ring-2 focus:ring-rose-500"
+                />
+              </div>
+              <div className="overflow-y-auto flex-1 p-5">
+                {filteredItems.length === 0 ? (
+                  <div className="py-12 text-center text-sm text-emerald-700 font-semibold">
+                    No overdue installments found!
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="min-w-full divide-y divide-slate-200 text-xs">
+                      <thead className="bg-slate-50">
+                        <tr>
+                          <th className="px-3 py-2.5 text-left font-bold text-slate-600">Customer</th>
+                          <th className="px-3 py-2.5 text-left font-bold text-slate-600">Group / Plan</th>
+                          <th className="px-3 py-2.5 text-left font-bold text-slate-600">Month</th>
+                          <th className="px-3 py-2.5 text-left font-bold text-slate-600">Due Date</th>
+                          <th className="px-3 py-2.5 text-right font-bold text-slate-600">Due Amount</th>
+                          <th className="px-3 py-2.5 text-right font-bold text-slate-600">Interest</th>
+                          <th className="px-3 py-2.5 text-right font-bold text-slate-600">Paid</th>
+                          <th className="px-3 py-2.5 text-right font-bold text-rose-700">Outstanding</th>
+                          <th className="px-3 py-2.5 text-center font-bold text-slate-600">Days</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {filteredItems.map((it: any, idx: number) => (
+                          <tr
+                            key={`${it.customerId}-${it.chitId || it.groupId}-${it.monthNumber}-${idx}`}
+                            onClick={() => {
+                              setIsGlobalOverdueModalOpen(false);
+                              navigate(
+                                `/admin/customers/${encodeURIComponent(it.customerId)}/schedule?group=${encodeURIComponent(it.groupId)}&ticket=${encodeURIComponent(it.ticketNumber || '1')}${it.chitId ? `&chitId=${encodeURIComponent(it.chitId)}` : ''}&openMonth=${it.monthNumber}`
+                              );
+                            }}
+                            className="hover:bg-rose-50/70 cursor-pointer transition-colors"
+                          >
+                            <td className="px-3 py-2.5">
+                              <p className="font-bold text-slate-900">{it.customerName}</p>
+                              <p className="text-[11px] text-slate-500">{it.mobile || it.customerId}</p>
+                            </td>
+                            <td className="px-3 py-2.5">
+                              <p className="font-bold text-slate-800">{it.groupName}</p>
+                              <p className="text-[11px] text-slate-500">{it.scheme} (#{it.ticketNumber || '1'})</p>
+                            </td>
+                            <td className="px-3 py-2.5 font-bold text-slate-900">M{it.monthNumber} · {it.monthName}</td>
+                            <td className="px-3 py-2.5 text-slate-600">{it.dueDate}</td>
+                            <td className="px-3 py-2.5 text-right font-medium">{formatCurrency(it.originalDue)}</td>
+                            <td className="px-3 py-2.5 text-right text-amber-700">{it.interestCharge > 0 ? `+${formatCurrency(it.interestCharge)}` : '—'}</td>
+                            <td className="px-3 py-2.5 text-right text-emerald-700 font-semibold">{formatCurrency(it.amountPaid)}</td>
+                            <td className="px-3 py-2.5 text-right font-black text-rose-700">{formatCurrency(it.outstandingDue)}</td>
+                            <td className="px-3 py-2.5 text-center">
+                              <span className="px-2 py-0.5 rounded-full bg-rose-100 text-rose-800 font-bold text-[10px]">
+                                {it.overdueDays}d
+                              </span>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };

@@ -128,20 +128,29 @@ export const getActiveBaseUrl = async (): Promise<string> => {
   }
 
   // 3. For native devices (Android APK, Standalone, Emulator), test candidate endpoints
-  const candidates = [
-    `http://${LOCAL_DEV_IP}:${envPort}/api/v1`,
-    `http://10.0.2.2:${envPort}/api/v1`,
-    customEnvUrl,
-    `http://localhost:${envPort}/api/v1`,
-    PROD_API_URL,
-  ].filter(Boolean) as string[];
+  const isReleaseApk = typeof __DEV__ !== 'undefined' ? !__DEV__ : false;
+  const candidates = (isReleaseApk
+    ? [
+        PROD_API_URL,
+        customEnvUrl,
+        `http://${LOCAL_DEV_IP}:${envPort}/api/v1`,
+      ]
+    : [
+        `http://${LOCAL_DEV_IP}:${envPort}/api/v1`,
+        `http://10.0.2.2:${envPort}/api/v1`,
+        customEnvUrl,
+        `http://localhost:${envPort}/api/v1`,
+        PROD_API_URL,
+      ]
+  ).filter(Boolean) as string[];
 
   const uniqueCandidates = Array.from(new Set(candidates));
 
   for (const candidate of uniqueCandidates) {
     try {
       const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 1500);
+      const waitMs = candidate === PROD_API_URL ? 4000 : 1500;
+      const timeout = setTimeout(() => controller.abort(), waitMs);
       const healthUrl = `${candidate.replace(/\/api\/v1\/?$/, '')}/health`;
       const res = await fetch(healthUrl, {
         signal: controller.signal,
@@ -154,8 +163,8 @@ export const getActiveBaseUrl = async (): Promise<string> => {
     } catch {}
   }
 
-  // Fallback to active LAN dev endpoint or production
-  cachedBaseUrl = `http://${LOCAL_DEV_IP}:${envPort}/api/v1`;
+  // Fallback safely to production cloud API for standalone APK reliability
+  cachedBaseUrl = PROD_API_URL;
   return cachedBaseUrl;
 };
 
@@ -503,7 +512,10 @@ export const DataSyncManager = {
           members: Number(g.members || 20),
           filled: 0,
           status: g.status || 'ACTIVE',
-        });
+          ...((g as any).startMonth ? { startMonth: (g as any).startMonth } : {}),
+          ...((g as any).firstDueDate ? { firstDueDate: (g as any).firstDueDate } : {}),
+          ...((g as any).startDate ? { startDate: (g as any).startDate } : {}),
+        } as any);
       } else {
         // Upgrade type if previously Regular and now specific
         if (existing.type === 'Regular' && pType !== 'Regular') {
@@ -511,6 +523,9 @@ export const DataSyncManager = {
         }
         if (val > 0) existing.value = val;
         if (dur > 0) existing.duration = dur;
+        if ((g as any).startMonth && !(existing as any).startMonth) (existing as any).startMonth = (g as any).startMonth;
+        if ((g as any).firstDueDate && !(existing as any).firstDueDate) (existing as any).firstDueDate = (g as any).firstDueDate;
+        if ((g as any).startDate && !(existing as any).startDate) (existing as any).startDate = (g as any).startDate;
       }
     };
 
@@ -564,6 +579,9 @@ export const DataSyncManager = {
                 remaining: bg.remaining !== undefined ? Number(bg.remaining) : Math.max(0, Number(bg.members ?? bg.memberCount ?? 20) - Number(bg.filled ?? bg.enrolledCount ?? 0)),
                 enrolledMembers: Array.isArray(bg.enrolledMembers) ? bg.enrolledMembers : [],
                 status: bg.status || 'ACTIVE',
+                ...(bg.startMonth ? { startMonth: bg.startMonth } : {}),
+                ...(bg.firstDueDate ? { firstDueDate: bg.firstDueDate } : {}),
+                ...(bg.startDate ? { startDate: bg.startDate } : {}),
                 ...(bg._id ? { mongoId: bg._id, syncedToMongo: true } : {}),
               } as any);
             }
@@ -643,9 +661,14 @@ export const DataSyncManager = {
       const normGId = normalizeGroupName(grp.id);
       const enrolledSet = new Set<string>();
       const normTick = (t: any) => String(t || '1').replace(/[^0-9]/g, '').replace(/^0+/, '') || String(t || '1').trim().toLowerCase();
+      const isRealChitIdVal = (cid: any, custId: any) => {
+        const cleanC = String(cid || '').trim();
+        if (!cleanC || cleanC.startsWith('MEM-') || cleanC === String(custId || '').trim() || /^\+?\d{10,13}$/.test(cleanC)) return false;
+        return true;
+      };
       const seatKeyFor = (chitId: any, custId: any, tick: any, scheme: any) => {
         const cleanC = String(chitId || '').trim();
-        if (cleanC && !cleanC.startsWith('MEM-')) return `ID:${cleanC}`;
+        if (isRealChitIdVal(cleanC, custId)) return `ID:${cleanC}`;
         return `${String(custId || 'CUST').toLowerCase()}::t${normTick(tick)}::${String(scheme || 'regular').trim().toLowerCase()}`;
       };
 
@@ -686,7 +709,7 @@ export const DataSyncManager = {
       }
 
       const cap = Math.max(1, Number(grp.members || 20));
-      const computed = (grp as any).syncedToMongo ? Math.max(Number(grp.filled ?? 0), enrolledSet.size) : enrolledSet.size;
+      const computed = enrolledSet.size;
       grp.filled = computed;
       (grp as any).remaining = Math.max(0, cap - computed);
     });
@@ -813,14 +836,27 @@ export const DataSyncManager = {
       (c) => c.id === params.customerId || c.mongoId === params.customerId
     );
     const existingChits = targetCust && Array.isArray(targetCust.chits) ? targetCust.chits : [];
-    const nextTicket = (existingChits.length + 1).toString();
+    const groupTickets: number[] = [];
+    customers.forEach((c) => {
+      (Array.isArray(c.chits) ? c.chits : []).forEach((ch: any) => {
+        if (ch.groupId === params.groupId || ch.groupName === params.groupName) {
+          groupTickets.push(Number(String(ch.ticketNumber || '').replace(/[^0-9]/g, '')) || 0);
+        }
+      });
+    });
+    const nextTicket = ((groupTickets.length > 0 ? Math.max(...groupTickets) : existingChits.length) + 1).toString();
+    const grpTag = String(params.groupId || params.groupName || 'GRP').replace(/[^a-zA-Z0-9-]/g, '').slice(0, 12).toUpperCase();
+    const uniqueChitId = `CHIT-${grpTag}-T${nextTicket}-${Math.random().toString(36).substring(2, 6).toUpperCase()}`;
 
     const newChit = {
+      id: uniqueChitId,
+      chitId: uniqueChitId,
       groupId: params.groupId,
       groupName: params.groupName,
       scheme: params.scheme,
       chitValue: params.chitValue,
       duration: params.duration,
+      months: params.duration,
       monthlyInstallment: params.monthlyInstallment,
       ticketNumber: nextTicket,
       paymentStatus: 'DUE',
@@ -876,6 +912,116 @@ export const DataSyncManager = {
   },
 
   /**
+   * Removes ONLY a single chit seat for a member and purges linked receipts/payments
+   */
+  async removeMemberChitSeat(params: {
+    customerId: string;
+    mongoId?: string;
+    phone?: string;
+    chitId?: string;
+    groupId: string;
+    groupName?: string;
+    ticketNumber?: string;
+    scheme?: string;
+    knownPaidAmount?: number;
+  }): Promise<void> {
+    const cleanChit = String(params.chitId || '').trim();
+    const isRealChit = Boolean(cleanChit && !cleanChit.startsWith('MEM-') && cleanChit !== params.customerId && !/^\+?\d{10,13}$/.test(cleanChit));
+    const normTkt = (t: any) => String(t || '').replace(/^#+/, '').replace(/[^0-9]/g, '').replace(/^0+/, '') || String(t || '').trim().toLowerCase();
+    const targetTkt = params.ticketNumber ? normTkt(params.ticketNumber) : '';
+    const targetGId = String(params.groupId || '').trim().toLowerCase();
+    const targetGName = String(params.groupName || '').trim().toLowerCase();
+    const targetSch = String(params.scheme || '').trim().toLowerCase();
+
+    const targetId = params.mongoId || params.customerId || params.phone || '';
+    if (targetId) {
+      try {
+        const baseUrl = await getActiveBaseUrl();
+        await fetch(
+          `${baseUrl}/customers/${encodeURIComponent(targetId)}/chits?chitId=${encodeURIComponent(isRealChit ? cleanChit : '')}&groupId=${encodeURIComponent(params.groupId || params.groupName || '')}&ticketNumber=${encodeURIComponent(String(params.ticketNumber || ''))}&scheme=${encodeURIComponent(targetSch)}`,
+          { method: 'DELETE' }
+        );
+      } catch (e) {
+        console.warn('Backend single chit delete error:', e);
+      }
+    }
+
+    const customers = await this.getCustomers();
+    const updatedCusts = customers.map((c) => {
+      if (c.id === params.customerId || c.mongoId === params.customerId || (params.phone && String(c.phone || c.mobile || '').endsWith(String(params.phone).slice(-10)))) {
+        let removedPaid = 0;
+        let removedLegacy = false;
+        const remaining = (Array.isArray(c.chits) ? c.chits : []).filter((ch: any) => {
+          const chId = String(ch.chitId || ch.id || '').trim();
+          const chIsReal = Boolean(chId && !chId.startsWith('MEM-') && !/^\+?\d{10,13}$/.test(chId));
+          if (isRealChit && chIsReal) {
+            if (chId === cleanChit) {
+              removedPaid += Number(ch.totalPaid || 0);
+              return false;
+            }
+            return true;
+          }
+          const chGId = String(ch.groupId || '').trim().toLowerCase();
+          const chGName = String(ch.groupName || '').trim().toLowerCase();
+          const grpMatch = (targetGId && (chGId === targetGId || chGName === targetGId)) || (targetGName && (chGName === targetGName || chGId === targetGName));
+          if (!grpMatch) return true;
+          const tktMatch = targetTkt ? normTkt(ch.ticketNumber) === targetTkt : false;
+          const schMatch = !targetSch || !ch.scheme || String(ch.scheme).trim().toLowerCase() === targetSch;
+          if (tktMatch && schMatch && !removedLegacy) {
+            removedLegacy = true;
+            removedPaid += Number(ch.totalPaid || 0);
+            return false;
+          }
+          return true;
+        });
+        const deduct = Math.max(removedPaid, Number(params.knownPaidAmount || 0));
+        return {
+          ...c,
+          chits: remaining,
+          activeChits: remaining.length,
+          totalPaid: deduct > 0 ? Math.max(0, Number(c.totalPaid || 0) - deduct) : c.totalPaid,
+        };
+      }
+      return c;
+    });
+    await secureStorage.setItem('synced_customers', JSON.stringify(updatedCusts));
+    await secureStorage.setItem('mockCustomers', JSON.stringify(updatedCusts));
+
+    // Clean chitGroupMemberships
+    try {
+      const rawMem = await secureStorage.getItem('chitGroupMemberships');
+      if (rawMem) {
+        const mems = JSON.parse(rawMem);
+        if (Array.isArray(mems)) {
+          const filtered = mems.filter((m: any) => {
+            if (isRealChit && (m.chitId === cleanChit || m.id === cleanChit)) return false;
+            const sameCust = m.customerId === params.customerId || (params.phone && String(m.mobile || '').endsWith(String(params.phone).slice(-10)));
+            const sameGrp = (targetGId && String(m.groupId || '').toLowerCase() === targetGId) || (targetGName && String(m.groupName || '').toLowerCase() === targetGName);
+            const sameTick = targetTkt && normTkt(m.ticketNumber) === targetTkt;
+            return !(sameCust && sameGrp && sameTick);
+          });
+          await secureStorage.setItem('chitGroupMemberships', JSON.stringify(filtered));
+        }
+      }
+    } catch {}
+
+    // Purge linked receipts from ledgerTransactions caches
+    try {
+      const ledger = await this.getLedgerTransactions();
+      const filteredLedger = ledger.filter((t: any) => {
+        if (isRealChit && t.chitId && String(t.chitId).trim() === cleanChit) return false;
+        const sameCust = t.customerId === params.customerId;
+        const sameGrp = (targetGId && String(t.groupId || '').toLowerCase() === targetGId) || (targetGName && String(t.groupName || '').toLowerCase() === targetGName);
+        const sameTkt = targetTkt && t.ticketNumber && normTkt(t.ticketNumber) === targetTkt;
+        return !(sameCust && sameGrp && sameTkt);
+      });
+      await secureStorage.setItem('ledgerTransactions', JSON.stringify(filteredLedger));
+      await secureStorage.setItem('synced_ledger', JSON.stringify(filteredLedger));
+      await secureStorage.setItem('mockLedgerTransactions', JSON.stringify(filteredLedger));
+    } catch {}
+  },
+
+  /**
    * Get and persist Ledger Transactions
    */
   async getLedgerTransactions(): Promise<LedgerTransaction[]> {
@@ -893,20 +1039,27 @@ export const DataSyncManager = {
       console.warn('Backend fetch receipts error:', e);
     }
 
-    const mappedMongo: LedgerTransaction[] = mongoReceipts.map((r) => ({
-      id: r.receiptNumber,
-      date: r.receiptDate || r.createdAt || new Date().toISOString(),
-      type: 'CREDIT',
-      category: 'INSTALLMENT',
-      amount: Number(r.amount || 0),
-      reference: r.referenceNo || `${r.customerId || 'CUST'} / ${r.groupName || r.chitGroupId || 'Chit'}`,
-      description: `Collection Voucher #${r.receiptNumber} - ${r.customerName || 'Member'}`,
-      collectedBy: r.executive || 'Jenista Staff',
-      paymentMode: r.paymentMethod || 'Cash',
-      customerName: r.customerName,
-      customerId: r.customerId,
-      groupName: r.groupName || r.chitGroupId,
-    }));
+    const mappedMongo: LedgerTransaction[] = mongoReceipts
+      .filter((r) => r && r.status !== 'CANCELLED')
+      .map((r) => ({
+        id: r.receiptNumber,
+        date: r.receiptDate || r.createdAt || new Date().toISOString(),
+        type: 'CREDIT',
+        category: 'INSTALLMENT',
+        amount: Number(r.amount || 0),
+        reference: r.referenceNo || `${r.customerId || 'CUST'} / ${r.groupName || r.chitGroupId || 'Chit'}${r.ticketNumber ? ` (Ticket #${String(r.ticketNumber).replace(/^#+/, '')})` : ''}`,
+        description: `Collection Voucher #${r.receiptNumber} - ${r.customerName || 'Member'}`,
+        collectedBy: r.executive || 'Jenista Staff',
+        paymentMode: r.paymentMethod || 'Cash',
+        customerName: r.customerName,
+        customerId: r.customerId,
+        groupId: r.chitGroupId || r.groupName,
+        groupName: r.groupName || r.chitGroupId,
+        chitId: r.chitId,
+        ticketNumber: r.ticketNumber,
+        scheme: r.scheme,
+        monthNumber: r.monthNumber,
+      } as any));
 
     // Local ledger merged across all sources
     const ledgerSources = [
@@ -979,6 +1132,10 @@ export const DataSyncManager = {
     customerId: string;
     customerName: string;
     chitGroup: string;
+    chitId?: string;
+    ticketNumber?: string;
+    scheme?: string;
+    monthNumber?: string | number;
     amount: number;
     paymentMode: string;
     referenceNo?: string;
@@ -986,6 +1143,8 @@ export const DataSyncManager = {
     paymentDate?: string;
   }): Promise<void> {
     const entryDate = receiptData.paymentDate || new Date().toISOString();
+    const resolvedMonthNum = Number(receiptData.monthNumber) || 1;
+    const resolvedMonthStr = String(resolvedMonthNum);
 
     // 1. Post to MongoDB backend /receipts
     try {
@@ -999,6 +1158,10 @@ export const DataSyncManager = {
           customerName: receiptData.customerName,
           chitGroup: receiptData.chitGroup,
           groupName: receiptData.chitGroup,
+          chitId: receiptData.chitId,
+          ticketNumber: receiptData.ticketNumber ? String(receiptData.ticketNumber) : undefined,
+          scheme: receiptData.scheme,
+          monthNumber: resolvedMonthStr,
           amount: Number(receiptData.amount),
           paymentMode: receiptData.paymentMode,
           referenceNo: receiptData.referenceNo || '',
@@ -1012,19 +1175,27 @@ export const DataSyncManager = {
 
     // 2. Save in local ledger across all storage keys
     const ledger = await this.getLedgerTransactions();
-    const entry: LedgerTransaction = {
+    const entry: any = {
       id: receiptData.receiptNo,
+      receiptNo: receiptData.receiptNo,
       date: entryDate,
       type: 'CREDIT',
       category: 'INSTALLMENT',
       amount: Number(receiptData.amount),
-      reference: `${receiptData.customerId} / ${receiptData.chitGroup}`,
-      description: `Collection Voucher #${receiptData.receiptNo} - ${receiptData.customerName}`,
+      reference: `${receiptData.customerId} / ${receiptData.chitGroup}${receiptData.ticketNumber ? ` (Ticket #${String(receiptData.ticketNumber).replace(/^#+/, '')} · Month ${resolvedMonthNum})` : ''}`,
+      description: `Month ${resolvedMonthNum} Installment Payment (${receiptData.paymentMode}${receiptData.referenceNo ? ` Ref: ${receiptData.referenceNo}` : ''})`,
       collectedBy: receiptData.executive || 'Staff Executive',
       paymentMode: receiptData.paymentMode,
+      referenceNo: receiptData.referenceNo || '',
       customerName: receiptData.customerName,
       customerId: receiptData.customerId,
+      groupId: receiptData.chitGroup,
       groupName: receiptData.chitGroup,
+      chitId: receiptData.chitId,
+      ticketNumber: receiptData.ticketNumber,
+      scheme: receiptData.scheme,
+      month: resolvedMonthNum,
+      monthNumber: resolvedMonthNum,
     };
 
     const updatedLedger = [entry, ...ledger.filter((l) => l.id !== entry.id)];
@@ -1044,7 +1215,7 @@ export const DataSyncManager = {
         customerName: receiptData.customerName,
         mobileNumber: '',
         chitGroup: receiptData.chitGroup,
-        monthNumber: '1',
+        monthNumber: resolvedMonthStr,
         amount: Number(receiptData.amount),
         dueAmount: Number(receiptData.amount),
         remainingBalance: 0,
@@ -1068,18 +1239,30 @@ export const DataSyncManager = {
     const amt = Number(receiptData.amount || 0);
 
     const updatedCusts = customers.map((c) => {
-      const cId = String(c.id || c.mongoId || '').toLowerCase();
+      const cId = String(c.id || '').toLowerCase();
+      const cMongo = String(c.mongoId || '').toLowerCase();
+      const cCode = String((c as any).customerCode || '').toLowerCase();
       const cName = String(c.name || c.fullName || '').toLowerCase();
-      if (cId === cleanCustId || cName === cleanCustName) {
+      if (cId === cleanCustId || cMongo === cleanCustId || cCode === cleanCustId || (cleanCustName && cName === cleanCustName)) {
         const curPaid = Number(c.totalPaid || 0);
         const curPending = Number(c.pending || 0);
+        const targetChitId = String(receiptData.chitId || '').trim();
+        const isRealTargetChit = Boolean(targetChitId && !targetChitId.startsWith('MEM-') && !/^\+?\d{10,13}$/.test(targetChitId));
+        const normT = (t: any) => String(t || '').replace(/^#+/, '').replace(/[^0-9]/g, '').replace(/^0+/, '') || String(t || '').trim().toLowerCase();
+        const targetTick = receiptData.ticketNumber ? normT(receiptData.ticketNumber) : '';
+        const targetSch = receiptData.scheme ? String(receiptData.scheme).trim().toLowerCase() : '';
+
         const chits = Array.isArray(c.chits)
           ? c.chits.map((ch: any) => {
-              if (
-                !receiptData.chitGroup ||
-                ch.groupId === receiptData.chitGroup ||
-                ch.groupName === receiptData.chitGroup
-              ) {
+              const chId = String(ch.chitId || ch.id || '').trim();
+              const chReal = Boolean(chId && !chId.startsWith('MEM-') && !/^\+?\d{10,13}$/.test(chId));
+              const matchesById = isRealTargetChit && chReal ? chId === targetChitId : false;
+              const grpMatch = !receiptData.chitGroup || ch.groupId === receiptData.chitGroup || ch.groupName === receiptData.chitGroup;
+              const tktMatch = !targetTick || normT(ch.ticketNumber) === targetTick;
+              const schMatch = !targetSch || !ch.scheme || String(ch.scheme).trim().toLowerCase() === targetSch;
+              const matchesFallback = !isRealTargetChit && grpMatch && tktMatch && schMatch;
+
+              if (matchesById || matchesFallback) {
                 return {
                   ...ch,
                   paymentStatus: 'PAID',
@@ -1123,6 +1306,125 @@ export const DataSyncManager = {
 
     if (Platform.OS === 'web' && typeof window !== 'undefined') {
       window.dispatchEvent(new Event('storage'));
+    }
+  },
+
+  /**
+   * Update an existing installment receipt (amount, monthNumber, date, mode, reference) across MongoDB and local storage
+   */
+  async updateReceipt(params: {
+    receiptNo: string;
+    customerId: string;
+    customerName: string;
+    chitGroup: string;
+    chitId?: string;
+    ticketNumber?: string;
+    scheme?: string;
+    monthNumber: number;
+    amount: number;
+    paymentMode: string;
+    referenceNo?: string;
+    paymentDate: string;
+  }): Promise<void> {
+    const resolvedMonthNum = Number(params.monthNumber) || 1;
+    const ledger = await this.getLedgerTransactions();
+    const existing = ledger.find((l) => l.id === params.receiptNo);
+    const oldAmount = Number(existing?.amount || 0);
+    const diff = Number(params.amount) - oldAmount;
+
+    if (!existing) {
+      await this.recordReceipt({
+        receiptNo: params.receiptNo,
+        customerId: params.customerId,
+        customerName: params.customerName,
+        chitGroup: params.chitGroup,
+        chitId: params.chitId,
+        ticketNumber: params.ticketNumber,
+        scheme: params.scheme,
+        monthNumber: resolvedMonthNum,
+        amount: params.amount,
+        paymentMode: params.paymentMode,
+        referenceNo: params.referenceNo,
+        paymentDate: params.paymentDate,
+      });
+      return;
+    }
+
+    try {
+      const baseUrl = await getActiveBaseUrl();
+      const res = await fetch(`${baseUrl}/receipts/${encodeURIComponent(params.receiptNo)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          amount: Number(params.amount),
+          paymentMethod: params.paymentMode,
+          referenceNo: params.referenceNo || '',
+          monthNumber: String(resolvedMonthNum),
+          receiptDate: params.paymentDate,
+          chitId: params.chitId,
+          ticketNumber: params.ticketNumber ? String(params.ticketNumber) : undefined,
+          scheme: params.scheme,
+        }),
+      });
+      if (res.status === 404) {
+        await fetch(`${baseUrl}/receipts`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            receiptNo: params.receiptNo,
+            customerId: params.customerId,
+            customerName: params.customerName,
+            chitGroup: params.chitGroup,
+            groupName: params.chitGroup,
+            chitId: params.chitId,
+            ticketNumber: params.ticketNumber ? String(params.ticketNumber) : undefined,
+            scheme: params.scheme,
+            monthNumber: String(resolvedMonthNum),
+            amount: Number(params.amount),
+            paymentMode: params.paymentMode,
+            referenceNo: params.referenceNo || '',
+            receiptDate: params.paymentDate,
+            skipCustomerUpdate: true,
+          }),
+        });
+      }
+    } catch (e) {
+      console.warn('Backend update receipt error:', e);
+    }
+
+    const updatedLedger = ledger.map((l: any) =>
+      l.id === params.receiptNo
+        ? {
+            ...l,
+            amount: Number(params.amount),
+            paymentMode: params.paymentMode,
+            referenceNo: params.referenceNo || '',
+            date: params.paymentDate,
+            month: resolvedMonthNum,
+            monthNumber: resolvedMonthNum,
+            description: `Month ${resolvedMonthNum} Installment Payment (${params.paymentMode}${params.referenceNo ? ` Ref: ${params.referenceNo}` : ''})`,
+          }
+        : l
+    );
+    await secureStorage.setItem('synced_ledger', JSON.stringify(updatedLedger));
+    await secureStorage.setItem('mockLedgerTransactions', JSON.stringify(updatedLedger));
+    await secureStorage.setItem('ledgerTransactions', JSON.stringify(updatedLedger));
+
+    if (diff !== 0) {
+      const customers = await this.getCustomers();
+      const cleanCustId = String(params.customerId).trim().toLowerCase();
+      const updatedCusts = customers.map((c) => {
+        if (String(c.id || '').toLowerCase() === cleanCustId || String(c.mongoId || '').toLowerCase() === cleanCustId) {
+          return {
+            ...c,
+            totalPaid: Math.max(0, Number(c.totalPaid || 0) + diff),
+            pending: Math.max(0, Number(c.pending || 0) - diff),
+          };
+        }
+        return c;
+      });
+      await secureStorage.setItem('synced_customers', JSON.stringify(updatedCusts));
+      await secureStorage.setItem('mockCustomers', JSON.stringify(updatedCusts));
     }
   },
 
@@ -1593,5 +1895,92 @@ export const DataSyncManager = {
         window.dispatchEvent(new Event('storage'));
       }
     } catch {}
+  },
+
+  /**
+   * Authoritative unified backend financial endpoints (/api/v1/financials)
+   */
+  async getChitFinancials(chitId: string, query?: { customerId?: string; groupId?: string; groupName?: string; ticketNumber?: string; scheme?: string }): Promise<any | null> {
+    try {
+      const baseUrl = await getActiveBaseUrl();
+      const qs = new URLSearchParams();
+      if (query?.customerId) qs.set('customerId', query.customerId);
+      if (query?.groupId) qs.set('groupId', query.groupId);
+      if (query?.groupName) qs.set('groupName', query.groupName);
+      if (query?.ticketNumber) qs.set('ticketNumber', query.ticketNumber);
+      if (query?.scheme) qs.set('scheme', query.scheme);
+      const qStr = qs.toString();
+      const url = `${baseUrl}/financials/chits/${encodeURIComponent(chitId || 'resolve')}${qStr ? `?${qStr}` : ''}`;
+      const res = await fetch(url);
+      if (res.ok) {
+        const json = await res.json();
+        return json?.data || null;
+      }
+    } catch (e) {
+      console.warn('getChitFinancials fallback:', e);
+    }
+    return null;
+  },
+
+  async getOverdueReport(params?: { customerId?: string; chitId?: string; groupId?: string }): Promise<any | null> {
+    try {
+      const baseUrl = await getActiveBaseUrl();
+      const qs = new URLSearchParams();
+      if (params?.customerId) qs.set('customerId', params.customerId);
+      if (params?.chitId) qs.set('chitId', params.chitId);
+      if (params?.groupId) qs.set('groupId', params.groupId);
+      const qStr = qs.toString();
+      const res = await fetch(`${baseUrl}/financials/overdue${qStr ? `?${qStr}` : ''}`);
+      if (res.ok) {
+        const json = await res.json();
+        return json?.data || null;
+      }
+    } catch (e) {
+      console.warn('getOverdueReport fallback:', e);
+    }
+    return null;
+  },
+
+  async updateChitWithdrawal(
+    chitId: string,
+    payload: {
+      isWithdrawn: boolean;
+      disbursedMonth?: number;
+      withdrawnAmount?: number;
+      withdrawnAt?: string;
+      withdrawnMode?: string;
+      withdrawnRef?: string;
+      foremanCommissionPct?: number;
+      postDrawInterestPct?: number;
+    }
+  ): Promise<any | null> {
+    const baseUrl = await getActiveBaseUrl();
+    const res = await fetch(`${baseUrl}/financials/chits/${encodeURIComponent(chitId)}/withdrawal`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const json = await res.json();
+    if (!res.ok) {
+      throw new Error(json?.message || 'Failed to update withdrawal / agreement rules');
+    }
+    return json?.data || null;
+  },
+
+  async deleteReceipt(receiptId: string): Promise<any | null> {
+    await this.voidReceipt(receiptId);
+    try {
+      const baseUrl = await getActiveBaseUrl();
+      const res = await fetch(`${baseUrl}/financials/receipts/${encodeURIComponent(receiptId)}`, {
+        method: 'DELETE',
+      });
+      if (res.ok) {
+        const json = await res.json();
+        return json?.data || null;
+      }
+    } catch (e) {
+      console.warn('Backend deleteReceipt error:', e);
+    }
+    return null;
   },
 };

@@ -17,11 +17,25 @@ export interface IChitSubscription extends Document {
   joiningDate?: Date;
   firstDueDate?: string;
   startMonth?: string;
+  dueDayOfMonth: number;
+  foremanCommissionPct: number;
+  postDrawInterestPct: number;
+  isWithdrawn: boolean;
+  withdrawnAmount: number;
+  disbursedMonth?: number;
+  withdrawnAt?: Date;
+  withdrawnRef?: string;
+  withdrawnMode?: string;
+  totalPayable: number;
   totalPaid: number;
   pendingAmount: number;
+  overdueAmount: number;
+  overdueCount: number;
+  pendingCount: number;
   installmentsPaid: number;
   paymentStatus: 'DUE' | 'PARTIAL' | 'PAID' | 'ACTIVE' | 'OVERDUE';
   status: 'ACTIVE' | 'COMPLETED' | 'CANCELLED' | 'DELETED';
+  lastRecalculatedAt?: Date;
   isDeleted: boolean;
   deletedAt?: Date;
   deletedBy?: string;
@@ -47,8 +61,21 @@ const ChitSubscriptionSchema: Schema = new Schema(
     joiningDate: { type: Date, default: Date.now },
     firstDueDate: { type: String },
     startMonth: { type: String },
+    dueDayOfMonth: { type: Number, default: 15 },
+    foremanCommissionPct: { type: Number, default: 5 },
+    postDrawInterestPct: { type: Number, default: 1 },
+    isWithdrawn: { type: Boolean, default: false },
+    withdrawnAmount: { type: Number, default: 0 },
+    disbursedMonth: { type: Number },
+    withdrawnAt: { type: Date },
+    withdrawnRef: { type: String },
+    withdrawnMode: { type: String },
+    totalPayable: { type: Number, default: 0 },
     totalPaid: { type: Number, default: 0 },
     pendingAmount: { type: Number, default: 0 },
+    overdueAmount: { type: Number, default: 0 },
+    overdueCount: { type: Number, default: 0 },
+    pendingCount: { type: Number, default: 0 },
     installmentsPaid: { type: Number, default: 0 },
     paymentStatus: { type: String, default: 'DUE' },
     status: {
@@ -56,6 +83,7 @@ const ChitSubscriptionSchema: Schema = new Schema(
       enum: ['ACTIVE', 'COMPLETED', 'CANCELLED', 'DELETED'],
       default: 'ACTIVE',
     },
+    lastRecalculatedAt: { type: Date },
     isDeleted: { type: Boolean, default: false },
     deletedAt: { type: Date },
     deletedBy: { type: String },

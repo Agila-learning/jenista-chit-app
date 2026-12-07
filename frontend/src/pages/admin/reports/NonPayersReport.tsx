@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { 
   FileText, 
   Download, 
@@ -15,8 +16,11 @@ import {
 import { formatCurrency } from '../../../utils/format';
 import { isMockGroup, isMockCustomer, isDeletedGroup } from '../../../utils/cleanMockData';
 import { isCustomerOrLeadDeleted } from '../../../utils/cascadeDelete';
+import { fetchClient } from '../../../api/client';
+import { buildCustomerChitSchedule } from '../../../utils/customerChitSchedule';
 
 export const NonPayersReport: React.FC = () => {
+  const navigate = useNavigate();
   const [nonPayers, setNonPayers] = useState<any[]>([]);
   const [searchTerm, setSearchTerm] = useState('');
   const [schemeFilter, setSchemeFilter] = useState<'ALL' | 'AUCTION' | 'FIXED' | 'REGULAR'>('ALL');
@@ -25,67 +29,95 @@ export const NonPayersReport: React.FC = () => {
   const [groups, setGroups] = useState<any[]>([]);
 
   useEffect(() => {
-    // 1. Load data
     const allGroups = (JSON.parse(localStorage.getItem('mockChitGroups') || '[]')).filter((g: any) => !isMockGroup(g) && !isDeletedGroup(g));
     const customers = (JSON.parse(localStorage.getItem('mockCustomers') || '[]')).filter((c: any) => !isMockCustomer(c) && !isCustomerOrLeadDeleted(c.id, c.mobile, c.name));
     const ledger = JSON.parse(localStorage.getItem('ledgerTransactions') || '[]');
 
     setGroups(allGroups);
 
-    const nonPayersList: any[] = [];
-
-    // 2. Identify Non-Payers
-    allGroups.forEach((group: any) => {
-      const groupId = group.id || group.code;
-      const chitValue = Number(group.chitValue || group.value || 0);
-      const members = Number(group.members || 20);
-      const groupMonthly = Number(group.customerChitAmount || 0);
-      const defaultInstallment = groupMonthly > 0 ? groupMonthly : (members > 0 && chitValue > 0 ? Math.round(chitValue / members) : 5000);
-
-      // Find all members in this group
+    const buildLocalOverdueRows = () => {
+      const rows: any[] = [];
+      const seenKeys = new Set<string>();
       customers.forEach((cust: any) => {
-        if (Array.isArray(cust.chits)) {
-          cust.chits.forEach((chit: any) => {
-            const matchesGroup = 
-              chit.groupId === groupId || 
-              chit.groupName === group.name ||
-              (chit.groupId && chit.groupId.toLowerCase() === String(groupId).toLowerCase());
+        if (!Array.isArray(cust.chits)) return;
+        cust.chits.forEach((chit: any) => {
+          const matchedGrp = allGroups.find((g: any) =>
+            chit.groupId === g.id ||
+            chit.groupId === g.code ||
+            chit.groupName === g.name ||
+            (chit.groupId && chit.groupId.toLowerCase() === String(g.id || '').toLowerCase())
+          );
+          if (isMockGroup(matchedGrp || { id: chit.groupId, name: chit.groupName })) return;
+          if (isDeletedGroup(matchedGrp || { id: chit.groupId, name: chit.groupName })) return;
 
-            if (matchesGroup) {
-              const installmentAmt = Number(chit.monthlyInstallment || defaultInstallment);
-
-              // Check if they paid
-              const hasPaid = ledger.some((t: any) => 
-                (t.type === 'CREDIT' || t.category === 'INSTALLMENT') && 
-                ((t.reference?.includes(cust.id) || t.reference?.includes(cust.name) || t.description?.includes(cust.name) || t.description?.includes(cust.id) || t.customerName === cust.name || t.customerId === cust.id) &&
-                (t.reference?.includes(groupId) || t.description?.includes(groupId) || t.reference?.includes(group.name) || t.groupId === groupId))
-              );
-
-              if (!hasPaid) {
-                const rawScheme = (chit.scheme || group.scheme || group.type || cust.scheme || 'Regular').toUpperCase();
-                let cleanScheme: 'Auction' | 'Fixed' | 'Regular' = 'Regular';
-                if (rawScheme.includes('AUC')) cleanScheme = 'Auction';
-                else if (rawScheme.includes('FIX')) cleanScheme = 'Fixed';
-
-                nonPayersList.push({
-                  customerId: cust.id,
-                  customerName: cust.name || cust.fullName,
-                  mobile: cust.mobile || cust.phone || '—',
-                  groupId: groupId,
-                  groupName: group.name || groupId,
-                  scheme: cleanScheme,
-                  ticketNumber: chit.ticketNumber || '1',
-                  amountDue: installmentAmt,
-                  chitValue: Number(chit.chitValue || chitValue || 100000)
-                });
-              }
+          const summary = buildCustomerChitSchedule({
+            customer: cust,
+            chit,
+            group: matchedGrp,
+            ledgerTransactions: ledger,
+          });
+          summary.schedule.forEach((r) => {
+            if (r.status === 'OVERDUE' && r.outstandingDue > 0) {
+              const dedupeKey = `${summary.customerId}::${summary.chitId || summary.groupId}::${summary.ticketNumber}::${r.monthNumber}`;
+              if (seenKeys.has(dedupeKey)) return;
+              seenKeys.add(dedupeKey);
+              rows.push({
+                customerId: summary.customerId,
+                customerName: summary.customerName,
+                mobile: summary.mobile,
+                chitId: summary.chitId || '',
+                groupId: summary.groupId,
+                groupName: summary.groupName,
+                scheme: summary.scheme,
+                ticketNumber: summary.ticketNumber || '1',
+                monthNumber: r.monthNumber,
+                monthName: r.monthName,
+                dueDate: r.dueDate,
+                originalDue: r.originalDue,
+                interestCharge: r.interestCharge,
+                revisedDue: r.revisedDue,
+                amountPaid: r.amountPaid,
+                amountDue: r.outstandingDue,
+                overdueDays: r.overdueDays || 1,
+                chitValue: summary.chitValue,
+              });
             }
           });
-        }
+        });
       });
-    });
+      return rows;
+    };
 
-    setNonPayers(nonPayersList);
+    const localRows = buildLocalOverdueRows();
+    setNonPayers(localRows);
+
+    fetchClient('/financials/overdue')
+      .then((res: any) => {
+        if (res?.data && Array.isArray(res.data.items) && (res.data.items.length > 0 || localRows.length === 0)) {
+          const mapped = res.data.items.map((it: any) => ({
+            customerId: it.customerId,
+            customerName: it.customerName,
+            mobile: it.mobile || '—',
+            chitId: it.chitId || '',
+            groupId: it.groupId,
+            groupName: it.groupName || it.groupId,
+            scheme: it.scheme || it.chitPlan || 'Regular',
+            ticketNumber: it.ticketNumber || '1',
+            monthNumber: it.monthNumber,
+            monthName: it.monthName,
+            dueDate: it.dueDate,
+            originalDue: Number(it.originalDue ?? it.originalAmount ?? 0),
+            interestCharge: Number(it.interestCharge ?? 0),
+            revisedDue: Number(it.revisedDue ?? it.dueAmount ?? 0),
+            amountPaid: Number(it.amountPaid ?? it.paidAmount ?? 0),
+            amountDue: Number(it.outstandingDue ?? it.outstandingAmount ?? 0),
+            overdueDays: it.overdueDays || 1,
+            chitValue: it.chitValue || 100000,
+          }));
+          setNonPayers(mapped);
+        }
+      })
+      .catch(() => {});
   }, []);
 
   // Filtered dataset
@@ -550,19 +582,20 @@ export const NonPayersReport: React.FC = () => {
                 <th className="p-3.5">Customer Name & ID</th>
                 <th className="p-3.5">Contact Phone</th>
                 <th className="p-3.5 text-center">Plan Scheme</th>
-                <th className="p-3.5">Chit Group</th>
-                <th className="p-3.5 text-center">Ticket</th>
+                <th className="p-3.5">Chit Group & Ticket</th>
+                <th className="p-3.5">Month / Due Date</th>
+                <th className="p-3.5 text-right">Due / Paid</th>
                 <th className="p-3.5 text-right">Amount Overdue</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-neutral-100 bg-white">
               {filteredData.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="py-16 text-center text-neutral-400">
+                  <td colSpan={8} className="py-16 text-center text-neutral-400">
                     <AlertCircle className="w-8 h-8 text-neutral-300 mx-auto mb-2" />
-                    <p className="font-semibold text-neutral-700 text-sm">No non-payers found</p>
+                    <p className="font-semibold text-neutral-700 text-sm">No overdue installments found</p>
                     <p className="text-xs text-neutral-400 mt-0.5">
-                      No members match the selected scheme, group, or amount criteria.
+                      No overdue month records match the selected scheme, group, or amount criteria.
                     </p>
                   </td>
                 </tr>
@@ -572,7 +605,15 @@ export const NonPayersReport: React.FC = () => {
                   const isFixed = item.scheme === 'Fixed';
 
                   return (
-                    <tr key={`${item.customerId}_${item.groupId}_${idx}`} className="hover:bg-neutral-50/70 transition-colors">
+                    <tr
+                      key={`${item.customerId}_${item.chitId || item.groupId}_${item.monthNumber || idx}_${idx}`}
+                      onClick={() => {
+                        navigate(
+                          `/admin/customers/${encodeURIComponent(item.customerId)}/schedule?group=${encodeURIComponent(item.groupId)}&ticket=${encodeURIComponent(item.ticketNumber || '1')}${item.chitId ? `&chitId=${encodeURIComponent(item.chitId)}` : ''}${item.monthNumber ? `&openMonth=${item.monthNumber}` : ''}`
+                        );
+                      }}
+                      className="hover:bg-rose-50/40 cursor-pointer transition-colors"
+                    >
                       <td className="p-3.5 text-center text-neutral-400 font-bold">{idx + 1}</td>
                       <td className="p-3.5">
                         <div className="font-bold text-neutral-900 text-sm">{item.customerName}</div>
@@ -598,9 +639,20 @@ export const NonPayersReport: React.FC = () => {
                       </td>
                       <td className="p-3.5">
                         <div className="font-bold text-primary-900">{item.groupName}</div>
-                        <div className="text-[10px] text-neutral-400 font-mono">{item.groupId}</div>
+                        <div className="text-[10px] text-neutral-500 font-mono">Ticket #{item.ticketNumber}</div>
                       </td>
-                      <td className="p-3.5 text-center font-bold text-neutral-700">#{item.ticketNumber}</td>
+                      <td className="p-3.5 whitespace-nowrap">
+                        <div className="font-bold text-slate-900">
+                          {item.monthNumber ? `M${item.monthNumber} · ${item.monthName}` : 'Current'}
+                        </div>
+                        <div className="text-[10px] text-rose-600 font-semibold">
+                          Due {item.dueDate || '—'} · {item.overdueDays || 1}d late
+                        </div>
+                      </td>
+                      <td className="p-3.5 text-right whitespace-nowrap">
+                        <div className="font-semibold text-slate-800">{formatCurrency(item.revisedDue ?? item.amountDue)}</div>
+                        <div className="text-[10px] text-emerald-700">Paid: {formatCurrency(item.amountPaid || 0)}</div>
+                      </td>
                       <td className="p-3.5 text-right font-black text-danger text-sm whitespace-nowrap">
                         <span className="px-2.5 py-1 rounded-lg bg-rose-50 text-rose-700 border border-rose-200">
                           {formatCurrency(item.amountDue)}
@@ -614,8 +666,8 @@ export const NonPayersReport: React.FC = () => {
             {filteredData.length > 0 && (
               <tfoot className="bg-neutral-50/90 font-bold border-t border-neutral-200">
                 <tr>
-                  <td colSpan={6} className="p-4 text-right text-xs uppercase tracking-wider text-neutral-600">
-                    Grand Total Outstanding Dues ({filteredData.length} Accounts):
+                  <td colSpan={7} className="p-4 text-right text-xs uppercase tracking-wider text-neutral-600">
+                    Grand Total Overdue ({filteredData.length} Monthly Installments):
                   </td>
                   <td className="p-4 text-right font-black text-rose-700 text-base">
                     {formatCurrency(totalAmountPending)}

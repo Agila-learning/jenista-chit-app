@@ -440,7 +440,8 @@ export const ChitGroupDetail = () => {
     const mChitId = isRealChitId(m.chitId || m.id, mCustId, mPhone10) ? String(m.chitId || m.id).trim() : '';
     return ledger.some((t: any) => {
       if (t.type !== 'CREDIT' && t.category !== 'INSTALLMENT') return false;
-      if (t.month && currentMonth && Number(t.month) !== Number(currentMonth)) return false;
+      const tMonth = Number(t.monthNumber || t.month || 0);
+      if (tMonth && currentMonth && tMonth !== Number(currentMonth)) return false;
       return doesTxnMatchSeat(t, {
         chitId: mChitId,
         customerId: mCustId,
@@ -697,7 +698,7 @@ export const ChitGroupDetail = () => {
   };
 
   // Submit Collect Installment
-  const handleCollectSubmit = (e: React.FormEvent) => {
+  const handleCollectSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isSubmittingCollectRef.current) return;
     if (!collectMember) {
@@ -709,7 +710,7 @@ export const ChitGroupDetail = () => {
 
     try {
       const amt = Number(collectAmount) || installmentPerMember;
-      const receiptNo = `REC-${Date.now().toString().slice(-6)}`;
+      const receiptNo = `REC-${Date.now().toString().slice(-6)}-${Math.floor(10 + Math.random() * 90)}`;
       const custId = collectMember.customerId || collectMember.id;
       const custName = collectMember.customerName || collectMember.name;
       const ticketNum = collectMember.ticketNumber;
@@ -720,6 +721,7 @@ export const ChitGroupDetail = () => {
       const ledgerEntry = {
         id: receiptNo,
         receiptNo: receiptNo,
+        syncedToMongo: false,
         date: new Date().toISOString(),
         type: 'CREDIT',
         category: 'INSTALLMENT',
@@ -858,7 +860,7 @@ export const ChitGroupDetail = () => {
       if (targetMongoId) {
         const targetCustObj = updatedCusts.find((c: any) => c.id === custId || c.customerCode === custId || c.mongoId === custId);
         if (targetCustObj) {
-          fetchClient(`/customers/${encodeURIComponent(targetMongoId)}`, {
+          await fetchClient(`/customers/${encodeURIComponent(targetMongoId)}`, {
             method: 'PATCH',
             body: JSON.stringify({
               totalPaid: targetCustObj.totalPaid,
@@ -869,25 +871,33 @@ export const ChitGroupDetail = () => {
         }
       }
 
-      fetchClient('/receipts', {
-        method: 'POST',
-        body: JSON.stringify({
-          receiptNo,
-          customerId: custId,
-          customerName: custName,
-          chitGroup: group.name,
-          groupName: group.name,
-          chitId: collectMember.chitId || collectMember.id,
-          ticketNumber: String(ticketNum || ''),
-          scheme: collectMember.scheme || group.type || 'Regular',
-          monthNumber: String(collectMonth || 1),
-          amount: amt,
-          paymentMode: collectMode,
-          referenceNo: collectReference,
-          executive: user?.name || 'Administrator',
-          skipCustomerUpdate: true
-        })
-      }).catch(() => {});
+      try {
+        await fetchClient('/receipts', {
+          method: 'POST',
+          body: JSON.stringify({
+            receiptNo,
+            customerId: custId,
+            customerName: custName,
+            chitGroup: group.name,
+            groupName: group.name,
+            chitId: collectMember.chitId || collectMember.id,
+            ticketNumber: String(ticketNum || ''),
+            scheme: collectMember.scheme || group.type || 'Regular',
+            monthNumber: String(collectMonth || 1),
+            amount: amt,
+            paymentMode: collectMode,
+            referenceNo: collectReference,
+            executive: user?.name || 'Administrator',
+            receiptDate: ledgerEntry.date,
+            skipCustomerUpdate: true
+          })
+        });
+        const latestLedger = JSON.parse(localStorage.getItem('ledgerTransactions') || '[]');
+        localStorage.setItem(
+          'ledgerTransactions',
+          JSON.stringify(latestLedger.map((x: any) => (x.id === receiptNo ? { ...x, syncedToMongo: true } : x)))
+        );
+      } catch {}
 
       notifyPaymentSync();
       window.dispatchEvent(new Event('storage'));

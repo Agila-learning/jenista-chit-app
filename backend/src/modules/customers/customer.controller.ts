@@ -6,6 +6,7 @@ import bcrypt from 'bcryptjs';
 import { AuditService } from '../audit/audit.service';
 import { ChitSubscription } from '../chit-subscriptions/chit-subscription.model';
 import { generateUniqueChitId } from '../chit-subscriptions/chit-subscription.controller';
+import { FinancialService } from '../financials/financial.service';
 
 export class CustomerController {
   static async createCustomer(req: AuthRequest, res: Response, next: NextFunction) {
@@ -367,6 +368,29 @@ export class CustomerController {
       }
 
       await customer.save();
+
+      if (Array.isArray(req.body.chits)) {
+        for (const ch of customer.chits || []) {
+          const cid = String(ch.chitId || ch.id || '').trim();
+          if (!cid || ch.groupId === 'PENDING') continue;
+          const existingSub = await ChitSubscription.findOne({ chitId: cid, isDeleted: { $ne: true } });
+          if (existingSub) {
+            if (ch.isWithdrawn !== undefined) existingSub.isWithdrawn = Boolean(ch.isWithdrawn);
+            if (ch.disbursedMonth || ch.withdrawnMonth) {
+              existingSub.disbursedMonth = Number(ch.disbursedMonth || ch.withdrawnMonth);
+            }
+            if (ch.withdrawnAmount !== undefined) existingSub.withdrawnAmount = Number(ch.withdrawnAmount || 0);
+            if (ch.withdrawnAt) {
+              const dt = new Date(ch.withdrawnAt);
+              if (!isNaN(dt.getTime())) existingSub.withdrawnAt = dt;
+            }
+            if (ch.foremanCommissionPct !== undefined) existingSub.foremanCommissionPct = Number(ch.foremanCommissionPct);
+            if (ch.postDrawInterestPct !== undefined) existingSub.postDrawInterestPct = Number(ch.postDrawInterestPct);
+            await existingSub.save().catch(() => {});
+            await FinancialService.syncAndComputeChit(existingSub).catch(() => {});
+          }
+        }
+      }
 
       res.status(200).json({ success: true, message: `Customer updated successfully`, data: customer });
     } catch (error) {
@@ -806,7 +830,7 @@ export class CustomerController {
 
       // Mirror in independent ChitSubscription collection
       const activeChitObj = foundIndex >= 0 ? customer.chits[foundIndex] : incomingChitWithSync;
-      await ChitSubscription.findOneAndUpdate(
+      const syncedSub = await ChitSubscription.findOneAndUpdate(
         { chitId: activeChitObj.chitId || assignedChitId },
         {
           $set: {
@@ -823,13 +847,23 @@ export class CustomerController {
             ticketNumber: String(activeChitObj.ticketNumber || '1'),
             firstDueDate: activeChitObj.firstDueDate || activeChitObj.dueDate,
             startMonth: activeChitObj.startMonth,
+            foremanCommissionPct: Number(activeChitObj.foremanCommissionPct ?? 5),
+            postDrawInterestPct: Number(activeChitObj.postDrawInterestPct ?? 1),
+            isWithdrawn: Boolean(activeChitObj.isWithdrawn),
+            disbursedMonth: activeChitObj.disbursedMonth || activeChitObj.withdrawnMonth || undefined,
+            withdrawnAmount: Number(activeChitObj.withdrawnAmount || 0),
+            withdrawnAt: activeChitObj.withdrawnAt ? new Date(activeChitObj.withdrawnAt) : undefined,
             paymentStatus: activeChitObj.paymentStatus || 'DUE',
             status: 'ACTIVE',
             isDeleted: false,
           },
         },
-        { upsert: true }
-      ).catch(() => {});
+        { upsert: true, new: true }
+      ).catch(() => null);
+
+      if (syncedSub) {
+        await FinancialService.syncAndComputeChit(syncedSub).catch(() => {});
+      }
 
       await AuditService.log({
         action: 'CHIT_SUBSCRIPTION_CREATE',
@@ -979,10 +1013,12 @@ export class CustomerController {
 
       // Soft-delete matching ChitSubscription(s) while preserving audit history
       if (deletedChitIds.length > 0) {
+        const { Installment } = await import('../installments/installment.model');
         await ChitSubscription.updateMany(
           { chitId: { $in: deletedChitIds } },
           { $set: { isDeleted: true, status: 'DELETED', deletedAt: new Date(), deletedBy: 'Admin' } }
         ).catch(() => {});
+        await Installment.deleteMany({ chitId: { $in: deletedChitIds } }).catch(() => {});
         for (const dId of deletedChitIds) {
           await AuditService.markDeleted('CHIT_SUBSCRIPTION', dId, 'Admin');
         }

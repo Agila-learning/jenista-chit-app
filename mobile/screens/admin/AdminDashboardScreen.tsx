@@ -17,6 +17,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { Colors } from '../../theme/colors';
 import { useAuth } from '../../store/AuthContext';
 import { DataSyncManager, customerBelongsToScheme } from '../../services/dataSync';
+import { buildCustomerChitSchedule } from '../../utils/customerChitSchedule';
 import { formatCurrency } from '../../utils/format';
 import { MobileNotificationsManager, subscribeToNotifications } from '../../services/notificationsData';
 import { secureStorage } from '../../services/storage';
@@ -65,6 +66,8 @@ export const AdminDashboardScreen: React.FC<{ navigation: any }> = ({ navigation
   const [activeGroups, setActiveGroups] = useState(0);
   const [totalCollections, setTotalCollections] = useState(0);
   const [totalDues, setTotalDues] = useState(0);
+  const [totalOverdueAmount, setTotalOverdueAmount] = useState(0);
+  const [overdueMonthsCount, setOverdueMonthsCount] = useState(0);
 
   // Enrollment by scheme breakdown (matching design reference)
   const [fixedEnrollments, setFixedEnrollments] = useState(0);
@@ -76,11 +79,12 @@ export const AdminDashboardScreen: React.FC<{ navigation: any }> = ({ navigation
 
   const loadAllMetrics = async () => {
     try {
-      const [custs, groups, ledger, notifs] = await Promise.all([
+      const [custs, groups, ledger, notifs, overdueRes] = await Promise.all([
         DataSyncManager.getCustomers(),
         DataSyncManager.getChitGroups(),
         DataSyncManager.getLedgerTransactions(),
         MobileNotificationsManager.getNotifications().catch(() => []),
+        DataSyncManager.getOverdueReport().catch(() => null),
       ]);
 
       setUnreadNotifsCount(notifs.filter((n: any) => !n.isRead).length);
@@ -102,6 +106,24 @@ export const AdminDashboardScreen: React.FC<{ navigation: any }> = ({ navigation
       const dues = custs.reduce((acc, c) => acc + Number(c.pending || 0), 0);
       setTotalCollections(totalPaid);
       setTotalDues(dues);
+
+      if (overdueRes && Array.isArray(overdueRes.items)) {
+        setTotalOverdueAmount(Number(overdueRes.totalOverdueAmount || 0));
+        setOverdueMonthsCount(Number(overdueRes.totalOverdueMonths || overdueRes.items.length || 0));
+      } else {
+        let locOverdueAmt = 0;
+        let locOverdueMos = 0;
+        custs.forEach((c: any) => {
+          (c.chits || []).forEach((ch: any) => {
+            const matchedGrp = groups.find((g: any) => g.id === ch.groupId || g.name === ch.groupName);
+            const sum = buildCustomerChitSchedule({ customer: c, chit: ch, group: matchedGrp, ledgerTransactions: ledger });
+            locOverdueAmt += sum.totalOverdueAmount;
+            locOverdueMos += sum.overdueMonthsCount;
+          });
+        });
+        setTotalOverdueAmount(locOverdueAmt);
+        setOverdueMonthsCount(locOverdueMos);
+      }
 
       // Compute scheme counts (Fixed, Regular, Auction) synchronized with Customer Directory
       const fixedCount = custs.filter((c: any) => customerBelongsToScheme(c, 'FIXED')).length;
@@ -364,6 +386,48 @@ export const AdminDashboardScreen: React.FC<{ navigation: any }> = ({ navigation
               </View>
             </View>
             <Ionicons name="chevron-forward" size={20} color={Colors.textSecondary} />
+          </View>
+        </TouchableOpacity>
+
+        {/* Clickable Total Overdue KPI Card */}
+        <TouchableOpacity
+          style={[
+            styles.fundCard,
+            {
+              marginTop: 10,
+              backgroundColor: totalOverdueAmount > 0 ? '#FEF2F2' : '#ECFDF5',
+              borderColor: totalOverdueAmount > 0 ? '#FECACA' : '#A7F3D0',
+              borderWidth: 1,
+            },
+          ]}
+          activeOpacity={0.85}
+          onPress={() => navigation.navigate('Reports')}
+        >
+          <View style={styles.fundCardContent}>
+            <View
+              style={[
+                styles.fundIconCircle,
+                { backgroundColor: totalOverdueAmount > 0 ? '#FEE2E2' : '#D1FAE5' },
+              ]}
+            >
+              <Ionicons
+                name={totalOverdueAmount > 0 ? 'alert-circle' : 'checkmark-circle'}
+                size={22}
+                color={totalOverdueAmount > 0 ? '#DC2626' : '#059669'}
+              />
+            </View>
+            <View style={{ flex: 1, marginLeft: 12 }}>
+              <Text style={[styles.fundLabel, { color: totalOverdueAmount > 0 ? '#991B1B' : '#065F46' }]}>
+                Total Overdue Amount ({overdueMonthsCount} Month{overdueMonthsCount === 1 ? '' : 's'})
+              </Text>
+              <Text style={[styles.fundAmount, { color: totalOverdueAmount > 0 ? '#B91C1C' : '#047857' }]}>
+                {formatCurrency(totalOverdueAmount)}
+              </Text>
+              <Text style={{ fontSize: 11, fontWeight: '600', color: totalOverdueAmount > 0 ? '#DC2626' : '#059669', marginTop: 2 }}>
+                {totalOverdueAmount > 0 ? 'Tap to inspect month-wise overdue breakdown' : 'All customer installments up to date'}
+              </Text>
+            </View>
+            <Ionicons name="chevron-forward" size={20} color={totalOverdueAmount > 0 ? '#DC2626' : '#059669'} />
           </View>
         </TouchableOpacity>
       </View>

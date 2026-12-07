@@ -307,8 +307,11 @@ export const CustomerDetailScreen: React.FC<{ route: any; navigation: any }> = (
               customerId: customer.id,
               customerName: displayName,
               mobile: customer.phone || customer.mobile || '',
-              amount: customer.pending || 5000,
+              amount: customer.chits?.[0]?.monthlyInstallment || customer.pending || 5000,
               chitGroup: customer.chits?.[0]?.groupName || customer.chits?.[0]?.groupId || '',
+              chitId: (customer.chits?.[0] as any)?.chitId || customer.chits?.[0]?.id || '',
+              ticketNumber: customer.chits?.[0]?.ticketNumber || '',
+              scheme: customer.chits?.[0]?.scheme || customer.scheme || '',
             })
           }
           activeOpacity={0.7}
@@ -364,8 +367,11 @@ export const CustomerDetailScreen: React.FC<{ route: any; navigation: any }> = (
               customerId: customer.id,
               customerName: displayName,
               mobile: customer.phone || customer.mobile || '',
-              amount: customer.pending || 5000,
+              amount: customer.chits?.[0]?.monthlyInstallment || customer.pending || 5000,
               chitGroup: customer.chits?.[0]?.groupName || customer.chits?.[0]?.groupId || '',
+              chitId: (customer.chits?.[0] as any)?.chitId || customer.chits?.[0]?.id || '',
+              ticketNumber: customer.chits?.[0]?.ticketNumber || '',
+              scheme: customer.chits?.[0]?.scheme || customer.scheme || '',
             })
           }
           style={styles.primaryActionBtn}

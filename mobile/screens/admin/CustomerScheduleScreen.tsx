@@ -14,66 +14,144 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { Colors } from '../../theme/colors';
-import { buildCustomerChitSchedule, DueInstallmentRow } from '../../utils/customerChitSchedule';
+import {
+  buildCustomerChitSchedule,
+  mapBackendFinancialsToSummary,
+  CustomerChitScheduleSummary,
+  DueInstallmentRow,
+  MonthPaymentRecord,
+} from '../../utils/customerChitSchedule';
 import { formatCurrency } from '../../utils/format';
 import { DataSyncManager } from '../../services/dataSync';
 import { secureStorage } from '../../services/storage';
+import { useAuth } from '../../store/AuthContext';
 import { showAlert } from '../../utils/alert';
 import { sanitizeUtr, isValidUtr } from '../../utils/validators';
 
+const getTodayLocalYmd = () => {
+  const d = new Date();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+};
+
 export const CustomerScheduleScreen: React.FC<{ route: any; navigation: any }> = ({ route, navigation }) => {
-  const customer = route.params?.customer || {};
-  const chit = route.params?.chit || customer.chits?.[0] || {
+  const { user } = useAuth();
+  const isStaffOrAdmin = Boolean(
+    user &&
+      ['SUPER_ADMIN', 'ADMIN', 'BRANCH_MANAGER', 'STAFF', 'COLLECTION_AGENT', 'ACCOUNTANT'].includes(
+        String(user.role || '').toUpperCase()
+      )
+  );
+
+  const [liveCustomer, setLiveCustomer] = useState<any>(route.params?.customer || {});
+  const initialChit = route.params?.chit || route.params?.customer?.chits?.[0] || {
     groupId: route.params?.groupId || 'CHIT-SCHEME',
     groupName: route.params?.groupName || 'Chit Scheme',
-    chitValue: customer.chitValue || 100000,
+    chitValue: route.params?.customer?.chitValue || 100000,
     duration: 20,
     scheme: 'Auction',
   };
+  const [liveChit, setLiveChit] = useState<any>(initialChit);
 
   const [companyBank, setCompanyBank] = useState<any>(null);
   const [chitGroups, setChitGroups] = useState<any[]>([]);
+  const [ledgerTransactions, setLedgerTransactions] = useState<any[]>([]);
   const [selectedMonth, setSelectedMonth] = useState<DueInstallmentRow | null>(null);
+  const [selectedMonthNum, setSelectedMonthNum] = useState<number>(1);
   const [payModalVisible, setPayModalVisible] = useState(false);
+  const [isEditMode, setIsEditMode] = useState(false);
+  const [editingTxId, setEditingTxId] = useState<string>('');
   const [payAmount, setPayAmount] = useState('');
+  const [payDateStr, setPayDateStr] = useState(getTodayLocalYmd());
   const [payMode, setPayMode] = useState<'UPI' | 'Bank Transfer' | 'Cash'>('UPI');
   const [payRef, setPayRef] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [backendSummary, setBackendSummary] = useState<CustomerChitScheduleSummary | null>(null);
+  const [overdueModalVisible, setOverdueModalVisible] = useState(false);
+  const [detailMonthRow, setDetailMonthRow] = useState<DueInstallmentRow | null>(null);
+  const [withdrawModalVisible, setWithdrawModalVisible] = useState(false);
+  const [withdrawMonthInput, setWithdrawMonthInput] = useState('2');
+  const [withdrawInterestPctInput, setWithdrawInterestPctInput] = useState('1');
+  const [withdrawAmountInput, setWithdrawAmountInput] = useState('');
+  const [withdrawRefInput, setWithdrawRefInput] = useState('');
+  const [savingWithdrawal, setSavingWithdrawal] = useState(false);
+
+  const refreshScheduleData = async () => {
+    try {
+      const targetChitId = String((liveChit as any)?.chitId || (liveChit as any)?.id || 'resolve');
+      const [banks, groups, ledger, customers, finData] = await Promise.all([
+        DataSyncManager.getBankAccounts(),
+        DataSyncManager.getChitGroups().catch(() => []),
+        DataSyncManager.getLedgerTransactions().catch(() => []),
+        DataSyncManager.getCustomers().catch(() => []),
+        DataSyncManager.getChitFinancials(targetChitId, {
+          customerId: String(route.params?.customer?.id || route.params?.customer?.mongoId || ''),
+          groupId: String(initialChit.groupId || ''),
+          groupName: String(initialChit.groupName || ''),
+          ticketNumber: String(initialChit.ticketNumber || ''),
+          scheme: String(initialChit.scheme || ''),
+        }).catch(() => null),
+      ]);
+      if (banks && banks.length > 0) {
+        const defaultB = banks.find((b: any) => b.isDefault) || banks[0];
+        setCompanyBank(defaultB);
+      }
+      if (groups && groups.length > 0) {
+        setChitGroups(groups);
+      }
+      if (Array.isArray(ledger)) {
+        setLedgerTransactions(ledger);
+      }
+      if (finData && Array.isArray(finData.schedule)) {
+        const mapped = mapBackendFinancialsToSummary(finData);
+        setBackendSummary(mapped);
+        setLiveChit((prev: any) => ({
+          ...prev,
+          chitId: mapped.chitId || prev.chitId,
+          isWithdrawn: mapped.isWithdrawn,
+          disbursedMonth: mapped.disbursalMonthIndex || prev.disbursedMonth,
+          withdrawnAmount: mapped.withdrawnAmount ?? prev.withdrawnAmount,
+          foremanCommissionPct: mapped.foremanCommissionPct,
+          postDrawInterestPct: mapped.postDrawInterestPct,
+        }));
+      } else {
+        setBackendSummary(null);
+      }
+      if (Array.isArray(customers) && customers.length > 0) {
+        const custId = String(route.params?.customer?.id || route.params?.customer?.mongoId || '').trim();
+        const custName = String(route.params?.customer?.name || route.params?.customer?.fullName || '').trim().toLowerCase();
+        const updatedCust = customers.find((c: any) =>
+          (custId && (String(c.id || '') === custId || String(c.mongoId || '') === custId)) ||
+          (custName && String(c.name || c.fullName || '').trim().toLowerCase() === custName)
+        );
+        if (updatedCust) {
+          setLiveCustomer(updatedCust);
+          const matchedChit = (updatedCust.chits || []).find((c: any) => {
+            const cGroup = String(c.groupName || c.groupId || '').toLowerCase();
+            const initGroup = String(initialChit.groupName || initialChit.groupId || '').toLowerCase();
+            const cTicket = String(c.ticketNumber || '');
+            const initTicket = String(initialChit.ticketNumber || '');
+            return cGroup === initGroup && (!initTicket || cTicket === initTicket);
+          });
+          if (matchedChit) setLiveChit(matchedChit);
+        }
+      }
+    } catch (e) {
+      console.warn('Error loading schedule data in CustomerScheduleScreen:', e);
+    }
+  };
 
   useEffect(() => {
-    const loadBanksAndGroups = async () => {
-      try {
-        const [banks, groups] = await Promise.all([
-          DataSyncManager.getBankAccounts(),
-          DataSyncManager.getChitGroups().catch(() => []),
-        ]);
-        if (banks && banks.length > 0) {
-          const defaultB = banks.find((b: any) => b.isDefault) || banks[0];
-          setCompanyBank(defaultB);
-        }
-        if (groups && groups.length > 0) {
-          setChitGroups(groups);
-        }
-      } catch (e) {
-        console.warn('Error loading banks in CustomerScheduleScreen:', e);
-      }
-    };
-    loadBanksAndGroups();
+    refreshScheduleData();
   }, []);
 
-  const scheduleSummary = useMemo(() => {
-    return buildCustomerChitSchedule({
-      customer,
-      chit,
-    });
-  }, [customer, chit]);
-
-  // Group Details (Total Members & Enrolled Members)
-  const groupDetails = useMemo(() => {
-    const cleanId = String(chit.groupId || '').toLowerCase().trim();
-    const cleanName = String(chit.groupName || '').toLowerCase().trim();
-    const g = chitGroups.find((grp: any) => {
+  const matchedGroup = useMemo(() => {
+    const cleanId = String(liveChit.groupId || '').toLowerCase().trim();
+    const cleanName = String(liveChit.groupName || '').toLowerCase().trim();
+    return chitGroups.find((grp: any) => {
       const gId = String(grp.id || '').toLowerCase().trim();
       const gName = String(grp.name || '').toLowerCase().trim();
       const gCode = String(grp.code || '').toLowerCase().trim();
@@ -82,7 +160,42 @@ export const CustomerScheduleScreen: React.FC<{ route: any; navigation: any }> =
         (cleanName && (gName === cleanName || gId === cleanName || gCode === cleanName))
       );
     });
-    const totalMembers = Number(g?.totalMembers || g?.members || g?.duration || chit.duration || 20);
+  }, [chitGroups, liveChit]);
+
+  const localScheduleSummary = useMemo(() => {
+    return buildCustomerChitSchedule({
+      customer: liveCustomer,
+      chit: liveChit,
+      group: matchedGroup,
+      ledgerTransactions,
+    });
+  }, [liveCustomer, liveChit, matchedGroup, ledgerTransactions]);
+
+  const scheduleSummary = useMemo(() => {
+    if (backendSummary && Array.isArray(backendSummary.schedule) && backendSummary.schedule.length > 0) {
+      return backendSummary;
+    }
+    return localScheduleSummary;
+  }, [backendSummary, localScheduleSummary]);
+
+  const overdueRows = useMemo(
+    () => scheduleSummary.schedule.filter((r) => r.status === 'OVERDUE' && r.outstandingDue > 0),
+    [scheduleSummary]
+  );
+
+  // Open specific month if navigated with openMonth param
+  useEffect(() => {
+    const om = Number(route.params?.openMonth || 0);
+    if (om > 0 && scheduleSummary.schedule.length > 0) {
+      const found = scheduleSummary.schedule.find((r) => r.monthNumber === om);
+      if (found) setDetailMonthRow(found);
+    }
+  }, [route.params?.openMonth, scheduleSummary.schedule.length]);
+
+  // Group Details (Total Members & Enrolled Members)
+  const groupDetails = useMemo(() => {
+    const g = matchedGroup;
+    const totalMembers = Number(g?.totalMembers || g?.members || g?.duration || liveChit.duration || 20);
     const directEnrolled = Array.isArray(g?.enrolledMembers) ? g.enrolledMembers.length : 0;
     const enrolledCount = Math.max(directEnrolled, Number(g?.filled || 0)) || totalMembers;
     return {
@@ -90,23 +203,117 @@ export const CustomerScheduleScreen: React.FC<{ route: any; navigation: any }> =
       totalMembers,
       enrolledCount,
     };
-  }, [chitGroups, chit]);
+  }, [matchedGroup, liveChit]);
 
-  const chitVal = Number(chit.chitValue || scheduleSummary.chitValue || 100000);
-  const duration = Number(chit.duration || scheduleSummary.totalDurationMonths || 20);
-  const baseMonthlyDue = Math.round(chitVal / duration);
-  const monthlyInterest = Math.round(chitVal * 0.01); // 1% per month post-disbursal fee/interest
-  const postDrawMonthlyDue = baseMonthlyDue + monthlyInterest;
-  const isDisbursed = Boolean(chit.isWithdrawn || scheduleSummary.isWithdrawn);
-  const disbursedPrize = Math.round(chitVal * 0.95);
+  const chitVal = scheduleSummary.kpis.chitValue;
+  const duration = scheduleSummary.totalDurationMonths;
+  const postDrawMonthlyDue = scheduleSummary.kpis.postDrawMonthlyDue;
+  const isDisbursed = scheduleSummary.isWithdrawn;
+  const disbursedPrize = scheduleSummary.withdrawnAmount || scheduleSummary.kpis.netPrizeOnDisbursal;
 
-  const handleOpenPay = (row: DueInstallmentRow) => {
+  const handleOpenWithdrawConfig = () => {
+    setWithdrawMonthInput(String(scheduleSummary.disbursalMonthIndex > 0 ? scheduleSummary.disbursalMonthIndex : 2));
+    setWithdrawInterestPctInput(String(scheduleSummary.postDrawInterestPct ?? 1));
+    setWithdrawAmountInput(String(scheduleSummary.withdrawnAmount || scheduleSummary.kpis.netPrizeOnDisbursal));
+    setWithdrawRefInput(scheduleSummary.withdrawnRef || '');
+    setWithdrawModalVisible(true);
+  };
+
+  const handleSaveWithdrawalConfig = async (isWithdrawnNext: boolean) => {
+    const targetId = scheduleSummary.chitId || String((liveChit as any).chitId || (liveChit as any).id || '');
+    const dMonth = Math.max(2, Math.min(duration, Number(withdrawMonthInput) || 2));
+    const intPct = Math.max(0, Number(withdrawInterestPctInput) || 0);
+    const amt = Number(withdrawAmountInput) || scheduleSummary.kpis.netPrizeOnDisbursal;
+    setSavingWithdrawal(true);
+    try {
+      if (targetId) {
+        await DataSyncManager.updateChitWithdrawal(targetId, {
+          isWithdrawn: isWithdrawnNext,
+          disbursedMonth: isWithdrawnNext ? dMonth : 0,
+          withdrawnAmount: isWithdrawnNext ? amt : 0,
+          withdrawnRef: isWithdrawnNext ? withdrawRefInput.trim() : '',
+          withdrawnMode: 'Bank Transfer',
+          postDrawInterestPct: intPct,
+        });
+      }
+      setLiveChit((prev: any) => ({
+        ...prev,
+        isWithdrawn: isWithdrawnNext,
+        disbursedMonth: isWithdrawnNext ? dMonth : 0,
+        withdrawnAmount: isWithdrawnNext ? amt : 0,
+        postDrawInterestPct: intPct,
+      }));
+      await refreshScheduleData();
+      setWithdrawModalVisible(false);
+      showAlert(
+        'Schedule Recalculated',
+        isWithdrawnNext
+          ? `Prize disbursal set for Month ${dMonth}. Post-draw +${intPct}% interest starts from Month ${dMonth + 1}.`
+          : 'Reverted to pre-draw schedule.'
+      );
+    } catch (e: any) {
+      showAlert('Error', e?.message || 'Failed to recalculate withdrawal schedule.');
+    } finally {
+      setSavingWithdrawal(false);
+    }
+  };
+
+  const handleDeletePaymentRecord = (p: MonthPaymentRecord, monthNum: number) => {
+    Alert.alert(
+      'Delete Payment Receipt?',
+      `Delete receipt ${p.receiptNumber} (${formatCurrency(p.amount)}) from Month ${monthNum}? Only this transaction will be removed.`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Delete',
+          style: 'destructive',
+          onPress: async () => {
+            try {
+              await DataSyncManager.deleteReceipt(p.receiptId || p.receiptNumber);
+              await refreshScheduleData();
+              setDetailMonthRow((prev) => (prev ? { ...prev, payments: (prev.payments || []).filter((x) => x.receiptNumber !== p.receiptNumber) } : null));
+              showAlert('Deleted', `Removed ${p.receiptNumber} from Month ${monthNum}.`);
+            } catch (e: any) {
+              showAlert('Error', e?.message || 'Could not delete payment.');
+            }
+          },
+        },
+      ]
+    );
+  };
+
+  const handleOpenPay = (row: DueInstallmentRow, editExisting = false) => {
     setSelectedMonth(row);
-    const due = row.revisedDue - (row.amountPaid || 0);
-    setPayAmount(String(due > 0 ? due : row.revisedDue));
-    setPayMode('UPI');
-    setPayRef('');
+    setSelectedMonthNum(row.monthNumber);
+    setIsEditMode(editExisting);
+    if (editExisting) {
+      setEditingTxId(row.transactionId || row.receiptNo || '');
+      setPayAmount(String(row.amountPaid > 0 ? row.amountPaid : row.revisedDue));
+      setPayDateStr(row.paidOnIso || getTodayLocalYmd());
+      const rawMode = String(row.paymentMode || '').toUpperCase();
+      setPayMode(rawMode === 'CASH' ? 'Cash' : rawMode.includes('BANK') ? 'Bank Transfer' : 'UPI');
+      setPayRef(row.referenceNo || '');
+    } else {
+      setEditingTxId('');
+      const due = row.revisedDue - (row.amountPaid || 0);
+      setPayAmount(String(due > 0 ? due : row.revisedDue));
+      setPayDateStr(getTodayLocalYmd());
+      setPayMode('UPI');
+      setPayRef('');
+    }
     setPayModalVisible(true);
+  };
+
+  const handleOpenCustomEntry = () => {
+    const nowLabel = new Date().toLocaleDateString('en-US', { month: 'short', year: 'numeric' });
+    const currentCalRow = scheduleSummary.schedule.find((r) => r.monthName === nowLabel);
+    const defaultRow =
+      (currentCalRow && currentCalRow.status !== 'PAID' ? currentCalRow : null) ||
+      scheduleSummary.schedule.find((r) => r.status !== 'PAID') ||
+      scheduleSummary.schedule[0];
+    if (defaultRow) {
+      handleOpenPay(defaultRow, false);
+    }
   };
 
   const copyToClipboard = (text: string, key: string) => {
@@ -120,6 +327,74 @@ export const CustomerScheduleScreen: React.FC<{ route: any; navigation: any }> =
       showAlert('Invalid Amount', 'Please enter a valid installment amount.');
       return;
     }
+
+    if (isStaffOrAdmin) {
+      const dateRegex = /^\d{4}-\d{2}-\d{2}$/;
+      const cleanDate = dateRegex.test(payDateStr.trim()) ? payDateStr.trim() : getTodayLocalYmd();
+      const targetRow =
+        scheduleSummary.schedule.find((r) => r.monthNumber === selectedMonthNum) || selectedMonth;
+      const modeVal: 'UPI' | 'CASH' | 'BANK_TRANSFER' =
+        payMode === 'Cash' ? 'CASH' : payMode === 'Bank Transfer' ? 'BANK_TRANSFER' : 'UPI';
+      const resolvedChitId = String(
+        (liveChit as any).chitId || (liveChit as any).id || (liveChit as any).groupId || ''
+      );
+      const resolvedCustId = String(liveCustomer.id || liveCustomer.mongoId || 'CUST');
+      const resolvedCustName = String(liveCustomer.name || liveCustomer.fullName || 'Member');
+      const resolvedGroupName = String(liveChit.groupName || liveChit.groupId || 'Chit Group');
+      const resolvedTicket = liveChit.ticketNumber ? String(liveChit.ticketNumber) : undefined;
+      const paymentIso = `${cleanDate}T12:00:00`;
+
+      try {
+        setSubmitting(true);
+        if (isEditMode && editingTxId) {
+          await DataSyncManager.updateReceipt({
+            receiptNo: targetRow?.receiptNo || editingTxId,
+            customerId: resolvedCustId,
+            customerName: resolvedCustName,
+            chitGroup: resolvedGroupName,
+            chitId: resolvedChitId || undefined,
+            ticketNumber: resolvedTicket,
+            scheme: scheduleSummary.scheme,
+            monthNumber: Number(selectedMonthNum) || 1,
+            amount: Number(payAmount),
+            paymentMode: modeVal,
+            referenceNo: payRef.trim() || 'PAID',
+            paymentDate: paymentIso,
+          });
+          await refreshScheduleData();
+          setPayModalVisible(false);
+          setPayRef('');
+          showAlert('Payment Updated', `Updated Month ${selectedMonthNum} payment to ${formatCurrency(Number(payAmount))}.`);
+        } else {
+          const receiptNo = `REC-${Date.now().toString().slice(-6)}`;
+          await DataSyncManager.recordReceipt({
+            receiptNo,
+            customerId: resolvedCustId,
+            customerName: resolvedCustName,
+            chitGroup: resolvedGroupName,
+            chitId: resolvedChitId || undefined,
+            ticketNumber: resolvedTicket,
+            scheme: scheduleSummary.scheme,
+            monthNumber: String(selectedMonthNum),
+            amount: Number(payAmount),
+            paymentMode: modeVal,
+            referenceNo: payRef.trim() || `${modeVal === 'CASH' ? 'CASH' : 'PAID'}-${Date.now().toString().slice(-4)}`,
+            executive: user?.name || 'Admin',
+            paymentDate: paymentIso,
+          });
+          await refreshScheduleData();
+          setPayModalVisible(false);
+          setPayRef('');
+          showAlert('Payment Recorded', `Recorded Month ${selectedMonthNum} payment of ${formatCurrency(Number(payAmount))}.`);
+        }
+      } catch (e: any) {
+        showAlert('Error', e?.message || 'Failed to save payment.');
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
+
     if (payMode !== 'Cash') {
       const cleanUtr = payRef.trim();
       if (!cleanUtr) {
@@ -134,14 +409,21 @@ export const CustomerScheduleScreen: React.FC<{ route: any; navigation: any }> =
 
     try {
       setSubmitting(true);
+      const resolvedChitId = String(
+        (liveChit as any).chitId || (liveChit as any).id || (liveChit as any).groupId || ''
+      );
       const newReq = {
         id: `REQ-${Date.now().toString().slice(-6)}`,
-        customerId: customer.id || 'CUST',
-        customerName: customer.name || 'Member',
-        customerMobile: customer.mobile || customer.phone || '',
-        groupId: chit.groupId,
-        groupName: chit.groupName || chit.groupId,
-        ticketNumber: chit.ticketNumber || '1',
+        customerId: liveCustomer.id || liveCustomer.mongoId || 'CUST',
+        customerName: liveCustomer.name || liveCustomer.fullName || 'Member',
+        customerMobile: liveCustomer.mobile || liveCustomer.phone || '',
+        groupId: liveChit.groupId,
+        groupName: liveChit.groupName || liveChit.groupId,
+        chitId: resolvedChitId || undefined,
+        ticketNumber: liveChit.ticketNumber || '1',
+        planName: scheduleSummary.scheme,
+        scheme: scheduleSummary.scheme,
+        monthNumber: String(selectedMonth?.monthNumber || selectedMonthNum || 1),
         amount: Number(payAmount),
         paymentMode: payMode,
         referenceNumber: payRef.trim() || `CASH-${Date.now().toString().slice(-6)}`,
@@ -168,18 +450,27 @@ export const CustomerScheduleScreen: React.FC<{ route: any; navigation: any }> =
 
   const renderMonthItem = ({ item }: { item: DueInstallmentRow }) => {
     const isPaid = item.status === 'PAID';
-    const isPartial = item.status === 'PARTIALLY_PAID';
+    const isPartial = item.status === 'PARTIALLY_PAID' || Boolean(item.isPartial);
     const isOverdue = item.status === 'OVERDUE';
 
     return (
-      <View style={styles.rowCard}>
+      <TouchableOpacity
+        activeOpacity={0.92}
+        onPress={() => setDetailMonthRow(item)}
+        style={styles.rowCard}
+      >
         <View style={styles.monthHeader}>
           <View style={styles.monthPill}>
-            <Text style={styles.monthPillText}>Month {item.monthNumber}</Text>
+            <Text style={styles.monthPillText}>M{item.monthNumber} · {item.monthName}</Text>
           </View>
           {item.isCompanyMonth && (
             <View style={{ backgroundColor: '#FEF3C7', paddingHorizontal: 6, paddingVertical: 2, borderRadius: 6, marginLeft: 6 }}>
               <Text style={{ fontSize: 10, fontWeight: '700', color: '#92400E' }}>Foreman Chit</Text>
+            </View>
+          )}
+          {item.isPostDisbursalMonth && (
+            <View style={{ backgroundColor: '#FFFBEB', paddingHorizontal: 6, paddingVertical: 2, borderRadius: 6, marginLeft: 6 }}>
+              <Text style={{ fontSize: 10, fontWeight: '700', color: '#B45309' }}>+{scheduleSummary.postDrawInterestPct}% Fee</Text>
             </View>
           )}
           <Text style={styles.dueDateText}>Due: {item.dueDate}</Text>
@@ -188,10 +479,10 @@ export const CustomerScheduleScreen: React.FC<{ route: any; navigation: any }> =
               styles.statusPill,
               isPaid
                 ? styles.pillSuccess
-                : isPartial
-                ? styles.pillWarning
                 : isOverdue
                 ? styles.pillDanger
+                : isPartial
+                ? styles.pillWarning
                 : styles.pillNeutral,
             ]}
           >
@@ -200,14 +491,14 @@ export const CustomerScheduleScreen: React.FC<{ route: any; navigation: any }> =
                 styles.statusText,
                 isPaid
                   ? styles.textSuccess
-                  : isPartial
-                  ? styles.textWarning
                   : isOverdue
                   ? styles.textDanger
+                  : isPartial
+                  ? styles.textWarning
                   : styles.textNeutral,
               ]}
             >
-              {item.status}
+              {isOverdue && isPartial ? 'OVERDUE · PARTIAL' : item.status}
             </Text>
           </View>
         </View>
@@ -218,9 +509,14 @@ export const CustomerScheduleScreen: React.FC<{ route: any; navigation: any }> =
           <View style={styles.col}>
             <Text style={styles.colLabel}>Monthly Due</Text>
             <Text style={styles.colValue}>{formatCurrency(item.revisedDue)}</Text>
+            {item.interestCharge > 0 && (
+              <Text style={{ fontSize: 10, color: '#B45309', fontWeight: '600' }}>
+                {formatCurrency(item.originalDue)} + {formatCurrency(item.interestCharge)}
+              </Text>
+            )}
           </View>
           <View style={styles.col}>
-            <Text style={styles.colLabel}>Amount Paid</Text>
+            <Text style={styles.colLabel}>Paid / Outstanding</Text>
             <Text
               style={[
                 styles.colValue,
@@ -229,31 +525,60 @@ export const CustomerScheduleScreen: React.FC<{ route: any; navigation: any }> =
             >
               {item.amountPaid > 0 ? formatCurrency(item.amountPaid) : '—'}
             </Text>
+            {item.outstandingDue > 0 && (
+              <Text style={{ fontSize: 10, color: isOverdue ? Colors.danger : Colors.textSecondary, fontWeight: '700' }}>
+                Bal: {formatCurrency(item.outstandingDue)}
+              </Text>
+            )}
           </View>
           <View style={styles.col}>
             <Text style={styles.colLabel}>Eligible Prize</Text>
             <Text style={[styles.colValue, { color: Colors.gold.text }]}>
-              {item.isCompanyMonth ? 'COMPANY' : (isDisbursed ? 'Disbursed' : formatCurrency(item.eligiblePayout))}
+              {item.isCompanyMonth ? 'COMPANY' : (item.isDisbursalMonth ? 'DISBURSAL MO' : (isDisbursed ? 'Disbursed' : formatCurrency(item.eligiblePayout)))}
             </Text>
           </View>
         </View>
 
-        {/* Action Button: Pay Now for Due Months */}
-        {!isPaid && (
-          <View style={styles.actionRow}>
-            <TouchableOpacity
-              style={styles.payNowSmallBtn}
-              onPress={() => handleOpenPay(item)}
-              activeOpacity={0.85}
-            >
-              <Ionicons name="card" size={13} color="#FFFFFF" />
-              <Text style={styles.payNowSmallBtnText}>
-                Pay Month {item.monthNumber} ({formatCurrency(item.revisedDue - (item.amountPaid || 0))})
-              </Text>
-            </TouchableOpacity>
+        {/* Paid Metadata */}
+        {item.paidOn ? (
+          <Text style={styles.paidMetaText}>
+            Paid: {item.paidOn}
+            {item.paymentMode ? ` • ${item.paymentMode}` : ''}
+            {item.receiptNo ? ` • ${item.receiptNo}` : ''}
+            {(item.payments?.length || 0) > 1 ? ` (+${item.payments!.length} txns)` : ''}
+          </Text>
+        ) : null}
+
+        {/* Action Buttons */}
+        {(!isPaid || isStaffOrAdmin) && (
+          <View style={[styles.actionRow, { flexDirection: 'row', gap: 8 }]}>
+            {!isPaid && (
+              <TouchableOpacity
+                style={[styles.payNowSmallBtn, { flex: 1 }]}
+                onPress={() => handleOpenPay(item, false)}
+                activeOpacity={0.85}
+              >
+                <Ionicons name="card" size={13} color="#FFFFFF" />
+                <Text style={styles.payNowSmallBtnText}>
+                  {isStaffOrAdmin ? (item.amountPaid > 0 ? 'Add Part' : 'Record') : 'Pay'} M{item.monthNumber} ({formatCurrency(item.outstandingDue)})
+                </Text>
+              </TouchableOpacity>
+            )}
+            {(isPaid || item.amountPaid > 0) && isStaffOrAdmin && (
+              <TouchableOpacity
+                style={[styles.editRowBtn, isPaid ? { flex: 1 } : undefined]}
+                onPress={() => handleOpenPay(item, true)}
+                activeOpacity={0.85}
+              >
+                <Ionicons name="create-outline" size={14} color={Colors.navy.primary} />
+                <Text style={styles.editRowBtnText}>
+                  {isPaid ? `Edit M${item.monthNumber}` : 'Edit'}
+                </Text>
+              </TouchableOpacity>
+            )}
           </View>
         )}
-      </View>
+      </TouchableOpacity>
     );
   };
 
@@ -286,7 +611,7 @@ export const CustomerScheduleScreen: React.FC<{ route: any; navigation: any }> =
           <View style={styles.matrixRow}>
             <View style={styles.matrixItem}>
               <Text style={styles.matrixLabel}>
-                {isDisbursed ? 'DISBURSED PRIZE (95%)' : 'PRIZE MONEY (95%)'}
+                {isDisbursed ? `DISBURSED (${scheduleSummary.foremanCommissionPct}% FEE)` : `NET PRIZE (${100 - scheduleSummary.foremanCommissionPct}%)`}
               </Text>
               <Text style={[styles.matrixVal, { color: '#FCD34D' }]}>
                 {formatCurrency(disbursedPrize)}
@@ -294,7 +619,7 @@ export const CustomerScheduleScreen: React.FC<{ route: any; navigation: any }> =
             </View>
             <View style={styles.matrixVDivider} />
             <View style={styles.matrixItem}>
-              <Text style={styles.matrixLabel}>MONTHLY DUE (+1% INT)</Text>
+              <Text style={styles.matrixLabel}>POST-DRAW (+{scheduleSummary.postDrawInterestPct}% INT)</Text>
               <Text style={styles.matrixVal}>
                 {formatCurrency(postDrawMonthlyDue)}
                 <Text style={styles.matrixSubVal}>/mo</Text>
@@ -317,28 +642,81 @@ export const CustomerScheduleScreen: React.FC<{ route: any; navigation: any }> =
             </View>
             <View style={styles.matrixMiniCol}>
               <Text style={styles.matrixMiniLabel}>BALANCE DUE</Text>
-              <Text style={[styles.matrixMiniVal, { color: '#F87171' }]}>
+              <Text style={[styles.matrixMiniVal, { color: '#FCD34D' }]}>
                 {formatCurrency(scheduleSummary.remainingBalanceDue)}
               </Text>
             </View>
           </View>
+
+          <View style={styles.matrixHDivider} />
+
+          {/* Clickable Total Overdue Bar */}
+          <TouchableOpacity
+            onPress={() => setOverdueModalVisible(true)}
+            activeOpacity={0.8}
+            style={{
+              flexDirection: 'row',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              backgroundColor: scheduleSummary.totalOverdueAmount > 0 ? 'rgba(248, 113, 113, 0.16)' : 'rgba(52, 211, 153, 0.12)',
+              borderRadius: 10,
+              paddingHorizontal: 10,
+              paddingVertical: 8,
+            }}
+          >
+            <View>
+              <Text style={{ fontSize: 10, fontWeight: '800', color: scheduleSummary.totalOverdueAmount > 0 ? '#FCA5A5' : '#6EE7B7' }}>
+                TOTAL OVERDUE ({scheduleSummary.overdueMonthsCount} MO) · TAP FOR BREAKDOWN
+              </Text>
+              <Text style={{ fontSize: 15, fontWeight: '900', color: scheduleSummary.totalOverdueAmount > 0 ? '#FECACA' : '#A7F3D0', marginTop: 1 }}>
+                {formatCurrency(scheduleSummary.totalOverdueAmount)}
+              </Text>
+            </View>
+            <View style={{ alignItems: 'flex-end' }}>
+              <Text style={{ fontSize: 10, fontWeight: '700', color: '#E2E8F0' }}>
+                Paid: {scheduleSummary.completedMonthsCount} · Pending: {scheduleSummary.pendingMonthsCount}
+              </Text>
+              <Ionicons name="chevron-forward" size={16} color="#FCA5A5" style={{ marginTop: 2 }} />
+            </View>
+          </TouchableOpacity>
         </View>
 
         <View style={styles.summaryGrid}>
           <View style={styles.sumCol}>
-            <Text style={styles.sumLabel}>COMPLETED</Text>
+            <Text style={styles.sumLabel}>INSTALLMENTS</Text>
             <Text style={styles.sumVal}>
-              {scheduleSummary.completedMonthsCount}/{scheduleSummary.totalDurationMonths} M
+              {scheduleSummary.completedMonthsCount} Paid / {scheduleSummary.pendingMonthsCount + scheduleSummary.overdueMonthsCount} Due
             </Text>
           </View>
           <View style={styles.vLine} />
           <View style={styles.sumCol}>
             <Text style={styles.sumLabel}>STATUS</Text>
             <Text style={[styles.sumVal, { color: isDisbursed ? '#FCD34D' : '#93C5FD' }]}>
-              {isDisbursed ? 'Prize Disbursed' : 'Active Savings'}
+              {isDisbursed ? `Disbursed (M${scheduleSummary.disbursalMonthIndex})` : 'Active Savings'}
             </Text>
           </View>
         </View>
+
+        {isStaffOrAdmin && (
+          <View style={{ flexDirection: 'row', gap: 8, marginTop: 10 }}>
+            <TouchableOpacity
+              style={[styles.recordTopBtn, { flex: 1, marginTop: 0 }]}
+              onPress={handleOpenCustomEntry}
+              activeOpacity={0.85}
+            >
+              <Ionicons name="add-circle-outline" size={15} color="#FFFFFF" />
+              <Text style={styles.recordTopBtnText}>Record Payment</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={[styles.recordTopBtn, { backgroundColor: '#1E40AF', marginTop: 0, paddingHorizontal: 12 }]}
+              onPress={handleOpenWithdrawConfig}
+              activeOpacity={0.85}
+            >
+              <Ionicons name="trophy-outline" size={15} color="#FCD34D" />
+              <Text style={styles.recordTopBtnText}>Prize / Int</Text>
+            </TouchableOpacity>
+          </View>
+        )}
       </View>
 
       {/* Schedule Rows */}
@@ -350,7 +728,7 @@ export const CustomerScheduleScreen: React.FC<{ route: any; navigation: any }> =
         showsVerticalScrollIndicator={false}
       />
 
-      {/* MODAL: Pay Now with Admin Bank Details & QR */}
+      {/* MODAL: Pay Now / Admin Record & Edit Payment */}
       {payModalVisible && (
         <Modal visible transparent animationType="slide" onRequestClose={() => setPayModalVisible(false)}>
           <View style={styles.modalOverlay}>
@@ -358,10 +736,16 @@ export const CustomerScheduleScreen: React.FC<{ route: any; navigation: any }> =
               <View style={styles.modalHeader}>
                 <View style={{ flex: 1 }}>
                   <Text style={styles.modalTitle}>
-                    {selectedMonth ? `Pay Month ${selectedMonth.monthNumber} Installment` : 'Pay Installment'}
+                    {isStaffOrAdmin
+                      ? isEditMode
+                        ? `Edit Month ${selectedMonthNum} Payment`
+                        : `Record Month ${selectedMonthNum} Payment`
+                      : selectedMonth
+                      ? `Pay Month ${selectedMonth.monthNumber} Installment`
+                      : 'Pay Installment'}
                   </Text>
                   <Text style={styles.modalSubtitle}>
-                    {chit.groupName} • Due: {selectedMonth?.dueDate}
+                    {liveChit.groupName} • Due: {(scheduleSummary.schedule.find((r) => r.monthNumber === selectedMonthNum) || selectedMonth)?.dueDate}
                   </Text>
                 </View>
                 <TouchableOpacity onPress={() => setPayModalVisible(false)} style={{ padding: 4 }}>
@@ -372,9 +756,48 @@ export const CustomerScheduleScreen: React.FC<{ route: any; navigation: any }> =
               <ScrollView style={{ maxHeight: 460 }} showsVerticalScrollIndicator={false}>
                 {/* Amount Banner */}
                 <View style={styles.modalAmountBanner}>
-                  <Text style={styles.modalAmountLabel}>INSTALLMENT DUE (WITH INTEREST)</Text>
+                  <Text style={styles.modalAmountLabel}>
+                    {isStaffOrAdmin ? `MONTH ${selectedMonthNum} AMOUNT` : 'INSTALLMENT DUE (WITH INTEREST)'}
+                  </Text>
                   <Text style={styles.modalAmountValue}>{formatCurrency(Number(payAmount) || 0)}</Text>
                 </View>
+
+                {isStaffOrAdmin && (
+                  <View style={{ marginBottom: 12 }}>
+                    <Text style={styles.inputLabel}>INSTALLMENT MONTH (PRESENT / PAST / FUTURE)</Text>
+                    <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6, paddingVertical: 2 }}>
+                      {scheduleSummary.schedule.map((row) => {
+                        const active = selectedMonthNum === row.monthNumber;
+                        return (
+                          <TouchableOpacity
+                            key={row.monthNumber}
+                            style={[styles.monthChip, active && styles.monthChipActive]}
+                            onPress={() => {
+                              setSelectedMonthNum(row.monthNumber);
+                              setSelectedMonth(row);
+                              if (!isEditMode) {
+                                const rem = row.revisedDue - (row.amountPaid || 0);
+                                setPayAmount(String(rem > 0 ? rem : row.revisedDue));
+                              }
+                            }}
+                          >
+                            <Text style={[styles.monthChipText, active && styles.monthChipTextActive]}>
+                              M{row.monthNumber} ({row.monthName})
+                            </Text>
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </ScrollView>
+
+                    <Text style={[styles.inputLabel, { marginTop: 12 }]}>PAYMENT DATE (YYYY-MM-DD)</Text>
+                    <TextInput
+                      style={styles.modalInput}
+                      value={payDateStr}
+                      onChangeText={setPayDateStr}
+                      placeholder="YYYY-MM-DD"
+                    />
+                  </View>
+                )}
 
                 {/* Amount Input */}
                 <Text style={styles.inputLabel}>AMOUNT TO PAY (₹)</Text>
@@ -402,8 +825,8 @@ export const CustomerScheduleScreen: React.FC<{ route: any; navigation: any }> =
                   ))}
                 </View>
 
-                {/* Admin-Configured Company Bank Account & QR */}
-                {companyBank && (
+                {/* Admin-Configured Company Bank Account & QR (for customer submissions) */}
+                {!isStaffOrAdmin && companyBank && (
                   <View style={styles.adminBankCard}>
                     <View style={styles.adminBankHeader}>
                       <Ionicons name="shield-checkmark" size={16} color={Colors.navy.primary} />
@@ -475,18 +898,19 @@ export const CustomerScheduleScreen: React.FC<{ route: any; navigation: any }> =
                 )}
 
                 {/* UTR Reference Input */}
-                {payMode !== 'Cash' && (
+                {(isStaffOrAdmin || payMode !== 'Cash') && (
                   <>
                     <Text style={[styles.inputLabel, { marginTop: 12 }]}>
-                      UTR / TRANSACTION REFERENCE (12 DIGITS) <Text style={{ color: Colors.danger }}>*</Text>
+                      {isStaffOrAdmin ? 'REFERENCE / UTR / RECEIPT NOTE' : 'UTR / TRANSACTION REFERENCE (12 DIGITS)'}{' '}
+                      {!isStaffOrAdmin && <Text style={{ color: Colors.danger }}>*</Text>}
                     </Text>
                     <TextInput
                       style={styles.modalInput}
                       value={payRef}
-                      onChangeText={(text) => setPayRef(sanitizeUtr(text, 12))}
-                      placeholder="e.g. 12-digit numeric UTR 329048102948"
-                      keyboardType="numeric"
-                      maxLength={12}
+                      onChangeText={(text) => setPayRef(isStaffOrAdmin ? text : sanitizeUtr(text, 12))}
+                      placeholder={isStaffOrAdmin ? 'Optional UTR / Cash ref' : 'e.g. 12-digit numeric UTR 329048102948'}
+                      keyboardType={isStaffOrAdmin ? 'default' : 'numeric'}
+                      maxLength={isStaffOrAdmin ? 40 : 12}
                     />
                   </>
                 )}
@@ -500,9 +924,234 @@ export const CustomerScheduleScreen: React.FC<{ route: any; navigation: any }> =
                 >
                   <Ionicons name="checkmark-circle-outline" size={18} color="#FFFFFF" />
                   <Text style={styles.modalSubmitBtnText}>
-                    {submitting ? 'Submitting...' : 'Submit Payment Proof'}
+                    {submitting
+                      ? 'Saving...'
+                      : isStaffOrAdmin
+                      ? isEditMode
+                        ? `Update Month ${selectedMonthNum} Payment`
+                        : `Record Month ${selectedMonthNum} Payment`
+                      : 'Submit Payment Proof'}
                   </Text>
                 </TouchableOpacity>
+              </ScrollView>
+            </View>
+          </View>
+        </Modal>
+      )}
+
+      {/* MODAL: Month-Wise Overdue Breakdown */}
+      {overdueModalVisible && (
+        <Modal visible transparent animationType="slide" onRequestClose={() => setOverdueModalVisible(false)}>
+          <View style={styles.modalOverlay}>
+            <View style={styles.modalCard}>
+              <View style={styles.modalHeader}>
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.modalTitle, { color: Colors.danger }]}>Month-Wise Overdue Breakdown</Text>
+                  <Text style={styles.modalSubtitle}>
+                    {scheduleSummary.customerName} • {scheduleSummary.groupName} ({scheduleSummary.scheme})
+                  </Text>
+                </View>
+                <TouchableOpacity onPress={() => setOverdueModalVisible(false)} style={{ padding: 4 }}>
+                  <Ionicons name="close" size={24} color={Colors.textSecondary} />
+                </TouchableOpacity>
+              </View>
+              <ScrollView style={{ maxHeight: 420 }} showsVerticalScrollIndicator={false}>
+                {overdueRows.length === 0 ? (
+                  <Text style={{ textAlign: 'center', color: Colors.success, fontWeight: '700', paddingVertical: 28 }}>
+                    All past-due installments are paid!
+                  </Text>
+                ) : (
+                  overdueRows.map((row) => (
+                    <TouchableOpacity
+                      key={row.monthNumber}
+                      onPress={() => {
+                        setOverdueModalVisible(false);
+                        setDetailMonthRow(row);
+                      }}
+                      style={{
+                        borderWidth: 1,
+                        borderColor: '#FECACA',
+                        backgroundColor: '#FEF2F2',
+                        borderRadius: 12,
+                        padding: 12,
+                        marginBottom: 8,
+                      }}
+                    >
+                      <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                        <Text style={{ fontWeight: '800', fontSize: 13, color: '#991B1B' }}>
+                          M{row.monthNumber} · {row.monthName}
+                        </Text>
+                        <Text style={{ fontWeight: '900', fontSize: 14, color: '#B91C1C' }}>
+                          {formatCurrency(row.outstandingDue)}
+                        </Text>
+                      </View>
+                      <Text style={{ fontSize: 11, color: '#7F1D1D', marginTop: 3 }}>
+                        Due Date: {row.dueDate} • {row.overdueDays || 1} days overdue
+                      </Text>
+                      <Text style={{ fontSize: 11, color: '#374151', marginTop: 2 }}>
+                        Orig: {formatCurrency(row.originalDue)}
+                        {row.interestCharge > 0 ? ` + Int: ${formatCurrency(row.interestCharge)}` : ''} • Paid: {formatCurrency(row.amountPaid)}
+                      </Text>
+                    </TouchableOpacity>
+                  ))
+                )}
+              </ScrollView>
+            </View>
+          </View>
+        </Modal>
+      )}
+
+      {/* MODAL: Month Payment Details & History */}
+      {detailMonthRow && (
+        <Modal visible transparent animationType="slide" onRequestClose={() => setDetailMonthRow(null)}>
+          <View style={styles.modalOverlay}>
+            <View style={styles.modalCard}>
+              <View style={styles.modalHeader}>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.modalTitle}>M{detailMonthRow.monthNumber} · {detailMonthRow.monthName}</Text>
+                  <Text style={styles.modalSubtitle}>
+                    Due {detailMonthRow.dueDate} • Status: {detailMonthRow.status}
+                  </Text>
+                </View>
+                <TouchableOpacity onPress={() => setDetailMonthRow(null)} style={{ padding: 4 }}>
+                  <Ionicons name="close" size={24} color={Colors.textSecondary} />
+                </TouchableOpacity>
+              </View>
+              <ScrollView style={{ maxHeight: 420 }} showsVerticalScrollIndicator={false}>
+                <View style={{ backgroundColor: '#F8FAFC', borderRadius: 12, padding: 12, marginBottom: 12 }}>
+                  <Text style={{ fontSize: 12, color: Colors.textSecondary }}>
+                    Original: {formatCurrency(detailMonthRow.originalDue)} • Interest: +{formatCurrency(detailMonthRow.interestCharge)}
+                  </Text>
+                  <Text style={{ fontSize: 13, fontWeight: '800', color: Colors.text, marginTop: 4 }}>
+                    Revised Due: {formatCurrency(detailMonthRow.revisedDue)} • Paid: {formatCurrency(detailMonthRow.amountPaid)}
+                  </Text>
+                  <Text style={{ fontSize: 13, fontWeight: '900', color: detailMonthRow.outstandingDue > 0 ? Colors.danger : Colors.success, marginTop: 4 }}>
+                    Outstanding: {formatCurrency(detailMonthRow.outstandingDue)}
+                  </Text>
+                </View>
+
+                <Text style={styles.inputLabel}>PAYMENT HISTORY ({detailMonthRow.payments?.length || 0})</Text>
+                {(detailMonthRow.payments || []).length === 0 ? (
+                  <Text style={{ fontSize: 12, color: Colors.textSecondary, marginBottom: 12 }}>
+                    No receipts recorded for Month {detailMonthRow.monthNumber} yet.
+                  </Text>
+                ) : (
+                  (detailMonthRow.payments || []).map((p) => (
+                    <View key={p.receiptNumber} style={{ borderWidth: 1, borderColor: Colors.border, borderRadius: 10, padding: 10, marginBottom: 8 }}>
+                      <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                        <Text style={{ fontWeight: '800', fontSize: 12, color: Colors.navy.primary }}>{p.receiptNumber}</Text>
+                        <Text style={{ fontWeight: '800', fontSize: 13, color: Colors.success }}>{formatCurrency(p.amount)}</Text>
+                      </View>
+                      <Text style={{ fontSize: 11, color: Colors.textSecondary, marginTop: 2 }}>
+                        {p.paymentMode}{p.referenceNo ? ` • Ref: ${p.referenceNo}` : ''}
+                      </Text>
+                      {isStaffOrAdmin && (
+                        <View style={{ flexDirection: 'row', gap: 10, marginTop: 6 }}>
+                          <TouchableOpacity
+                            onPress={() => {
+                              setDetailMonthRow(null);
+                              setSelectedMonth(detailMonthRow);
+                              setSelectedMonthNum(detailMonthRow.monthNumber);
+                              setIsEditMode(true);
+                              setEditingTxId(p.receiptNumber);
+                              setPayAmount(String(p.amount));
+                              setPayDateStr(p.paymentDate ? p.paymentDate.slice(0, 10) : getTodayLocalYmd());
+                              const mU = String(p.paymentMode || '').toUpperCase();
+                              setPayMode(mU === 'CASH' ? 'Cash' : mU.includes('BANK') ? 'Bank Transfer' : 'UPI');
+                              setPayRef(p.referenceNo || '');
+                              setPayModalVisible(true);
+                            }}
+                          >
+                            <Text style={{ fontSize: 11, fontWeight: '700', color: Colors.navy.primary }}>Edit</Text>
+                          </TouchableOpacity>
+                          <TouchableOpacity onPress={() => handleDeletePaymentRecord(p, detailMonthRow.monthNumber)}>
+                            <Text style={{ fontSize: 11, fontWeight: '700', color: Colors.danger }}>Delete</Text>
+                          </TouchableOpacity>
+                        </View>
+                      )}
+                    </View>
+                  ))
+                )}
+
+                {detailMonthRow.outstandingDue > 0 && (
+                  <TouchableOpacity
+                    style={styles.modalSubmitBtn}
+                    onPress={() => {
+                      const target = detailMonthRow;
+                      setDetailMonthRow(null);
+                      handleOpenPay(target, false);
+                    }}
+                  >
+                    <Text style={styles.modalSubmitBtnText}>
+                      {isStaffOrAdmin ? `Add / Record Payment (${formatCurrency(detailMonthRow.outstandingDue)})` : `Pay Now (${formatCurrency(detailMonthRow.outstandingDue)})`}
+                    </Text>
+                  </TouchableOpacity>
+                )}
+              </ScrollView>
+            </View>
+          </View>
+        </Modal>
+      )}
+
+      {/* MODAL: Prize Withdrawal & Interest Recalculation */}
+      {withdrawModalVisible && (
+        <Modal visible transparent animationType="slide" onRequestClose={() => setWithdrawModalVisible(false)}>
+          <View style={styles.modalOverlay}>
+            <View style={styles.modalCard}>
+              <View style={styles.modalHeader}>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.modalTitle}>Prize Withdrawal & Post-Draw Interest</Text>
+                  <Text style={styles.modalSubtitle}>Recalculates future dues (Month D+1 onward) without modifying past months.</Text>
+                </View>
+                <TouchableOpacity onPress={() => setWithdrawModalVisible(false)} style={{ padding: 4 }}>
+                  <Ionicons name="close" size={24} color={Colors.textSecondary} />
+                </TouchableOpacity>
+              </View>
+              <ScrollView style={{ maxHeight: 380 }}>
+                <Text style={styles.inputLabel}>DISBURSAL MONTH (2 TO {duration})</Text>
+                <TextInput
+                  style={styles.modalInput}
+                  keyboardType="numeric"
+                  value={withdrawMonthInput}
+                  onChangeText={setWithdrawMonthInput}
+                />
+                <Text style={[styles.inputLabel, { marginTop: 10 }]}>POST-DRAW INTEREST (% OF CHIT VALUE)</Text>
+                <TextInput
+                  style={styles.modalInput}
+                  keyboardType="numeric"
+                  value={withdrawInterestPctInput}
+                  onChangeText={setWithdrawInterestPctInput}
+                />
+                <Text style={[styles.inputLabel, { marginTop: 10 }]}>NET PRIZE AMOUNT (₹)</Text>
+                <TextInput
+                  style={styles.modalInput}
+                  keyboardType="numeric"
+                  value={withdrawAmountInput}
+                  onChangeText={setWithdrawAmountInput}
+                />
+                <Text style={[styles.inputLabel, { marginTop: 10 }]}>DISBURSAL REFERENCE (OPTIONAL)</Text>
+                <TextInput
+                  style={styles.modalInput}
+                  value={withdrawRefInput}
+                  onChangeText={setWithdrawRefInput}
+                  placeholder="e.g. NEFT-9910"
+                />
+                <TouchableOpacity
+                  style={[styles.modalSubmitBtn, savingWithdrawal && { opacity: 0.6 }]}
+                  disabled={savingWithdrawal}
+                  onPress={() => handleSaveWithdrawalConfig(true)}
+                >
+                  <Text style={styles.modalSubmitBtnText}>Save & Recalculate Future Dues</Text>
+                </TouchableOpacity>
+                {isDisbursed && (
+                  <TouchableOpacity
+                    style={[styles.editRowBtn, { marginTop: 8 }]}
+                    disabled={savingWithdrawal}
+                    onPress={() => handleSaveWithdrawalConfig(false)}
+                  >
+                    <Text style={[styles.editRowBtnText, { color: Colors.danger }]}>Clear Withdrawal (Revert to Pre-Draw)</Text>
+                  </TouchableOpacity>
+                )}
               </ScrollView>
             </View>
           </View>
@@ -954,5 +1603,63 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
     fontSize: 13,
     fontWeight: '800',
+  },
+  recordTopBtn: {
+    marginTop: 12,
+    backgroundColor: '#b45309',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 10,
+    borderRadius: 12,
+  },
+  recordTopBtnText: {
+    color: '#FFFFFF',
+    fontSize: 12,
+    fontWeight: '800',
+  },
+  paidMetaText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: Colors.success,
+    marginTop: 8,
+  },
+  editRowBtn: {
+    backgroundColor: Colors.blueSubtle,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 4,
+    paddingVertical: 7,
+    paddingHorizontal: 12,
+    borderRadius: 10,
+  },
+  editRowBtnText: {
+    color: Colors.navy.primary,
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  monthChip: {
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
+    backgroundColor: Colors.borderLight,
+    borderWidth: 1,
+    borderColor: Colors.border,
+  },
+  monthChipActive: {
+    backgroundColor: Colors.navy.primary,
+    borderColor: Colors.navy.primary,
+  },
+  monthChipText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: Colors.textSecondary,
+  },
+  monthChipTextActive: {
+    color: '#FFFFFF',
   },
 });

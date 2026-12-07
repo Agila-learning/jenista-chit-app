@@ -452,6 +452,13 @@ export const syncReceiptsWithBackend = async (): Promise<any[]> => {
 
       const existingLocal = localLedger.find((t: any) => String(t.id || t.receiptNo || '').trim().toLowerCase() === rNum.toLowerCase());
       const mNum = Number(r.monthNumber || existingLocal?.monthNumber || existingLocal?.month || 1);
+      const localMNum = Number(existingLocal?.monthNumber || existingLocal?.month || 0);
+      const hasMonthChanged = Boolean(r.monthNumber && existingLocal && localMNum && localMNum !== mNum);
+      const resolvedDesc = existingLocal?.description
+        ? (hasMonthChanged
+          ? String(existingLocal.description).replace(/Month\s+\d+/i, `Month ${mNum}`)
+          : existingLocal.description)
+        : `Month ${mNum} Installment Payment (${r.paymentMethod || 'Cash'})`;
 
       txnMap.set(rNum.toLowerCase(), {
         ...(existingLocal || {}),
@@ -475,9 +482,9 @@ export const syncReceiptsWithBackend = async (): Promise<any[]> => {
         month: mNum,
         monthNumber: mNum,
         paymentMode: r.paymentMethod || existingLocal?.paymentMode || 'Cash',
-        referenceNo: r.referenceNo || existingLocal?.referenceNo || '',
+        referenceNo: r.referenceNo !== undefined ? r.referenceNo : (existingLocal?.referenceNo || ''),
         reference: existingLocal?.reference || `${r.customerId || ''} / ${r.groupName || r.chitGroupId || ''}${r.ticketNumber ? ` (Ticket #${String(r.ticketNumber).replace(/^#+/, '')} · Month ${mNum})` : ''}`,
-        description: existingLocal?.description || `Month ${mNum} Installment Payment (${r.paymentMethod || 'Cash'})`,
+        description: resolvedDesc,
         status: 'VERIFIED',
       });
     });

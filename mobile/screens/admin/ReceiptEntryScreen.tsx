@@ -21,6 +21,7 @@ import { generateAndShareReceipt } from '../../services/receiptService';
 import { Customer, ChitGroup } from '../../types';
 import { showConfirmDialog, showAlert } from '../../utils/alert';
 import { sanitizeUtr, isValidUtr } from '../../utils/validators';
+import { buildCustomerChitSchedule } from '../../utils/customerChitSchedule';
 
 export const ReceiptEntryScreen: React.FC<{ route: any; navigation: any }> = ({
   route,
@@ -37,6 +38,12 @@ export const ReceiptEntryScreen: React.FC<{ route: any; navigation: any }> = ({
   const [customerId, setCustomerId] = useState(preId || '');
   const [mobileNumber, setMobileNumber] = useState(preMobile || '');
   const [chitGroup, setChitGroup] = useState(route.params?.chitGroup || '');
+  const [chitId, setChitId] = useState(route.params?.chitId || '');
+  const [ticketNumber, setTicketNumber] = useState(route.params?.ticketNumber || '');
+  const [chitScheme, setChitScheme] = useState(route.params?.scheme || '');
+  const [monthNumber, setMonthNumber] = useState<string>(
+    route.params?.monthNumber ? String(route.params.monthNumber) : '1'
+  );
   const [amount, setAmount] = useState(preAmount ? String(preAmount) : '');
   const [paymentMode, setPaymentMode] = useState<'UPI' | 'CASH' | 'BANK_TRANSFER'>('UPI');
   const [referenceNo, setReferenceNo] = useState('');
@@ -52,6 +59,7 @@ export const ReceiptEntryScreen: React.FC<{ route: any; navigation: any }> = ({
   // Customer selection modal state
   const [showMemberModal, setShowMemberModal] = useState(false);
   const [customersList, setCustomersList] = useState<Customer[]>([]);
+  const [ledgerTransactions, setLedgerTransactions] = useState<any[]>([]);
   const [memberSearch, setMemberSearch] = useState('');
   const [loadingMembers, setLoadingMembers] = useState(false);
 
@@ -68,6 +76,10 @@ export const ReceiptEntryScreen: React.FC<{ route: any; navigation: any }> = ({
       if (route.params.customerId) setCustomerId(route.params.customerId);
       if (route.params.mobile) setMobileNumber(route.params.mobile);
       if (route.params.chitGroup) setChitGroup(route.params.chitGroup);
+      if (route.params.chitId) setChitId(route.params.chitId);
+      if (route.params.ticketNumber) setTicketNumber(String(route.params.ticketNumber));
+      if (route.params.scheme) setChitScheme(route.params.scheme);
+      if (route.params.monthNumber) setMonthNumber(String(route.params.monthNumber));
       if (route.params.amount) setAmount(String(route.params.amount));
     }
   }, [route.params]);
@@ -81,12 +93,14 @@ export const ReceiptEntryScreen: React.FC<{ route: any; navigation: any }> = ({
     setLoadingMembers(true);
     setLoadingGroups(true);
     try {
-      const [custs, grps] = await Promise.all([
+      const [custs, grps, ledger] = await Promise.all([
         DataSyncManager.getCustomers(),
         DataSyncManager.getChitGroups(),
+        DataSyncManager.getLedgerTransactions().catch(() => []),
       ]);
       setCustomersList(custs);
       setGroupsList(grps);
+      setLedgerTransactions(Array.isArray(ledger) ? ledger : []);
 
       // If no group preselected and groups exist, default to first active group
       if (!chitGroup && grps.length > 0) {
@@ -131,14 +145,68 @@ export const ReceiptEntryScreen: React.FC<{ route: any; navigation: any }> = ({
     // If customer has chits, auto-select first chit group and installment
     if (Array.isArray(c.chits) && c.chits.length > 0) {
       const firstChit = c.chits[0];
-      setChitGroup(firstChit.groupName || firstChit.groupId);
+      const gName = firstChit.groupName || firstChit.groupId;
+      setChitGroup(gName);
+      setChitId((firstChit as any).chitId || firstChit.id || '');
+      setTicketNumber(String(firstChit.ticketNumber || ''));
+      setChitScheme(firstChit.scheme || '');
       if (firstChit.monthlyInstallment) {
         setAmount(String(firstChit.monthlyInstallment));
+      }
+      const matchedGrp = groupsList.find(
+        (grp) =>
+          String(grp.name || '').toLowerCase() === String(gName || '').toLowerCase() ||
+          String(grp.id || '').toLowerCase() === String(firstChit.groupId || '').toLowerCase()
+      );
+      const sched = buildCustomerChitSchedule({
+        customer: c,
+        chit: firstChit,
+        group: matchedGrp,
+        ledgerTransactions,
+      });
+      const nowLabel = new Date().toLocaleDateString('en-US', { month: 'short', year: 'numeric' });
+      const curRow = sched.schedule.find((r) => r.monthName === nowLabel);
+      const targetRow =
+        (curRow && curRow.status !== 'PAID' ? curRow : null) ||
+        sched.schedule.find((r) => r.status !== 'PAID') ||
+        sched.schedule[0];
+      if (targetRow) {
+        setMonthNumber(String(targetRow.monthNumber));
       }
     }
 
     setShowMemberModal(false);
   };
+
+  const monthScheduleOptions = useMemo(() => {
+    const matchedCust = customersList.find(
+      (c) =>
+        (customerId && (c.id === customerId || c.mongoId === customerId)) ||
+        (customerName && (c.name || c.fullName || '').toLowerCase() === customerName.toLowerCase())
+    );
+    const matchedChit = (matchedCust?.chits || []).find(
+      (ch: any) =>
+        !chitGroup ||
+        String(ch.groupName || ch.groupId || '').toLowerCase() === chitGroup.toLowerCase()
+    );
+    const matchedGrp = groupsList.find(
+      (g) => String(g.name || g.id || '').toLowerCase() === String(chitGroup || '').toLowerCase()
+    );
+    if (matchedCust && matchedChit) {
+      return buildCustomerChitSchedule({
+        customer: matchedCust,
+        chit: matchedChit,
+        group: matchedGrp,
+        ledgerTransactions,
+      }).schedule;
+    }
+    const dur = Number(matchedGrp?.duration || 20);
+    return Array.from({ length: dur }, (_, idx) => ({
+      monthNumber: idx + 1,
+      monthName: `M${idx + 1}`,
+      status: 'PENDING',
+    }));
+  }, [customersList, groupsList, ledgerTransactions, customerId, customerName, chitGroup]);
 
   const handleSelectGroup = (g: ChitGroup) => {
     setChitGroup(g.name || g.id);
@@ -183,16 +251,25 @@ export const ReceiptEntryScreen: React.FC<{ route: any; navigation: any }> = ({
 
     setIsSubmitting(true);
     try {
+      const y = selectedDate.getFullYear();
+      const m = String(selectedDate.getMonth() + 1).padStart(2, '0');
+      const d = String(selectedDate.getDate()).padStart(2, '0');
+      const safePaymentIso = `${y}-${m}-${d}T12:00:00`;
+
       await DataSyncManager.recordReceipt({
         receiptNo,
         customerId: customerId || 'CUST',
         customerName: customerName.trim(),
         chitGroup: chitGroup || 'General Chit Fund',
+        chitId: chitId || undefined,
+        ticketNumber: ticketNumber || undefined,
+        scheme: chitScheme || undefined,
+        monthNumber: String(Math.max(1, Number(monthNumber) || 1)),
         amount: Number(amount),
         paymentMode,
         referenceNo: referenceNo.trim(),
         executive: user?.name || 'Staff User',
-        paymentDate: selectedDate.toISOString(),
+        paymentDate: safePaymentIso,
       });
 
       showConfirmDialog(
@@ -432,7 +509,41 @@ export const ReceiptEntryScreen: React.FC<{ route: any; navigation: any }> = ({
           </View>
         </View>
 
-        {/* 5. Payment Date Selector (Supports historical date entry) */}
+        {/* 5. Installment Month Selector (Present / Past / Future) */}
+        <View style={styles.fieldSection}>
+          <View style={styles.labelRow}>
+            <Text style={styles.fieldLabel}>Installment Month</Text>
+            <Text style={styles.dateHintText}>Month {monthNumber} Selected</Text>
+          </View>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={{ gap: 8, paddingVertical: 2 }}
+          >
+            {monthScheduleOptions.map((opt: any) => {
+              const mNum = String(opt.monthNumber);
+              const active = monthNumber === mNum;
+              const label =
+                opt.monthName && opt.monthName !== `M${opt.monthNumber}`
+                  ? `M${opt.monthNumber} (${opt.monthName})`
+                  : `Month ${opt.monthNumber}`;
+              return (
+                <TouchableOpacity
+                  key={mNum}
+                  style={[styles.amountChip, active && styles.amountChipActive]}
+                  onPress={() => setMonthNumber(mNum)}
+                  activeOpacity={0.75}
+                >
+                  <Text style={[styles.amountChipText, active && styles.amountChipTextActive]}>
+                    {label}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </ScrollView>
+        </View>
+
+        {/* 6. Payment Date Selector (Supports historical date entry) */}
         <View style={styles.fieldSection}>
           <View style={styles.labelRow}>
             <Text style={styles.fieldLabel}>Payment Record Date</Text>

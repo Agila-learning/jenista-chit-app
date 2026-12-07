@@ -17,7 +17,8 @@ import {
 } from 'lucide-react';
 import { fetchClient } from '../../../api/client';
 import { isMockCustomer } from '../../../utils/cleanMockData';
-import { isGroupDeleted, isCustomerOrLeadDeleted, isWithdrawalDeleted, cascadeDeletePaymentRequest, cascadeDeleteWithdrawalRequest } from '../../../utils/cascadeDelete';
+import { isGroupDeleted, isCustomerOrLeadDeleted, isWithdrawalDeleted, isSameTicket, cascadeDeletePaymentRequest, cascadeDeleteWithdrawalRequest } from '../../../utils/cascadeDelete';
+import { isRealChitId } from '../../../utils/seatKey';
 import { printCashReceipt } from '../../../utils/receiptPrinter';
 import type { PaymentRequest } from '../../../utils/paymentRequestsData';
 import {
@@ -385,20 +386,31 @@ export const Payments = () => {
       };
       localStorage.setItem('ledgerTransactions', JSON.stringify([newLedgerEntry, ...ledger]));
 
-      // 3. Update customer chits in mockCustomers
+      // 3. Update customer chits in mockCustomers (isolated strictly to target chitId or groupId+ticketNumber)
       const customers = JSON.parse(localStorage.getItem('mockCustomers') || '[]');
       const cleanPhone = (req.mobile || '').replace(/\D/g, '');
+      const reqChitId = String((req as any).chitId || '').trim();
+      const reqDisbursedMonth = Number((req as any).month || (req as any).disbursedMonth || 2);
+      let matchedChitIdForBackend = isRealChitId(reqChitId) ? reqChitId : '';
       let patchedCust: any = null;
       const updatedCustomers = customers.map((c: any) => {
         const cPhone = (c.mobile || c.phone || '').replace(/\D/g, '');
         if (c.id === req.customerId || c.customerCode === req.customerId || (cleanPhone && cPhone === cleanPhone)) {
           const chits = Array.isArray(c.chits) ? c.chits.map((ch: any) => {
-            if (ch.groupId === req.groupId) {
+            const chId = String(ch.chitId || ch.id || '').trim();
+            const isTargetChit = (isRealChitId(reqChitId) && isRealChitId(chId))
+              ? chId === reqChitId
+              : (ch.groupId === req.groupId && (!req.ticketNumber || isSameTicket(ch.ticketNumber, req.ticketNumber)));
+            if (isTargetChit) {
+              if (!matchedChitIdForBackend && isRealChitId(chId)) matchedChitIdForBackend = chId;
               return { 
                 ...ch, 
                 isWithdrawn: true, 
+                disbursedMonth: reqDisbursedMonth,
                 withdrawnAmount: Number(req.eligibleAmount),
                 withdrawnAt: new Date().toISOString(),
+                withdrawnMode: disburseModeInput,
+                withdrawnRef: payoutRefNo,
                 status: 'Withdrawn'
               };
             }
@@ -419,10 +431,15 @@ export const Payments = () => {
       const memberships = JSON.parse(localStorage.getItem('chitGroupMemberships') || '[]');
       const updatedMemberships = memberships.map((m: any) => {
         const mPhone = (m.mobile || m.phone || '').replace(/\D/g, '');
-        if ((m.customerId === req.customerId || (cleanPhone && mPhone === cleanPhone)) && m.groupId === req.groupId) {
+        const mChitId = String(m.chitId || m.id || '').trim();
+        const isTargetMem = (isRealChitId(reqChitId) && isRealChitId(mChitId))
+          ? mChitId === reqChitId
+          : ((m.customerId === req.customerId || (cleanPhone && mPhone === cleanPhone)) && m.groupId === req.groupId && (!req.ticketNumber || isSameTicket(m.ticketNumber, req.ticketNumber)));
+        if (isTargetMem) {
           return { 
             ...m, 
             isWithdrawn: true, 
+            disbursedMonth: reqDisbursedMonth,
             withdrawnAmount: Number(req.eligibleAmount), 
             withdrawnAt: new Date().toISOString(), 
             status: 'Withdrawn' 
@@ -432,7 +449,20 @@ export const Payments = () => {
       });
       localStorage.setItem('chitGroupMemberships', JSON.stringify(updatedMemberships));
 
-      // 5. Sync to MongoDB
+      // 5. Sync to MongoDB (unified FinancialService + customer fallback)
+      if (isRealChitId(matchedChitIdForBackend)) {
+        fetchClient(`/financials/chits/${encodeURIComponent(matchedChitIdForBackend)}/withdrawal`, {
+          method: 'PATCH',
+          body: JSON.stringify({
+            isWithdrawn: true,
+            disbursedMonth: reqDisbursedMonth,
+            withdrawnAt: new Date().toISOString(),
+            withdrawnAmount: Number(req.eligibleAmount),
+            withdrawnMode: disburseModeInput,
+            withdrawnRef: payoutRefNo,
+          })
+        }).catch(err => console.warn('Could not sync chit disbursal via FinancialService:', err));
+      }
       const targetId = patchedCust?.mongoId || patchedCust?.customerCode || req.customerId;
       if (targetId && patchedCust) {
         fetchClient(`/customers/${targetId}`, {

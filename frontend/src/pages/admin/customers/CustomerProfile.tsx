@@ -14,6 +14,11 @@ import { printCashReceipt } from '../../../utils/receiptPrinter';
 import { downloadPassbookPDF } from '../../../utils/passbookPrinter';
 import { calculateFixedPlanSchedule } from '../../../utils/chitCalculations';
 import {
+  buildCustomerChitSchedule,
+  type CustomerChitScheduleSummary,
+  type DueInstallmentRow,
+} from '../../../utils/customerChitSchedule';
+import {
   getStoredBankAccounts,
   getStoredBankAssignments,
   assignBankToCustomer,
@@ -88,6 +93,7 @@ export const CustomerProfile = () => {
   const [editNameInput, setEditNameInput] = useState('');
   const [isUpdatingName, setIsUpdatingName] = useState(false);
   const [nameUpdateSuccess, setNameUpdateSuccess] = useState<string | null>(null);
+  const [isOverdueModalOpen, setIsOverdueModalOpen] = useState(false);
 
   const resolveRealGroupName = (ch: any) => {
     if (ch.groupName && !ch.groupName.startsWith('CG-')) return ch.groupName;
@@ -213,8 +219,8 @@ export const CustomerProfile = () => {
           const alreadyInMemberships = memberships.some((m: any) =>
             (m.chitId && m.chitId === resolvedChitId) ||
             ((m.customerId === targetId || (phone && (m.mobile === phone || m.phone === phone))) &&
-            (m.groupId === gId || m.groupName === gId) &&
-            isSameTicket(m.ticketNumber, tNum))
+              (m.groupId === gId || m.groupName === gId) &&
+              isSameTicket(m.ticketNumber, tNum))
           );
 
           if (!alreadyInMemberships) {
@@ -245,7 +251,7 @@ export const CustomerProfile = () => {
               const alreadyInGroup = enrolled.some((em: any) =>
                 (em.chitId && em.chitId === resolvedChitId) ||
                 ((em.customerId === targetId || (phone && (em.mobile === phone || em.phone === phone))) &&
-                isSameTicket(em.ticketNumber, tNum))
+                  isSameTicket(em.ticketNumber, tNum))
               );
               if (!alreadyInGroup) {
                 enrolled.push({
@@ -731,7 +737,7 @@ export const CustomerProfile = () => {
     syncDeletedTombstonesFromBackend()
       .then(() => syncReceiptsWithBackend())
       .then(() => loadCustomer())
-      .catch(() => {});
+      .catch(() => { });
     window.addEventListener('storage', loadCustomer);
     window.addEventListener('ledgerSync', loadCustomer);
     const interval = setInterval(loadCustomer, 4000);
@@ -841,23 +847,42 @@ export const CustomerProfile = () => {
     const amount = Number(withdrawAmount);
     const payoutRefNo = withdrawRef.trim() || `DISB-${Date.now().toString().slice(-6)}`;
     const chitVal = Number(selectedChitForWithdraw.chitValue || selectedChitForWithdraw.amount || 100000);
-    const fixedDetails = calculateFixedPlanSchedule(chitVal, 20);
-    const nextMonthRow = fixedDetails.schedule.find(r => r.month === withdrawMonth + 1);
-    const baseInstallment = nextMonthRow?.due || Math.round(chitVal / 20);
-    const postInstallment = baseInstallment + Math.round((chitVal * 0.01) / 20);
+    const duration = Number(selectedChitForWithdraw.durationMonths || selectedChitForWithdraw.duration || selectedChitForWithdraw.months || 20);
+    const postInterestPct = Number(selectedChitForWithdraw.postDrawInterestPct ?? 1);
+    const isFixedScheme = String(selectedChitForWithdraw.scheme || selectedChitForWithdraw.groupId || '').toLowerCase().includes('fix');
+    const fixedDetails = isFixedScheme ? calculateFixedPlanSchedule(chitVal, duration) : null;
+    const nextMonthRow = fixedDetails?.schedule.find(r => r.month === Math.min(duration, withdrawMonth + 1));
+    const configuredMonthly = Number(selectedChitForWithdraw.monthlyInstallment || 0);
+    const baseInstallment = (isFixedScheme ? nextMonthRow?.due : (configuredMonthly > 0 && selectedChitForWithdraw.useConfiguredInstallment ? configuredMonthly : 0)) || Math.round(chitVal / duration);
+    const postInstallment = baseInstallment + Math.round(chitVal * (postInterestPct / 100));
+
+    const targetChitId = String(selectedChitForWithdraw.chitId || selectedChitForWithdraw.id || '').trim();
+    const doesMatchTargetChit = (c: any) => {
+      const cChitId = String(c.chitId || c.id || '').trim();
+      if (isRealChitId(targetChitId) && isRealChitId(cChitId)) {
+        return cChitId === targetChitId;
+      }
+      return (
+        c.groupId === selectedChitForWithdraw.groupId &&
+        isSameTicket(c.ticketNumber, selectedChitForWithdraw.ticketNumber)
+      );
+    };
 
     // 1. Update customer chits
     const updatedChits = customer.chits.map((c: any) => {
-      if (c.groupId === selectedChitForWithdraw.groupId) {
+      if (doesMatchTargetChit(c)) {
         return {
           ...c,
           isWithdrawn: true,
           withdrawnAmount: amount,
           withdrawnAt: new Date().toISOString(),
           payoutMode: withdrawMode,
+          withdrawnMode: withdrawMode,
           payoutRef: payoutRefNo,
+          withdrawnRef: payoutRefNo,
           disbursedMonth: withdrawMonth,
           postInstallmentDue: postInstallment,
+          postDrawInterestPct: postInterestPct,
           status: 'Withdrawn'
         };
       }
@@ -971,8 +996,22 @@ export const CustomerProfile = () => {
       console.warn('Could not dispatch prize disbursal notification:', notifErr);
     }
 
-    // 6. Sync to backend MongoDB
+    // 6. Sync to backend MongoDB & unified FinancialService
     const targetMongoId = customer.mongoId || customer.id || id;
+    if (isRealChitId(targetChitId)) {
+      fetchClient(`/financials/chits/${encodeURIComponent(targetChitId)}/withdrawal`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          isWithdrawn: true,
+          disbursedMonth: withdrawMonth,
+          withdrawnAt: new Date().toISOString(),
+          withdrawnAmount: amount,
+          withdrawnMode: withdrawMode,
+          withdrawnRef: payoutRefNo,
+          postDrawInterestPct: postInterestPct,
+        })
+      }).catch(err => console.warn('Could not sync chit withdrawal via FinancialService:', err));
+    }
     if (targetMongoId) {
       fetchClient(`/customers/${targetMongoId}`, {
         method: 'PATCH',
@@ -988,7 +1027,7 @@ export const CustomerProfile = () => {
     setTimeout(() => setDisbursalSuccessMsg(null), 5000);
   };
 
-  const handleReceivePayment = () => {
+  const handleReceivePayment = async () => {
     if (isSubmittingPaymentRef.current) return;
     if (!paymentAmount || isNaN(Number(paymentAmount)) || !customer) return;
 
@@ -996,8 +1035,10 @@ export const CustomerProfile = () => {
 
     try {
       const amount = Number(paymentAmount);
-      const txnDate = paymentDate ? new Date(paymentDate).toISOString() : new Date().toISOString();
-      const txnId = paymentReceiptNo.trim() || ('REC-' + Math.floor(100000 + Math.random() * 900000));
+      const txnDate = paymentDate
+        ? new Date(paymentDate.includes('T') ? paymentDate : `${paymentDate}T12:00:00`).toISOString()
+        : new Date().toISOString();
+      const txnId = paymentReceiptNo.trim() || (`REC-${Date.now().toString().slice(-6)}-${Math.floor(10 + Math.random() * 90)}`);
 
       // Resolve the exact target chit
       const targetChit = (customer.chits || []).find((c: any, idx: number) => {
@@ -1019,6 +1060,8 @@ export const CustomerProfile = () => {
       const ledger = JSON.parse(localStorage.getItem('ledgerTransactions') || '[]');
       const newTxn = {
         id: txnId,
+        receiptNo: txnId,
+        syncedToMongo: false,
         date: txnDate,
         reference: `${customer.id || displayId} / ${groupRef}`,
         description: `Installment Payment - ${targetMonthStr} (${paymentMode})${paymentRemarks ? ' - ' + paymentRemarks : ''}`,
@@ -1143,7 +1186,7 @@ export const CustomerProfile = () => {
       // Sync to backend MongoDB
       const targetMongoId = customer.mongoId || customer.id || id;
       if (targetMongoId) {
-        fetchClient(`/customers/${targetMongoId}`, {
+        await fetchClient(`/customers/${targetMongoId}`, {
           method: 'PATCH',
           body: JSON.stringify({
             totalPaid: newTotalPaid,
@@ -1153,24 +1196,32 @@ export const CustomerProfile = () => {
         }).catch(err => console.warn('Could not sync payment to MongoDB:', err));
       }
 
-      fetchClient('/receipts', {
-        method: 'POST',
-        body: JSON.stringify({
-          receiptNo: txnId,
-          customerId: displayId,
-          customerName: displayName,
-          chitGroup: targetGroupName,
-          groupName: targetGroupName,
-          chitId: targetChitId || undefined,
-          ticketNumber: String(targetTicket || ''),
-          scheme: targetChit?.scheme || 'Regular',
-          monthNumber: String(paymentMonth || 1),
-          amount,
-          paymentMode,
-          referenceNo: paymentReceiptNo.trim() || txnId,
-          skipCustomerUpdate: true
-        })
-      }).catch(() => {});
+      try {
+        await fetchClient('/receipts', {
+          method: 'POST',
+          body: JSON.stringify({
+            receiptNo: txnId,
+            customerId: displayId,
+            customerName: displayName,
+            chitGroup: targetGroupName,
+            groupName: targetGroupName,
+            chitId: targetChitId || undefined,
+            ticketNumber: String(targetTicket || ''),
+            scheme: targetChit?.scheme || 'Regular',
+            monthNumber: String(paymentMonth || 1),
+            amount,
+            paymentMode,
+            referenceNo: paymentReceiptNo.trim() || txnId,
+            receiptDate: txnDate,
+            skipCustomerUpdate: true
+          })
+        });
+        const latestLedger = JSON.parse(localStorage.getItem('ledgerTransactions') || '[]');
+        localStorage.setItem(
+          'ledgerTransactions',
+          JSON.stringify(latestLedger.map((x: any) => (x.id === txnId ? { ...x, syncedToMongo: true } : x)))
+        );
+      } catch { }
 
       window.dispatchEvent(new Event('storage'));
       setIsPaymentModalOpen(false);
@@ -1247,7 +1298,7 @@ export const CustomerProfile = () => {
         (c.id === customer.id || c.customerCode === customer.customerCode || (customer.mongoId && c.mongoId === customer.mongoId))
           ? updatedCustomer : c
       )));
-    } catch {}
+    } catch { }
 
     try {
       const groups = JSON.parse(localStorage.getItem('mockChitGroups') || '[]');
@@ -1267,7 +1318,7 @@ export const CustomerProfile = () => {
         }
         return g;
       })));
-    } catch {}
+    } catch { }
 
     try {
       const memberships = JSON.parse(localStorage.getItem('chitGroupMemberships') || '[]');
@@ -1277,7 +1328,7 @@ export const CustomerProfile = () => {
         if (!sameCust) return true;
         return !isTargetSeat(mem, true);
       })));
-    } catch {}
+    } catch { }
 
     try {
       const seats = JSON.parse(localStorage.getItem('deletedMemberSeats') || '[]');
@@ -1291,7 +1342,7 @@ export const CustomerProfile = () => {
         scheme: targetScheme,
         deletedAt: new Date().toISOString()
       }]));
-    } catch {}
+    } catch { }
 
     const targetMongoId = customer.mongoId || customer.id || customer.customerCode || id;
     purgePaymentsForSeat({
@@ -1357,7 +1408,7 @@ export const CustomerProfile = () => {
       localStorage.setItem('mockCustomers', JSON.stringify(custs.map((c: any) =>
         (c.id === displayId || c.mongoId === displayId || c.customerCode === displayId) ? updatedCustomer : c
       )));
-    } catch {}
+    } catch { }
 
     const targetMongoId = customer.mongoId || customer.id || id;
     if (targetMongoId) {
@@ -1368,7 +1419,7 @@ export const CustomerProfile = () => {
           pending: updatedCustomer.pending,
           chits: updatedCustomer.chits
         })
-      }).catch(() => {});
+      }).catch(() => { });
     }
 
     try {
@@ -1376,11 +1427,11 @@ export const CustomerProfile = () => {
       if (txn.id && !prevDel.includes(String(txn.id))) {
         localStorage.setItem('deletedReceiptIds', JSON.stringify([...prevDel, String(txn.id)]));
       }
-    } catch {}
+    } catch { }
 
     fetchClient(`/receipts/${encodeURIComponent(txn.id)}?skipCustomerUpdate=true`, {
       method: 'DELETE'
-    }).catch(() => {});
+    }).catch(() => { });
 
     window.dispatchEvent(new Event('storage'));
     setPaymentSuccessToast(`Payment receipt ${txn.id} deleted and balance adjusted cleanly.`);
@@ -1489,7 +1540,7 @@ export const CustomerProfile = () => {
   };
 
   // Save edited transaction
-  const handleSaveEditTxn = () => {
+  const handleSaveEditTxn = async () => {
     if (!editingTxn) return;
     const newAmount = Number(editTxnAmount);
     if (isNaN(newAmount) || newAmount <= 0) {
@@ -1500,6 +1551,11 @@ export const CustomerProfile = () => {
     const oldAmount = Number(editingTxn.amount) || 0;
     const delta = newAmount - oldAmount;
     const isCredit = editingTxn.type === 'CREDIT';
+    const resolvedEditIsoDate = editTxnDate
+      ? new Date(editTxnDate.includes('T') ? editTxnDate : `${editTxnDate}T12:00:00`).toISOString()
+      : new Date().toISOString();
+    const descMonthMatch = editTxnDesc.match(/Month\s+(\d+)/i);
+    const resolvedMonthNum = descMonthMatch ? Number(descMonthMatch[1]) : Number(editingTxn.monthNumber || editingTxn.month || 1);
 
     // 1. Update ledgerTransactions in localStorage
     const ledger = JSON.parse(localStorage.getItem('ledgerTransactions') || '[]');
@@ -1514,7 +1570,9 @@ export const CustomerProfile = () => {
           ...t,
           amount: newAmount,
           description: updatedDesc,
-          date: new Date(editTxnDate).toISOString(),
+          date: resolvedEditIsoDate,
+          month: resolvedMonthNum,
+          monthNumber: resolvedMonthNum,
           paymentMode: editTxnMode,
         };
       }
@@ -1558,22 +1616,25 @@ export const CustomerProfile = () => {
       // Sync to MongoDB if applicable
       const targetMongoId = customer.mongoId || customer.id || id;
       if (targetMongoId) {
-        fetchClient(`/customers/${targetMongoId}`, {
+        await fetchClient(`/customers/${targetMongoId}`, {
           method: 'PATCH',
           body: JSON.stringify({
             totalPaid: updatedCustomer.totalPaid,
-            withdrawnAmount: updatedCustomer.withdrawnAmount
+            withdrawnAmount: updatedCustomer.withdrawnAmount,
+            chits: updatedCustomer.chits
           })
         }).catch(err => console.warn('Could not sync customer payment edit to MongoDB:', err));
       }
-      fetchClient(`/receipts/${encodeURIComponent(editingTxn.id)}`, {
+      await fetchClient(`/receipts/${encodeURIComponent(editingTxn.id)}`, {
         method: 'PATCH',
         body: JSON.stringify({
           amount: newAmount,
           paymentMethod: editTxnMode,
+          monthNumber: String(resolvedMonthNum),
+          receiptDate: resolvedEditIsoDate,
           skipCustomerUpdate: true
         })
-      }).catch(() => {});
+      }).catch(() => { });
     }
 
     // 3. Dispatch system notification for audit trail
@@ -1673,17 +1734,49 @@ export const CustomerProfile = () => {
       allRecentActivity.filter((a: any) => a.type === 'debit').reduce((s: number, a: any) => s + (Number(a.amount) || 0), 0)
     );
 
-  // Pending Dues: scoped vs overall
-  // Calculate dynamic pending by comparing due installment against verified payments received
+  // Schedule-driven KPIs across scoped chits (consistent with CustomerChitScheduleScreen & backend FinancialService)
+  const scopedScheduleSummaries: CustomerChitScheduleSummary[] = (() => {
+    if (!customer) return [];
+    const ledger = JSON.parse(localStorage.getItem('ledgerTransactions') || '[]');
+    const allGroups = JSON.parse(localStorage.getItem('mockChitGroups') || '[]');
+    return scopedChits.map((ch: any) => {
+      const matchedGrp = allGroups.find((g: any) =>
+        (ch.groupId && (g.id === ch.groupId || g.code === ch.groupId)) ||
+        (ch.groupName && (g.name === ch.groupName || g.id === ch.groupName))
+      );
+      return buildCustomerChitSchedule({
+        customer,
+        chit: ch,
+        group: matchedGrp,
+        ledgerTransactions: ledger,
+      });
+    });
+  })();
+
+  const scopedTotalPayable = scopedScheduleSummaries.reduce((s, r) => s + r.totalDueAmount, 0);
+  const scopedSchedulePaid = scopedScheduleSummaries.reduce((s, r) => s + r.totalPaidAmount, 0);
+  const scopedTotalOverdue = scopedScheduleSummaries.reduce((s, r) => s + r.totalOverdueAmount, 0);
+  const scopedOverdueMonthsCount = scopedScheduleSummaries.reduce((s, r) => s + r.overdueMonthsCount, 0);
+  const scopedOverdueBreakdown: Array<{
+    summary: CustomerChitScheduleSummary;
+    row: DueInstallmentRow;
+  }> = scopedScheduleSummaries.flatMap((summary) =>
+    summary.schedule
+      .filter((r) => r.status === 'OVERDUE' && r.outstandingDue > 0)
+      .map((row) => ({ summary, row }))
+  );
+
+  // Remaining balance: sum of remainingBalanceDue across all scoped schedules (fallback to legacy if no schedules)
   const scopedPending = (() => {
-    if (selectedGroupScope && selectedGroupScope !== 'ALL') {
-      const totalExpectedDue = scopedChits.reduce((sum: number, ch: any) => sum + Number(ch.monthlyInstallment || 5000), 0);
-      const remainingDue = Math.max(0, totalExpectedDue - scopedLedgerTotalPaid);
-      return remainingDue;
+    if (scopedScheduleSummaries.length > 0) {
+      return scopedScheduleSummaries.reduce((sum, r) => sum + r.remainingBalanceDue, 0);
     }
-    const totalExpectedDueAll = (customer?.chits || []).reduce((sum: number, ch: any) => sum + Number(ch.monthlyInstallment || 5000), 0);
-    const overallRemaining = Math.max(0, totalExpectedDueAll - overallLedgerTotalPaid);
-    return customer?.pending !== undefined ? Math.min(customer.pending, overallRemaining) : overallRemaining;
+    if (selectedGroupScope && selectedGroupScope !== 'ALL') {
+      const totalExpectedDue = scopedChits.reduce((sum: number, ch: any) => sum + Number(ch.monthlyInstallment || 5000) * Number(ch.durationMonths || ch.duration || 20), 0);
+      return Math.max(0, totalExpectedDue - scopedLedgerTotalPaid);
+    }
+    const totalExpectedDueAll = (customer?.chits || []).reduce((sum: number, ch: any) => sum + Number(ch.monthlyInstallment || 5000) * Number(ch.durationMonths || ch.duration || 20), 0);
+    return Math.max(0, totalExpectedDueAll - overallLedgerTotalPaid);
   })();
 
 
@@ -2151,7 +2244,7 @@ export const CustomerProfile = () => {
             )}
 
             {/* KPI Cards */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-3.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3.5">
               <div className="bg-white p-5 rounded-xl shadow-sm border border-neutral-200 relative overflow-hidden group">
                 <div className="absolute right-0 top-0 w-20 h-20 bg-gradient-to-bl from-primary-50 to-transparent opacity-50 rounded-bl-full transform group-hover:scale-110 transition-transform duration-500"></div>
                 <div className="flex items-center justify-between mb-3">
@@ -2162,11 +2255,16 @@ export const CustomerProfile = () => {
                 <p className="text-xs font-bold text-neutral-500 uppercase tracking-wider mb-1">
                   {selectedGroupScope && selectedGroupScope !== 'ALL' ? 'Group Scheme' : 'Active Chits'}
                 </p>
-                <h4 className="text-2xl font-bold text-neutral-900">
+                <h4 className="text-xl font-bold text-neutral-900">
                   {selectedGroupScope && selectedGroupScope !== 'ALL'
                     ? (scopedChits[0]?.scheme || 'Chit Plan')
                     : displayActiveChitsCount}
                 </h4>
+                {scopedTotalPayable > 0 && (
+                  <p className="text-[11px] text-neutral-500 font-semibold mt-1">
+                    Payable: {formatCurrency(scopedTotalPayable)}
+                  </p>
+                )}
               </div>
 
               <div className="bg-white p-5 rounded-xl shadow-sm border border-neutral-200 relative overflow-hidden group">
@@ -2179,28 +2277,56 @@ export const CustomerProfile = () => {
                 <p className="text-xs font-bold text-neutral-500 uppercase tracking-wider mb-1">
                   {selectedGroupScope && selectedGroupScope !== 'ALL' ? `${selectedGroupScope} Paid` : 'Total Paid'}
                 </p>
-                <h4 className="text-2xl font-bold text-neutral-900">{formatCurrency(displayTotalPaid)}</h4>
+                <h4 className="text-xl font-bold text-neutral-900">
+                  {formatCurrency(scopedSchedulePaid > 0 ? scopedSchedulePaid : displayTotalPaid)}
+                </h4>
               </div>
 
-              <div className={cn("bg-white p-5 rounded-xl shadow-sm border relative overflow-hidden group transition-all", scopedPending > 0 ? "border-danger-200" : "border-emerald-200")}>
-                <div className={cn("absolute right-0 top-0 w-20 h-20 bg-gradient-to-bl to-transparent opacity-50 rounded-bl-full transform group-hover:scale-110 transition-transform duration-500", scopedPending > 0 ? "from-danger-100" : "from-emerald-50")}></div>
+              <div className={cn("bg-white p-5 rounded-xl shadow-sm border relative overflow-hidden group transition-all", scopedPending > 0 ? "border-amber-200" : "border-emerald-200")}>
+                <div className={cn("absolute right-0 top-0 w-20 h-20 bg-gradient-to-bl to-transparent opacity-50 rounded-bl-full transform group-hover:scale-110 transition-transform duration-500", scopedPending > 0 ? "from-amber-100" : "from-emerald-50")}></div>
                 <div className="flex items-center justify-between mb-3">
-                  <div className={cn("p-2 rounded-lg", scopedPending > 0 ? "bg-danger-light text-danger" : "bg-emerald-50 text-emerald-600")}>
-                    {scopedPending > 0 ? <AlertCircle className="w-5 h-5" /> : <CheckCircle2 className="w-5 h-5" />}
+                  <div className={cn("p-2 rounded-lg", scopedPending > 0 ? "bg-amber-50 text-amber-700" : "bg-emerald-50 text-emerald-600")}>
+                    {scopedPending > 0 ? <Clock className="w-5 h-5" /> : <CheckCircle2 className="w-5 h-5" />}
                   </div>
                   {scopedPending > 0 ? (
-                    <span className="text-[10px] font-bold bg-danger-light text-danger px-2 py-0.5 rounded-full border border-danger-200">Due</span>
+                    <span className="text-[10px] font-bold bg-amber-50 text-amber-700 px-2 py-0.5 rounded-full border border-amber-200">Remaining</span>
                   ) : (
                     <span className="text-[10px] font-bold bg-emerald-50 text-emerald-700 px-2 py-0.5 rounded-full border border-emerald-200">All Paid</span>
                   )}
                 </div>
                 <p className="text-xs font-bold text-neutral-500 uppercase tracking-wider mb-1">
-                  {selectedGroupScope && selectedGroupScope !== 'ALL' ? `${selectedGroupScope} Pending` : 'Total Pending'}
+                  {selectedGroupScope && selectedGroupScope !== 'ALL' ? `${selectedGroupScope} Balance` : 'Remaining Balance'}
                 </p>
-                <h4 className={cn("text-2xl font-bold", scopedPending > 0 ? "text-danger" : "text-emerald-700")}>
+                <h4 className={cn("text-xl font-bold", scopedPending > 0 ? "text-amber-800" : "text-emerald-700")}>
                   {formatCurrency(scopedPending)}
                 </h4>
               </div>
+
+              <button
+                type="button"
+                onClick={() => setIsOverdueModalOpen(true)}
+                className={cn(
+                  "text-left bg-white p-5 rounded-xl shadow-sm border relative overflow-hidden group transition-all cursor-pointer hover:shadow-md",
+                  scopedTotalOverdue > 0 ? "border-rose-300 bg-rose-50/40" : "border-emerald-200"
+                )}
+                title="Click to inspect month-wise overdue breakdown"
+              >
+                <div className="flex items-center justify-between mb-3">
+                  <div className={cn("p-2 rounded-lg", scopedTotalOverdue > 0 ? "bg-rose-100 text-rose-700" : "bg-emerald-50 text-emerald-600")}>
+                    <AlertCircle className="w-5 h-5" />
+                  </div>
+                  <span className={cn("text-[10px] font-bold px-2 py-0.5 rounded-full border", scopedTotalOverdue > 0 ? "bg-rose-100 text-rose-800 border-rose-300" : "bg-emerald-50 text-emerald-700 border-emerald-200")}>
+                    {scopedOverdueMonthsCount > 0 ? `${scopedOverdueMonthsCount} Mo Overdue` : 'On Track'}
+                  </span>
+                </div>
+                <p className="text-xs font-bold text-rose-700 uppercase tracking-wider mb-1">Total Overdue</p>
+                <h4 className={cn("text-xl font-bold", scopedTotalOverdue > 0 ? "text-rose-700" : "text-emerald-700")}>
+                  {formatCurrency(scopedTotalOverdue)}
+                </h4>
+                <p className="text-[10px] font-semibold text-rose-600 mt-1 underline">
+                  {scopedOverdueMonthsCount > 0 ? 'View month-wise breakdown' : 'No overdue installments'}
+                </p>
+              </button>
 
               <div className="bg-white p-5 rounded-xl shadow-sm border border-amber-200 relative overflow-hidden group">
                 <div className="absolute right-0 top-0 w-20 h-20 bg-gradient-to-bl from-amber-50 to-transparent opacity-50 rounded-bl-full transform group-hover:scale-110 transition-transform duration-500"></div>
@@ -2215,7 +2341,7 @@ export const CustomerProfile = () => {
                 <p className="text-xs font-bold text-amber-700 uppercase tracking-wider mb-1">
                   {selectedGroupScope && selectedGroupScope !== 'ALL' ? `${selectedGroupScope} Withdrawn` : 'Total Withdrawn'}
                 </p>
-                <h4 className="text-2xl font-bold text-amber-900">{formatCurrency(displayTotalWithdrawn)}</h4>
+                <h4 className="text-xl font-bold text-amber-900">{formatCurrency(displayTotalWithdrawn)}</h4>
               </div>
 
               <div className="bg-white p-5 rounded-xl shadow-sm border border-neutral-200 relative overflow-hidden group">
@@ -2226,7 +2352,7 @@ export const CustomerProfile = () => {
                   </div>
                 </div>
                 <p className="text-xs font-bold text-neutral-500 uppercase tracking-wider mb-1">Total Referrals</p>
-                <h4 className="text-2xl font-bold text-neutral-900">{referralCount}</h4>
+                <h4 className="text-xl font-bold text-neutral-900">{referralCount}</h4>
               </div>
             </div>
 
@@ -2931,29 +3057,29 @@ export const CustomerProfile = () => {
                 <select
                   className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary-600 bg-white font-medium text-slate-800"
                   value={selectedChitForPayment}
-                    onChange={(e) => {
-                      const chosen = e.target.value;
-                      setSelectedChitForPayment(chosen);
-                      const chit = (customer?.chits || []).find((c: any, idx: number) => {
-                        const chitKey = c.chitId || c.id || `${c.groupId}_${c.ticketNumber || idx}`;
-                        return chitKey === chosen || c.id === chosen || c.groupId === chosen;
-                      });
-                      if (chit && chit.monthlyInstallment) {
-                        setPaymentAmount(chit.monthlyInstallment.toString());
-                      }
-                    }}
-                    required
-                  >
-                    {(customer?.chits || []).map((c: any, idx: number) => {
+                  onChange={(e) => {
+                    const chosen = e.target.value;
+                    setSelectedChitForPayment(chosen);
+                    const chit = (customer?.chits || []).find((c: any, idx: number) => {
                       const chitKey = c.chitId || c.id || `${c.groupId}_${c.ticketNumber || idx}`;
-                      const dur = Number(c.duration || c.months || 20);
-                      const monthly = Number(c.monthlyInstallment || (c.chitValue ? Math.round(c.chitValue / dur) : 5000));
-                      return (
-                        <option key={chitKey} value={chitKey}>
-                          Ticket #{String(c.ticketNumber || (idx + 1)).replace(/^#+/, '')} — {c.groupName || c.groupId} ({c.scheme || 'Regular'} · {formatCurrency(monthly)}/mo)
-                        </option>
-                      );
-                    })}
+                      return chitKey === chosen || c.id === chosen || c.groupId === chosen;
+                    });
+                    if (chit && chit.monthlyInstallment) {
+                      setPaymentAmount(chit.monthlyInstallment.toString());
+                    }
+                  }}
+                  required
+                >
+                  {(customer?.chits || []).map((c: any, idx: number) => {
+                    const chitKey = c.chitId || c.id || `${c.groupId}_${c.ticketNumber || idx}`;
+                    const dur = Number(c.duration || c.months || 20);
+                    const monthly = Number(c.monthlyInstallment || (c.chitValue ? Math.round(c.chitValue / dur) : 5000));
+                    return (
+                      <option key={chitKey} value={chitKey}>
+                        Ticket #{String(c.ticketNumber || (idx + 1)).replace(/^#+/, '')} — {c.groupName || c.groupId} ({c.scheme || 'Regular'} · {formatCurrency(monthly)}/mo)
+                      </option>
+                    );
+                  })}
                   {(!customer?.chits || customer.chits.length === 0) && (
                     <option value="">-- General Account Payment --</option>
                   )}
@@ -3143,11 +3269,17 @@ export const CustomerProfile = () => {
               {/* Dynamic Month Payout & Post-Disbursal Calculation Box */}
               {(() => {
                 const chitVal = Number(selectedChitForWithdraw.chitValue || selectedChitForWithdraw.amount || 100000);
-                const fixedSchedule = calculateFixedPlanSchedule(chitVal, 20);
-                const monthRow = fixedSchedule.schedule.find(r => r.month === withdrawMonth);
-                const nextMonthRow = fixedSchedule.schedule.find(r => r.month === Math.min(20, withdrawMonth + 1));
-                const standardInstallment = nextMonthRow?.due || Math.round(chitVal / 20);
-                const postInstallment = standardInstallment + Math.round((chitVal * 0.01) / 20);
+                const duration = Number(selectedChitForWithdraw.durationMonths || selectedChitForWithdraw.duration || selectedChitForWithdraw.months || 20);
+                const postInterestPct = Number(selectedChitForWithdraw.postDrawInterestPct ?? 1);
+                const isFixedScheme = String(selectedChitForWithdraw.scheme || selectedChitForWithdraw.groupId || '').toLowerCase().includes('fix');
+                const fixedSchedule = isFixedScheme ? calculateFixedPlanSchedule(chitVal, duration) : null;
+                const monthRow = fixedSchedule?.schedule.find(r => r.month === withdrawMonth);
+                const nextMonthRow = fixedSchedule?.schedule.find(r => r.month === Math.min(duration, withdrawMonth + 1));
+                const configuredMonthly = Number(selectedChitForWithdraw.monthlyInstallment || 0);
+                const standardInstallment = (isFixedScheme ? nextMonthRow?.due : (configuredMonthly > 0 && selectedChitForWithdraw.useConfiguredInstallment ? configuredMonthly : 0)) || Math.round(chitVal / duration);
+                const postInterestAmt = Math.round(chitVal * (postInterestPct / 100));
+                const postInstallment = standardInstallment + postInterestAmt;
+                const defaultEligible = Math.round(chitVal * (1 - Number(selectedChitForWithdraw.foremanCommissionPct ?? 5) / 100));
 
                 if (withdrawMonth === 1) {
                   return (
@@ -3168,10 +3300,12 @@ export const CustomerProfile = () => {
                     <div className="flex justify-between items-center">
                       <span className="font-semibold text-blue-900">Available Prize for Month {withdrawMonth}:</span>
                       <span className="font-black text-sm text-blue-950">
-                        {formatCurrency(monthRow?.payout || Number(withdrawAmount) || 0)}
-                        <span className="text-[11px] font-semibold text-blue-700 ml-1">
-                          ({((monthRow?.payoutPct || 0.70) * 100).toFixed(0)}%)
-                        </span>
+                        {formatCurrency(monthRow?.payout || Number(withdrawAmount) || defaultEligible)}
+                        {monthRow?.payoutPct && (
+                          <span className="text-[11px] font-semibold text-blue-700 ml-1">
+                            ({(monthRow.payoutPct * 100).toFixed(0)}%)
+                          </span>
+                        )}
                       </span>
                     </div>
                     <div className="flex justify-between items-center border-t border-blue-200/60 pt-2 text-neutral-700">
@@ -3181,7 +3315,7 @@ export const CustomerProfile = () => {
                       </span>
                     </div>
                     <p className="text-[11px] text-blue-800 italic leading-snug">
-                      *From Month {withdrawMonth + 1} to Month 20, member pays {formatCurrency(postInstallment)}/month (includes base installment + 1% prized member fee).
+                      *From Month {withdrawMonth + 1} to Month {duration}, member pays {formatCurrency(postInstallment)}/month (₹{standardInstallment.toLocaleString('en-IN')} base + ₹{postInterestAmt.toLocaleString('en-IN')} ({postInterestPct}% fee)).
                     </p>
                   </div>
                 );
@@ -3639,6 +3773,86 @@ export const CustomerProfile = () => {
           </div>
         </div>
       )}
+      {/* Month-Wise Overdue Breakdown Modal */}
+      {isOverdueModalOpen && (
+        <div className="fixed inset-0 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4 z-50">
+          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-4xl max-h-[85vh] flex flex-col overflow-hidden border border-rose-200">
+            <div className="px-6 py-4 bg-rose-50 border-b border-rose-100 flex items-center justify-between">
+              <div>
+                <h3 className="text-base font-bold text-rose-950 flex items-center gap-2">
+                  <AlertCircle className="w-5 h-5 text-rose-600" />
+                  Month-Wise Overdue Breakdown — {displayName}
+                </h3>
+                <p className="text-xs text-rose-700 mt-0.5">
+                  {scopedOverdueMonthsCount} overdue installment{scopedOverdueMonthsCount === 1 ? '' : 's'} totaling {formatCurrency(scopedTotalOverdue)}. Click any month row to inspect or record its payment.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsOverdueModalOpen(false)}
+                className="text-rose-600 hover:bg-rose-100 p-1.5 rounded-lg font-bold"
+              >
+                ✕
+              </button>
+            </div>
+            <div className="overflow-y-auto flex-1 p-5">
+              {scopedOverdueBreakdown.length === 0 ? (
+                <div className="py-12 text-center text-sm text-emerald-700 font-semibold">
+                  All past due installments for this scope are settled!
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="min-w-full divide-y divide-slate-200 text-xs">
+                    <thead className="bg-slate-50">
+                      <tr>
+                        <th className="px-3 py-2.5 text-left font-bold text-slate-600">Chit Group / Plan</th>
+                        <th className="px-3 py-2.5 text-left font-bold text-slate-600">Month</th>
+                        <th className="px-3 py-2.5 text-left font-bold text-slate-600">Due Date</th>
+                        <th className="px-3 py-2.5 text-right font-bold text-slate-600">Original</th>
+                        <th className="px-3 py-2.5 text-right font-bold text-slate-600">Interest</th>
+                        <th className="px-3 py-2.5 text-right font-bold text-slate-600">Paid</th>
+                        <th className="px-3 py-2.5 text-right font-bold text-rose-700">Outstanding</th>
+                        <th className="px-3 py-2.5 text-center font-bold text-slate-600">Overdue</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {scopedOverdueBreakdown.map(({ summary, row }) => (
+                        <tr
+                          key={`${summary.chitId || summary.groupId}-${row.monthNumber}`}
+                          onClick={() => {
+                            setIsOverdueModalOpen(false);
+                            navigate(
+                              `/admin/customers/${displayId}/schedule?group=${encodeURIComponent(summary.groupId)}&ticket=${encodeURIComponent(summary.ticketNumber)}${summary.chitId ? `&chitId=${encodeURIComponent(summary.chitId)}` : ''}&openMonth=${row.monthNumber}`
+                            );
+                          }}
+                          className="hover:bg-rose-50/70 cursor-pointer transition-colors"
+                        >
+                          <td className="px-3 py-2.5">
+                            <p className="font-bold text-slate-900">{summary.groupName}</p>
+                            <p className="text-[11px] text-slate-500">{summary.scheme} (#{summary.ticketNumber})</p>
+                          </td>
+                          <td className="px-3 py-2.5 font-bold text-slate-900">M{row.monthNumber} · {row.monthName}</td>
+                          <td className="px-3 py-2.5 text-slate-600">{row.dueDate}</td>
+                          <td className="px-3 py-2.5 text-right font-medium">{formatCurrency(row.originalDue)}</td>
+                          <td className="px-3 py-2.5 text-right text-amber-700">{row.interestCharge > 0 ? `+${formatCurrency(row.interestCharge)}` : '—'}</td>
+                          <td className="px-3 py-2.5 text-right text-emerald-700 font-semibold">{formatCurrency(row.amountPaid)}</td>
+                          <td className="px-3 py-2.5 text-right font-black text-rose-700">{formatCurrency(row.outstandingDue)}</td>
+                          <td className="px-3 py-2.5 text-center">
+                            <span className="px-2 py-0.5 rounded-full bg-rose-100 text-rose-800 font-bold text-[10px]">
+                              {row.overdueDays || 1}d
+                            </span>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Edit Customer Name Modal */}
       {isEditNameModalOpen && (
         <div className="fixed inset-0 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4 z-50 animate-in fade-in duration-150">

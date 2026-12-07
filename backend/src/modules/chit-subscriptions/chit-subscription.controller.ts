@@ -3,6 +3,7 @@ import { ChitSubscription } from './chit-subscription.model';
 import { Customer } from '../customers/customer.model';
 import { ChitGroup } from '../chit-groups/chit-group.model';
 import { AuditService } from '../audit/audit.service';
+import { FinancialService } from '../financials/financial.service';
 
 export const generateUniqueChitId = (groupNameOrCode: string, ticketNumber?: any): string => {
   const prefix = String(groupNameOrCode || 'CHIT')
@@ -149,6 +150,9 @@ export class ChitSubscriptionController {
         afterData: newEmbedded,
         metadata: { customerCode: customer.customerCode, customerName: customer.fullName, groupName: resolvedGroupName },
       });
+
+      // Immediately generate all 1..durationMonths Installment documents in MongoDB
+      await FinancialService.syncAndComputeChit(sub).catch(() => {});
 
       res.status(201).json({ success: true, data: sub });
     } catch (error) {

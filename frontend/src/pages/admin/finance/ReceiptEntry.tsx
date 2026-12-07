@@ -248,7 +248,7 @@ export const ReceiptEntry = () => {
     }));
   };
 
-  const handleSave = () => {
+  const handleSave = async () => {
     if (!form.customerName || !form.receiptAmt || !form.receiptMode) {
       alert('Please fill Customer, Amount, and Payment Mode.');
       return;
@@ -258,13 +258,25 @@ export const ReceiptEntry = () => {
     const expectedNum = Number(form.expectedInstallment || paidNum);
     const isPartialPayment = expectedNum > 0 && paidNum < expectedNum;
     const balanceRemaining = Math.max(0, expectedNum - paidNum);
+    const resolvedDateIso = form.receiptDate
+      ? new Date(form.receiptDate.includes('T') ? form.receiptDate : `${form.receiptDate}T12:00:00`).toISOString()
+      : new Date().toISOString();
+    const resolvedMonthNum = Number(form.monthNumber) || 1;
+    const matchedCust = customersDB.find(c => c.id === form.customerId || c.mongoId === form.customerId);
+    const matchedChit = matchedCust?.chits?.find((ch: any) =>
+      ch.groupId === form.chitGroup || ch.groupName === form.chitGroup || ch.id === form.chitGroup
+    );
+    const resolvedChitId = matchedChit?.chitId || matchedChit?.id;
+    const resolvedTicket = matchedChit?.ticketNumber ? String(matchedChit.ticketNumber) : undefined;
+    const resolvedScheme = getGroupScheme(form.chitGroup);
 
     // 1. Save to master ledger with complete metadata
     const existing = JSON.parse(localStorage.getItem('ledgerTransactions') || '[]');
     const entry = {
       id: form.receiptNo,
       receiptNo: form.receiptNo,
-      date: new Date().toISOString(),
+      syncedToMongo: false,
+      date: resolvedDateIso,
       type: form.type === 'COLLECTION' ? 'CREDIT' : 'DEBIT',
       category: form.type === 'COLLECTION' ? 'INSTALLMENT' : 'DISBURSAL',
       amount: paidNum,
@@ -276,12 +288,17 @@ export const ReceiptEntry = () => {
       mobileNumber: form.mobileNumber,
       groupId: form.chitGroup,
       chitGroup: form.chitGroup,
-      monthNumber: form.monthNumber,
-      scheme: getGroupScheme(form.chitGroup),
-      reference: `${form.customerId} / ${form.chitGroup}`,
-      description: `${form.type === 'COLLECTION' ? 'Collection' : 'Disbursal'} - Month ${form.monthNumber || '—'}${isPartialPayment ? ` (Partial: ₹${balanceRemaining.toLocaleString('en-IN')} Pending)` : ''}`,
+      groupName: matchedChit?.groupName || form.chitGroup,
+      chitId: resolvedChitId || undefined,
+      ticketNumber: resolvedTicket,
+      month: resolvedMonthNum,
+      monthNumber: String(resolvedMonthNum),
+      scheme: resolvedScheme,
+      reference: `${form.customerId} / ${form.chitGroup}${resolvedTicket ? ` (Ticket #${resolvedTicket.replace(/^#+/, '')} · Month ${resolvedMonthNum})` : ''}`,
+      description: `${form.type === 'COLLECTION' ? 'Collection' : 'Disbursal'} - Month ${resolvedMonthNum}${isPartialPayment ? ` (Partial: ₹${balanceRemaining.toLocaleString('en-IN')} Pending)` : ''}`,
       collectedBy: form.executive || user?.name || 'Staff User',
       paymentMode: form.receiptMode,
+      referenceNo: form.referenceNo,
       status: 'VERIFIED'
     };
     localStorage.setItem('ledgerTransactions', JSON.stringify([entry, ...existing]));
@@ -389,7 +406,37 @@ export const ReceiptEntry = () => {
       console.warn('Could not update mockChitGroups:', gErr);
     }
 
-    // 6. Broadcast payment event across tabs/roles (Staff, Customer, Admin)
+    // 6. Sync directly to MongoDB backend (/receipts) so present & cross-device records persist
+    try {
+      await fetchClient('/receipts', {
+        method: 'POST',
+        body: JSON.stringify({
+          receiptNo: form.receiptNo,
+          customerId: form.customerId,
+          customerName: form.customerName,
+          chitGroup: form.chitGroup,
+          groupName: matchedChit?.groupName || form.chitGroup,
+          chitId: resolvedChitId || undefined,
+          ticketNumber: resolvedTicket,
+          scheme: resolvedScheme,
+          monthNumber: String(resolvedMonthNum),
+          amount: paidNum,
+          paymentMode: form.receiptMode,
+          referenceNo: form.referenceNo || form.receiptNo,
+          executive: form.executive || user?.name || 'Staff User',
+          receiptDate: resolvedDateIso,
+        })
+      });
+      const latestLedger = JSON.parse(localStorage.getItem('ledgerTransactions') || '[]');
+      localStorage.setItem(
+        'ledgerTransactions',
+        JSON.stringify(latestLedger.map((x: any) => (x.id === form.receiptNo ? { ...x, syncedToMongo: true } : x)))
+      );
+    } catch (err) {
+      console.warn('Could not sync receipt entry to MongoDB:', err);
+    }
+
+    // 7. Broadcast payment event across tabs/roles (Staff, Customer, Admin)
     notifyPaymentSync(entry);
     setSaved(true);
   };

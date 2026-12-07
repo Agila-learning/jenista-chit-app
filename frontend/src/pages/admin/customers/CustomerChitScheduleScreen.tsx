@@ -24,10 +24,13 @@ import {
 import { formatCurrency } from '../../../utils/format';
 import { printCashReceipt } from '../../../utils/receiptPrinter';
 import { useAuth } from '../../../store/AuthContext';
-import { 
-  buildCustomerChitSchedule, 
+import {
+  buildCustomerChitSchedule,
+  mapBackendFinancialsToSummary,
+  extractStrictMonthNumber,
   type CustomerChitScheduleSummary,
-  type DueInstallmentRow
+  type DueInstallmentRow,
+  type MonthPaymentRecord
 } from '../../../utils/customerChitSchedule';
 import { fetchClient } from '../../../api/client';
 import { resolveBankForPayment, generateUpiQrBadge, getStoredBankAccounts } from '../../../utils/bankAccountsData';
@@ -45,8 +48,26 @@ export const CustomerChitScheduleScreen = () => {
   const groupParam = searchParams.get('group') || searchParams.get('groupId') || searchParams.get('chitGroup') || '';
   const ticketParam = searchParams.get('ticket') || '';
   const chitIdParam = searchParams.get('chitId') || '';
+  const openMonthParam = Number(searchParams.get('openMonth') || 0);
   const [scheduleData, setScheduleData] = useState<CustomerChitScheduleSummary | null>(null);
   const [loading, setLoading] = useState(true);
+  const openMonthHandledRef = useRef(false);
+
+  // Overdue Breakdown & Month Payment Details Modal state
+  const [isOverdueModalOpen, setIsOverdueModalOpen] = useState(false);
+  const [selectedMonthForDetails, setSelectedMonthForDetails] = useState<DueInstallmentRow | null>(null);
+
+  // Prize Withdrawal / Agreement Recalculation Modal state
+  const [isWithdrawalModalOpen, setIsWithdrawalModalOpen] = useState(false);
+  const [wIsWithdrawn, setWIsWithdrawn] = useState(true);
+  const [wDisbursedMonth, setWDisbursedMonth] = useState(2);
+  const [wDate, setWDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [wAmount, setWAmount] = useState('');
+  const [wCommissionPct, setWCommissionPct] = useState('5');
+  const [wInterestPct, setWInterestPct] = useState('1');
+  const [wMode, setWMode] = useState('Bank Transfer');
+  const [wRef, setWRef] = useState('');
+  const [savingWithdrawal, setSavingWithdrawal] = useState(false);
 
   // Quick Payment Modal state
   const isSubmittingPaymentRef = useRef(false);
@@ -231,14 +252,43 @@ export const CustomerChitScheduleScreen = () => {
         }
       }
 
-      // 3. Build Schedule Summary
-      const summary = buildCustomerChitSchedule({
+      // 3. Build immediate local summary, then hydrate from authoritative backend financial engine
+      let summary = buildCustomerChitSchedule({
         customer: foundCustomer,
         chit: matchedChit,
         group: targetGroup
       });
 
+      try {
+        const lookupChitId = String(matchedChit?.chitId || matchedChit?.id || chitIdParam || 'resolve').trim() || 'resolve';
+        const qs = new URLSearchParams();
+        if (foundCustomer?.customerCode || foundCustomer?.id || targetId) {
+          qs.set('customerId', String(foundCustomer?.customerCode || foundCustomer?.id || targetId));
+        }
+        if (matchedChit?.groupId) qs.set('groupId', String(matchedChit.groupId));
+        if (matchedChit?.groupName) qs.set('groupName', String(matchedChit.groupName));
+        if (matchedChit?.ticketNumber) qs.set('ticketNumber', String(matchedChit.ticketNumber));
+        if (matchedChit?.scheme) qs.set('scheme', String(matchedChit.scheme));
+
+        const backendRes: any = await fetchClient(`/financials/chits/${encodeURIComponent(lookupChitId)}?${qs.toString()}`);
+        if (backendRes?.success && backendRes?.data && Array.isArray(backendRes.data.schedule)) {
+          summary = mapBackendFinancialsToSummary(backendRes.data);
+        }
+      } catch {
+        // Offline / unseeded fallback cleanly keeps computed local summary
+      }
+
       setScheduleData(summary);
+      setSelectedMonthForDetails((prev) =>
+        prev ? summary.schedule.find((r) => r.monthNumber === prev.monthNumber) || null : null
+      );
+      if (openMonthParam >= 1 && !openMonthHandledRef.current && summary.schedule.length > 0) {
+        const targetRow = summary.schedule.find((r) => r.monthNumber === openMonthParam);
+        if (targetRow) {
+          openMonthHandledRef.current = true;
+          setSelectedMonthForDetails(targetRow);
+        }
+      }
       if (summary.schedule.length > 0) {
         const nextDueRow = summary.schedule.find((r: DueInstallmentRow) => r.status !== 'PAID') || summary.schedule[0];
         setPayAmount(String(nextDueRow.revisedDue));
@@ -303,29 +353,155 @@ export const CustomerChitScheduleScreen = () => {
     setIsPayModalOpen(true);
   };
 
-  const handleOpenEditForMonth = (row: DueInstallmentRow) => {
+  const handleOpenEditForMonth = (row: DueInstallmentRow, specificPayment?: MonthPaymentRecord) => {
     setIsEditMode(true);
-    setEditingTxnId(row.transactionId || null);
+    const chosen = specificPayment || (row.payments && row.payments.length > 0 ? row.payments[row.payments.length - 1] : null);
+    setEditingTxnId(chosen?.receiptNumber || chosen?.receiptId || row.transactionId || null);
     setSelectedMonthForPay(row);
     setSelectedMonthNumber(row.monthNumber);
-    setPayAmount(String(row.amountPaid || row.revisedDue));
-    setPayMode(row.paymentMode || 'Cash');
-    setPayRef(row.referenceNo || '');
-    setPaymentDate(row.paidOnIso ? row.paidOnIso.slice(0, 10) : new Date().toISOString().slice(0, 10));
+    setPayAmount(String(chosen ? chosen.amount : (row.amountPaid || row.revisedDue)));
+    setPayMode(chosen?.paymentMode || row.paymentMode || 'Cash');
+    setPayRef(chosen?.referenceNo || row.referenceNo || '');
+    const rawDt = chosen?.paymentDate || row.paidOnIso;
+    setPaymentDate(rawDt ? rawDt.slice(0, 10) : new Date().toISOString().slice(0, 10));
     setPayScreenshot('');
     setScreenshotName('');
     setPaySuccessMsg('');
     setIsPayModalOpen(true);
   };
 
+  const handleDeleteSingleReceipt = async (row: DueInstallmentRow, recIdToDelete: string, recAmount: number) => {
+    if (!recIdToDelete) return;
+    if (!window.confirm(`Delete payment receipt ${recIdToDelete} (${formatCurrency(recAmount)}) for Month ${row.monthNumber}? This will restore the remaining balance for Month ${row.monthNumber} only.`)) {
+      return;
+    }
+    try {
+      const ledger: any[] = JSON.parse(localStorage.getItem('ledgerTransactions') || '[]');
+      localStorage.setItem(
+        'ledgerTransactions',
+        JSON.stringify(ledger.filter((t: any) => String(t.id || t.receiptNo || '') !== recIdToDelete))
+      );
+      try {
+        const prevDel: string[] = JSON.parse(localStorage.getItem('deletedReceiptIds') || '[]');
+        localStorage.setItem('deletedReceiptIds', JSON.stringify(Array.from(new Set([...prevDel, recIdToDelete]))));
+      } catch {}
+
+      const res: any = await fetchClient(`/financials/receipts/${encodeURIComponent(recIdToDelete)}`, { method: 'DELETE' }).catch(() => null);
+      if (!res?.success) {
+        await fetchClient(`/receipts/${encodeURIComponent(recIdToDelete)}`, { method: 'DELETE' }).catch(() => {});
+      }
+      if (res?.data?.financials) {
+        const mapped = mapBackendFinancialsToSummary(res.data.financials);
+        setScheduleData(mapped);
+        setSelectedMonthForDetails(mapped.schedule.find((r) => r.monthNumber === row.monthNumber) || null);
+      } else {
+        await loadData();
+      }
+      window.dispatchEvent(new Event('storage'));
+    } catch (err) {
+      console.warn('Error deleting payment receipt:', err);
+    }
+  };
+
+  const handleOpenWithdrawalModal = () => {
+    if (!scheduleData) return;
+    const commPct = Number(scheduleData.foremanCommissionPct ?? 5);
+    const defaultNet = Math.round(scheduleData.chitValue * (1 - commPct / 100));
+    setWIsWithdrawn(scheduleData.isWithdrawn || false);
+    setWDisbursedMonth(scheduleData.disbursalMonthIndex > 0 ? scheduleData.disbursalMonthIndex : 2);
+    setWDate(scheduleData.withdrawnAt ? String(scheduleData.withdrawnAt).slice(0, 10) : new Date().toISOString().slice(0, 10));
+    setWAmount(String(scheduleData.withdrawnAmount || defaultNet));
+    setWCommissionPct(String(commPct));
+    setWInterestPct(String(scheduleData.postDrawInterestPct ?? 1));
+    setWMode(scheduleData.withdrawnMode || 'Bank Transfer');
+    setWRef(scheduleData.withdrawnRef || '');
+    setIsWithdrawalModalOpen(true);
+  };
+
+  const handleSaveWithdrawalSettings = async () => {
+    if (!scheduleData) return;
+    const targetChitId = String(scheduleData.chitId || chitIdParam || '').trim();
+    const commPct = Number(wCommissionPct) || 5;
+    const intPct = Number(wInterestPct) || 1;
+    const amt = Number(wAmount) || Math.round(scheduleData.chitValue * (1 - commPct / 100));
+    const withdrawnIso = wDate ? new Date(`${wDate}T12:00:00`).toISOString() : new Date().toISOString();
+
+    setSavingWithdrawal(true);
+    try {
+      // Update local mockCustomers so offline cache matches immediately
+      try {
+        const custs: any[] = JSON.parse(localStorage.getItem('mockCustomers') || '[]');
+        const nextCusts = custs.map((c: any) => {
+          const isCust = c.id === scheduleData.customerId || c.customerCode === scheduleData.customerId || c.mongoId === scheduleData.customerId;
+          if (!isCust || !Array.isArray(c.chits)) return c;
+          const nextChits = c.chits.map((ch: any) => {
+            const cId = String(ch.chitId || ch.id || '');
+            const matchesChit = targetChitId && cId ? cId === targetChitId : (ch.groupId === scheduleData.groupId && isSameTicket(ch.ticketNumber, scheduleData.ticketNumber));
+            if (!matchesChit) return ch;
+            return {
+              ...ch,
+              isWithdrawn: wIsWithdrawn,
+              disbursedMonth: wIsWithdrawn ? wDisbursedMonth : undefined,
+              withdrawnMonth: wIsWithdrawn ? wDisbursedMonth : undefined,
+              withdrawnAt: wIsWithdrawn ? withdrawnIso : undefined,
+              withdrawnAmount: wIsWithdrawn ? amt : 0,
+              payoutMode: wIsWithdrawn ? wMode : undefined,
+              payoutRef: wIsWithdrawn ? wRef : undefined,
+              foremanCommissionPct: commPct,
+              postDrawInterestPct: intPct,
+              status: wIsWithdrawn ? 'Withdrawn' : 'ACTIVE',
+            };
+          });
+          return { ...c, chits: nextChits };
+        });
+        localStorage.setItem('mockCustomers', JSON.stringify(nextCusts));
+      } catch {}
+
+      if (targetChitId) {
+        const res: any = await fetchClient(`/financials/chits/${encodeURIComponent(targetChitId)}/withdrawal`, {
+          method: 'PATCH',
+          body: JSON.stringify({
+            isWithdrawn: wIsWithdrawn,
+            disbursedMonth: wIsWithdrawn ? wDisbursedMonth : undefined,
+            withdrawnAt: wIsWithdrawn ? withdrawnIso : undefined,
+            withdrawnAmount: wIsWithdrawn ? amt : 0,
+            withdrawnMode: wMode,
+            withdrawnRef: wRef,
+            foremanCommissionPct: commPct,
+            postDrawInterestPct: intPct,
+          }),
+        }).catch(() => null);
+
+        if (res?.success && res?.data) {
+          setScheduleData(mapBackendFinancialsToSummary(res.data));
+          setIsWithdrawalModalOpen(false);
+          window.dispatchEvent(new Event('storage'));
+          return;
+        }
+      }
+
+      await loadData();
+      setIsWithdrawalModalOpen(false);
+      window.dispatchEvent(new Event('storage'));
+    } finally {
+      setSavingWithdrawal(false);
+    }
+  };
+
   const handleOpenCustomEntry = () => {
     setIsEditMode(false);
     setEditingTxnId(null);
-    const firstUnpaid = scheduleData?.schedule.find(r => r.status !== 'PAID') || scheduleData?.schedule[0];
+    const today = new Date();
+    const currentCalendarRow = scheduleData?.schedule.find((r) => {
+      const d = new Date(r.dueDateIso);
+      return !isNaN(d.getTime()) && d.getFullYear() === today.getFullYear() && d.getMonth() === today.getMonth() && r.status !== 'PAID';
+    });
+    const firstUnpaid = currentCalendarRow || scheduleData?.schedule.find(r => r.status !== 'PAID') || scheduleData?.schedule[0];
     const targetRow = firstUnpaid || null;
     setSelectedMonthForPay(targetRow);
     setSelectedMonthNumber(targetRow?.monthNumber || 1);
-    setPayAmount(String(targetRow?.revisedDue || 5000));
+    const remaining = targetRow ? targetRow.revisedDue - (targetRow.amountPaid || 0) : 5000;
+    setPayAmount(String(remaining > 0 ? remaining : (targetRow?.revisedDue || 5000)));
     setPayMode('Cash');
     setPayRef('');
     setPaymentDate(new Date().toISOString().slice(0, 10));
@@ -375,7 +551,7 @@ export const CustomerChitScheduleScreen = () => {
           ticketNumber: scheduleData.ticketNumber,
           scheme: scheduleData.scheme
         });
-        const matchesMonth = t.monthNumber === selectedMonthNumber || (t.description && t.description.toLowerCase().includes(`month ${selectedMonthNumber}`));
+        const matchesMonth = extractStrictMonthNumber(t, scheduleData.totalDurationMonths) === selectedMonthNumber;
         if (matchesSeat && matchesMonth) {
           removedAmount = Number(t.amount) || removedAmount;
           if (t.id) deletedRecIds.push(String(t.id));
@@ -490,6 +666,10 @@ export const CustomerChitScheduleScreen = () => {
           mobile: scheduleData.mobile || user?.phone || '',
           groupId: scheduleData.groupId,
           groupName: scheduleData.groupName || scheduleData.groupId,
+          chitId: scheduleData.chitId || chitIdParam || undefined,
+          planName: scheduleData.scheme || 'Regular',
+          scheme: scheduleData.scheme || 'Regular',
+          monthNumber: String(selectedMonthNumber),
           ticketNumber: scheduleData.ticketNumber || '',
           amount: amount,
           paymentMode: payMode,
@@ -498,7 +678,7 @@ export const CustomerChitScheduleScreen = () => {
           bankName: b?.bankName,
           paymentScreenshot: payScreenshot || undefined,
           screenshotUrl: payScreenshot || undefined,
-          submittedAt: paymentDate ? new Date(paymentDate).toISOString() : new Date().toISOString(),
+          submittedAt: paymentDate ? new Date(`${paymentDate}T12:00:00`).toISOString() : new Date().toISOString(),
           status: 'PENDING_VERIFICATION' as const,
           remarks: `[Month ${selectedMonthNumber} Installment] Paid via ${payMode} to ${b?.bankName || 'Company Bank'}`
         };
@@ -520,7 +700,9 @@ export const CustomerChitScheduleScreen = () => {
       // Admin or Staff direct recording / editing:
       const ledger: any[] = JSON.parse(localStorage.getItem('ledgerTransactions') || '[]');
       const customers: any[] = JSON.parse(localStorage.getItem('mockCustomers') || '[]');
-      const txnIsoDate = paymentDate ? new Date(paymentDate).toISOString() : new Date().toISOString();
+      const txnIsoDate = paymentDate
+        ? new Date(paymentDate.includes('T') ? paymentDate : `${paymentDate}T12:00:00`).toISOString()
+        : new Date().toISOString();
       const activeChitId = String(scheduleData.chitId || chitIdParam || '').trim();
       const targetPhone10 = normalizePhone10(scheduleData.mobile);
       const targetSchemeLower = String(scheduleData.scheme || '').trim().toLowerCase();
@@ -543,6 +725,7 @@ export const CustomerChitScheduleScreen = () => {
       if (isEditMode) {
         let oldAmount = 0;
         let txnFound = false;
+        let editedRecId: string | null = editingTxnId || null;
 
         const updatedLedger = ledger.map((t: any) => {
           const isTarget = (editingTxnId && t.id === editingTxnId) ||
@@ -556,18 +739,20 @@ export const CustomerChitScheduleScreen = () => {
                 ticketNumber: scheduleData.ticketNumber,
                 scheme: scheduleData.scheme
               }) &&
-              (t.monthNumber === selectedMonthNumber || t.description?.includes(`Month ${selectedMonthNumber}`)));
+              (extractStrictMonthNumber(t, scheduleData.totalDurationMonths) === selectedMonthNumber));
 
           if (isTarget && !txnFound) {
             txnFound = true;
+            editedRecId = t.id || editedRecId;
             oldAmount = Number(t.amount) || 0;
             return {
               ...t,
               amount: amount,
               paymentMode: payMode,
               referenceNo: payRef,
-              chitId: t.chitId || activeChitId || undefined,
+              chitId: t.chitId || (hasRealTargetChId ? activeChitId : undefined),
               date: txnIsoDate,
+              month: selectedMonthNumber,
               monthNumber: selectedMonthNumber,
               description: `Month ${selectedMonthNumber} Installment Payment (${payMode}${payRef ? ` Ref: ${payRef}` : ''})`,
               lastEditedAt: new Date().toISOString(),
@@ -577,13 +762,19 @@ export const CustomerChitScheduleScreen = () => {
           return t;
         });
 
+        let createdFallbackTxn: any = null;
         if (!txnFound) {
-          const newTxn = {
-            id: `REC-${Date.now().toString().slice(-6)}`,
+          const fallbackId = `REC-${Date.now().toString().slice(-6)}-${Math.floor(10 + Math.random() * 90)}`;
+          editedRecId = fallbackId;
+          createdFallbackTxn = {
+            id: fallbackId,
+            receiptNo: fallbackId,
+            syncedToMongo: false,
             date: txnIsoDate,
             type: 'CREDIT',
             category: 'INSTALLMENT',
             amount: amount,
+            month: selectedMonthNumber,
             monthNumber: selectedMonthNumber,
             reference: `${scheduleData.customerId} / ${scheduleData.groupId} (Ticket #${scheduleData.ticketNumber})`,
             description: `Month ${selectedMonthNumber} Installment Payment (${payMode}${payRef ? ` Ref: ${payRef}` : ''})`,
@@ -594,13 +785,13 @@ export const CustomerChitScheduleScreen = () => {
             groupName: scheduleData.groupName,
             ticketNumber: scheduleData.ticketNumber,
             scheme: scheduleData.scheme,
-            chitId: activeChitId || undefined,
+            chitId: hasRealTargetChId ? activeChitId : undefined,
             paymentMode: payMode,
             referenceNo: payRef,
             status: 'VERIFIED',
             collectedBy: user?.name || 'Staff User'
           };
-          updatedLedger.unshift(newTxn);
+          updatedLedger.unshift(createdFallbackTxn);
         }
 
         localStorage.setItem('ledgerTransactions', JSON.stringify(updatedLedger));
@@ -631,32 +822,60 @@ export const CustomerChitScheduleScreen = () => {
         localStorage.setItem('mockCustomers', JSON.stringify(updatedCustomers));
 
         // Sync edit to MongoDB /receipts so all browsers match
-        const editedRecId = editingTxnId || updatedLedger.find((t: any) =>
-          doesTxnMatchSeat(t, {
-            chitId: activeChitId,
-            customerId: scheduleData.customerId,
-            phone: targetPhone10,
-            groupId: scheduleData.groupId,
-            groupName: scheduleData.groupName,
-            ticketNumber: scheduleData.ticketNumber,
-            scheme: scheduleData.scheme
-          }) && (t.monthNumber === selectedMonthNumber)
-        )?.id;
-        if (editedRecId) {
-          fetchClient(`/receipts/${encodeURIComponent(editedRecId)}`, {
-            method: 'PATCH',
+        const postFallbackReceipt = async (recId: string) => {
+          await fetchClient('/receipts', {
+            method: 'POST',
             body: JSON.stringify({
+              receiptNo: recId,
+              customerId: scheduleData.customerId,
+              customerName: scheduleData.customerName,
+              chitGroup: scheduleData.groupId || scheduleData.groupName,
+              groupName: scheduleData.groupName || scheduleData.groupId,
+              chitId: hasRealTargetChId ? activeChitId : undefined,
+              ticketNumber: String(scheduleData.ticketNumber || ''),
+              scheme: scheduleData.scheme || 'Regular',
+              monthNumber: String(selectedMonthNumber),
               amount,
-              paymentMethod: payMode,
-              referenceNo: payRef,
+              paymentMode: payMode,
+              referenceNo: payRef || recId,
+              receiptDate: txnIsoDate,
               skipCustomerUpdate: true
             })
-          }).catch(() => {});
+          });
+          const latestLedger = JSON.parse(localStorage.getItem('ledgerTransactions') || '[]');
+          localStorage.setItem(
+            'ledgerTransactions',
+            JSON.stringify(latestLedger.map((x: any) => (x.id === recId ? { ...x, syncedToMongo: true } : x)))
+          );
+        };
+
+        if (createdFallbackTxn && editedRecId) {
+          await postFallbackReceipt(editedRecId).catch(() => {});
+        } else if (editedRecId) {
+          try {
+            await fetchClient(`/receipts/${encodeURIComponent(editedRecId)}`, {
+              method: 'PATCH',
+              body: JSON.stringify({
+                amount,
+                paymentMethod: payMode,
+                referenceNo: payRef,
+                monthNumber: String(selectedMonthNumber),
+                receiptDate: txnIsoDate,
+                chitId: hasRealTargetChId ? activeChitId : undefined,
+                ticketNumber: String(scheduleData.ticketNumber || ''),
+                scheme: scheduleData.scheme || 'Regular',
+                skipCustomerUpdate: true
+              })
+            });
+          } catch {
+            // If receipt did not exist in MongoDB yet, create it now
+            await postFallbackReceipt(editedRecId).catch(() => {});
+          }
         }
         const editedCustObj = updatedCustomers.find((c: any) => c.id === scheduleData.customerId || c.customerCode === scheduleData.customerId || c.mongoId === scheduleData.customerId);
         const editedMongoId = editedCustObj?.mongoId || scheduleData.customerId;
         if (editedMongoId && editedCustObj) {
-          fetchClient(`/customers/${encodeURIComponent(editedMongoId)}`, {
+          await fetchClient(`/customers/${encodeURIComponent(editedMongoId)}`, {
             method: 'PATCH',
             body: JSON.stringify({
               totalPaid: editedCustObj.totalPaid,
@@ -666,14 +885,16 @@ export const CustomerChitScheduleScreen = () => {
           }).catch(() => {});
         }
       } else {
-        const nextReceiptNo = `REC-${Date.now().toString().slice(-6)}`;
+        const nextReceiptNo = `REC-${Date.now().toString().slice(-6)}-${Math.floor(10 + Math.random() * 90)}`;
         const newTxn = {
           id: nextReceiptNo,
-          syncedToMongo: true,
+          receiptNo: nextReceiptNo,
+          syncedToMongo: false,
           date: txnIsoDate,
           type: 'CREDIT',
           category: 'INSTALLMENT',
           amount: amount,
+          month: selectedMonthNumber,
           monthNumber: selectedMonthNumber,
           reference: `${scheduleData.customerId} / ${scheduleData.groupId} (Ticket #${scheduleData.ticketNumber})`,
           description: `Month ${selectedMonthNumber} Installment Payment (${payMode}${payRef ? ` Ref: ${payRef}` : ''})`,
@@ -684,7 +905,7 @@ export const CustomerChitScheduleScreen = () => {
           groupName: scheduleData.groupName,
           ticketNumber: scheduleData.ticketNumber,
           scheme: scheduleData.scheme,
-          chitId: activeChitId || undefined,
+          chitId: hasRealTargetChId ? activeChitId : undefined,
           paymentMode: payMode,
           referenceNo: payRef,
           status: 'VERIFIED',
@@ -720,30 +941,41 @@ export const CustomerChitScheduleScreen = () => {
         localStorage.setItem('mockCustomers', JSON.stringify(updatedCustomers));
 
         // Sync newly recorded payment to MongoDB /receipts and /customers so all browsers see it
-        fetchClient('/receipts', {
-          method: 'POST',
-          body: JSON.stringify({
-            receiptNo: nextReceiptNo,
-            customerId: scheduleData.customerId,
-            customerName: scheduleData.customerName,
-            chitGroup: scheduleData.groupId || scheduleData.groupName,
-            groupName: scheduleData.groupName || scheduleData.groupId,
-            chitId: hasRealTargetChId ? activeChitId : undefined,
-            ticketNumber: String(scheduleData.ticketNumber || ''),
-            scheme: scheduleData.scheme || 'Regular',
-            monthNumber: String(selectedMonthNumber),
-            amount,
-            paymentMode: payMode,
-            referenceNo: payRef || nextReceiptNo,
-            receiptDate: txnIsoDate,
-            skipCustomerUpdate: true
-          })
-        }).catch(() => {});
+        try {
+          const res: any = await fetchClient('/receipts', {
+            method: 'POST',
+            body: JSON.stringify({
+              receiptNo: nextReceiptNo,
+              customerId: scheduleData.customerId,
+              customerName: scheduleData.customerName,
+              chitGroup: scheduleData.groupId || scheduleData.groupName,
+              groupName: scheduleData.groupName || scheduleData.groupId,
+              chitId: hasRealTargetChId ? activeChitId : undefined,
+              ticketNumber: String(scheduleData.ticketNumber || ''),
+              scheme: scheduleData.scheme || 'Regular',
+              monthNumber: String(selectedMonthNumber),
+              amount,
+              paymentMode: payMode,
+              referenceNo: payRef || nextReceiptNo,
+              receiptDate: txnIsoDate,
+              skipCustomerUpdate: true
+            })
+          });
+          const latestLedger = JSON.parse(localStorage.getItem('ledgerTransactions') || '[]');
+          localStorage.setItem(
+            'ledgerTransactions',
+            JSON.stringify(latestLedger.map((x: any) => (x.id === nextReceiptNo ? { ...x, syncedToMongo: true } : x)))
+          );
+          if (res?.financials) {
+            const mappedFin = mapBackendFinancialsToSummary(res.financials);
+            setScheduleData(mappedFin);
+          }
+        } catch {}
 
         const paidCustObj = updatedCustomers.find((c: any) => c.id === scheduleData.customerId || c.customerCode === scheduleData.customerId || c.mongoId === scheduleData.customerId);
         const paidMongoId = paidCustObj?.mongoId || scheduleData.customerId;
         if (paidMongoId && paidCustObj) {
-          fetchClient(`/customers/${encodeURIComponent(paidMongoId)}`, {
+          await fetchClient(`/customers/${encodeURIComponent(paidMongoId)}`, {
             method: 'PATCH',
             body: JSON.stringify({
               totalPaid: paidCustObj.totalPaid,
@@ -980,10 +1212,7 @@ export const CustomerChitScheduleScreen = () => {
         <div className="flex items-center gap-2.5 self-end sm:self-auto">
           {/* Receive Payment / Pay Online Entry */}
           <button
-            onClick={() => {
-              setSelectedMonthForPay(null);
-              setIsPayModalOpen(true);
-            }}
+            onClick={handleOpenCustomEntry}
             className="px-4 py-2 bg-[#9a6d25] hover:bg-[#855c1b] text-white text-xs font-bold rounded-xl shadow-xs transition-all flex items-center gap-1.5 active:scale-95 cursor-pointer"
             title="Record received installment payment or submit online payment proof"
           >
@@ -1005,7 +1234,7 @@ export const CustomerChitScheduleScreen = () => {
         </div>
       </div>
 
-      {/* 4 Summary Metric Cards */}
+      {/* 4 Top Summary Metric Cards */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         {/* Card 1: Monthly Due & Next Date */}
         <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-2xs relative overflow-hidden">
@@ -1017,13 +1246,14 @@ export const CustomerChitScheduleScreen = () => {
           </div>
           <div className="text-2xl font-black text-slate-900">
             {formatCurrency(
-              scheduleData.schedule.find((r: DueInstallmentRow) => r.status !== 'PAID')?.revisedDue || 
-              (scheduleData.chitValue / scheduleData.totalDurationMonths)
+              scheduleData.schedule.find((r: DueInstallmentRow) => r.status !== 'PAID')?.outstandingDue ||
+              scheduleData.schedule.find((r: DueInstallmentRow) => r.status !== 'PAID')?.revisedDue ||
+              0
             )}
           </div>
           <div className="text-xs font-semibold text-amber-700 mt-1 flex items-center gap-1">
             <Clock className="w-3.5 h-3.5" />
-            <span>Next Due: {scheduleData.schedule.find((r: DueInstallmentRow) => r.status !== 'PAID')?.dueDate || `Every ${scheduleData.dueDayOfMonth}th`}</span>
+            <span>Next Due: {scheduleData.schedule.find((r: DueInstallmentRow) => r.status !== 'PAID')?.dueDate || 'All Paid'}</span>
           </div>
         </div>
 
@@ -1036,10 +1266,10 @@ export const CustomerChitScheduleScreen = () => {
             </div>
           </div>
           <div className="text-2xl font-black text-emerald-700">
-            {formatCurrency(scheduleData.totalPaidAmount)}
+            {formatCurrency(scheduleData.kpis.totalAmountPaid)}
           </div>
           <div className="text-xs font-medium text-slate-500 mt-1">
-            <span>{scheduleData.completedMonthsCount} of {scheduleData.totalDurationMonths} Months Cleared</span>
+            <span>{scheduleData.kpis.paidInstallmentsCount} Paid · {scheduleData.kpis.pendingInstallmentsCount} Pending</span>
           </div>
         </div>
 
@@ -1047,73 +1277,74 @@ export const CustomerChitScheduleScreen = () => {
         <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-2xs relative overflow-hidden">
           <div className="flex items-center justify-between mb-2">
             <span className="text-xs font-bold text-slate-500 uppercase tracking-wider">Remaining Balance</span>
-            <div className="w-8 h-8 rounded-full bg-rose-50 text-rose-700 flex items-center justify-center">
+            <div className="w-8 h-8 rounded-full bg-slate-100 text-slate-700 flex items-center justify-center">
               <Clock className="w-4 h-4" />
             </div>
           </div>
-          <div className="text-2xl font-black text-rose-700">
-            {formatCurrency(scheduleData.remainingBalanceDue)}
+          <div className="text-2xl font-black text-slate-900">
+            {formatCurrency(scheduleData.kpis.remainingBalance)}
           </div>
           <div className="text-xs font-medium text-slate-500 mt-1">
-            <span>Total Expected: {formatCurrency(scheduleData.totalDueAmount)}</span>
+            <span>Total Payable: {formatCurrency(scheduleData.kpis.totalPayableWithInterest)}</span>
           </div>
         </div>
 
-        {/* Card 4: Eligible Prize Amount & Withdrawal Status */}
-        <div className={`p-5 rounded-2xl border shadow-2xs relative overflow-hidden ${
-          scheduleData.isWithdrawn 
-            ? 'bg-emerald-50/70 border-emerald-200' 
-            : 'bg-purple-50/70 border-purple-200'
-        }`}>
+        {/* Card 4: Clickable Total Overdue Amount KPI */}
+        <button
+          type="button"
+          onClick={() => setIsOverdueModalOpen(true)}
+          className={`text-left p-5 rounded-2xl border shadow-2xs relative overflow-hidden transition-all cursor-pointer hover:shadow-md active:scale-[0.99] ${
+            scheduleData.kpis.totalOverdueAmount > 0
+              ? 'bg-rose-50/80 border-rose-300 hover:border-rose-400'
+              : 'bg-emerald-50/60 border-emerald-200 hover:border-emerald-300'
+          }`}
+          title="Click to inspect month-wise overdue breakdown"
+        >
           <div className="flex items-center justify-between mb-2">
-            <span className="text-xs font-bold text-slate-600 uppercase tracking-wider">
-              {scheduleData.isWithdrawn ? 'Prize Withdrawn' : 'Eligible Prize Amount'}
+            <span className={`text-xs font-bold uppercase tracking-wider ${
+              scheduleData.kpis.totalOverdueAmount > 0 ? 'text-rose-800' : 'text-emerald-800'
+            }`}>
+              Total Overdue Amount
             </span>
             <div className={`w-8 h-8 rounded-full flex items-center justify-center ${
-              scheduleData.isWithdrawn ? 'bg-emerald-200 text-emerald-800' : 'bg-purple-200 text-purple-800'
+              scheduleData.kpis.totalOverdueAmount > 0 ? 'bg-rose-200 text-rose-800' : 'bg-emerald-200 text-emerald-800'
             }`}>
-              <Award className="w-4 h-4" />
+              <AlertCircle className="w-4 h-4" />
             </div>
           </div>
           <div className={`text-2xl font-black ${
-            scheduleData.isWithdrawn ? 'text-emerald-800' : 'text-purple-900'
+            scheduleData.kpis.totalOverdueAmount > 0 ? 'text-rose-700' : 'text-emerald-800'
           }`}>
-            {formatCurrency(
-              scheduleData.isWithdrawn 
-                ? (scheduleData.withdrawnAmount || Math.round(scheduleData.chitValue * 0.95)) 
-                : scheduleData.currentEligiblePrizeAmount
-            )}
+            {formatCurrency(scheduleData.kpis.totalOverdueAmount)}
           </div>
-          <div className="text-xs font-semibold mt-1">
-            {scheduleData.isWithdrawn ? (
-              <span className="text-emerald-800 flex items-center gap-1">
-                <CheckCircle2 className="w-3.5 h-3.5" /> Disbursed (Post-draw dues active)
-              </span>
-            ) : (
-              <span className="text-purple-800">
-                Month {scheduleData.currentDueMonthIndex} Draw Value Available
-              </span>
-            )}
+          <div className="text-xs font-semibold mt-1 flex items-center justify-between gap-2">
+            <span className={scheduleData.kpis.totalOverdueAmount > 0 ? 'text-rose-700' : 'text-emerald-700'}>
+              {scheduleData.kpis.overdueInstallmentsCount} Overdue Month{scheduleData.kpis.overdueInstallmentsCount !== 1 ? 's' : ''}
+            </span>
+            <span className="text-[10px] underline font-bold text-slate-600">View Breakdown &rarr;</span>
           </div>
-        </div>
+        </button>
       </div>
 
       {/* Comprehensive Payment & Disbursal Interest Calculation Card */}
       {(() => {
-        const chitVal = Number(scheduleData.chitValue || 100000);
-        const duration = Number(scheduleData.totalDurationMonths || 20);
-        const baseMonthlyDue = Math.round(chitVal / duration);
-        const monthlyInterest = Math.round(chitVal * 0.01); // 1% per month post-disbursal fee/interest
-        const postDrawMonthlyDue = baseMonthlyDue + monthlyInterest;
+        const k = scheduleData.kpis;
+        const chitVal = k.chitValue;
+        const duration = k.durationMonths;
+        const baseMonthlyDue = k.baseMonthlyDue;
+        const monthlyInterest = k.postDrawInterestAmount;
+        const postDrawMonthlyDue = k.postDrawMonthlyDue;
 
         const isDisbursed = Boolean(scheduleData.isWithdrawn);
-        const disbursedAmount = Number(scheduleData.withdrawnAmount || Math.round(chitVal * 0.95));
+        const disbursedAmount = k.netPrizeOnDisbursal;
 
-        const totalPaid = Number(scheduleData.totalPaidAmount || 0);
-        const totalPayableWithInterest = Number(scheduleData.totalDueAmount || 0);
-        const remainingToPay = Number(scheduleData.remainingBalanceDue || 0);
-        const completedMonths = Number(scheduleData.completedMonthsCount || 0);
-        const remainingMonths = Math.max(0, duration - completedMonths);
+        const totalPaid = k.totalAmountPaid;
+        const totalPayableWithInterest = k.totalPayableWithInterest;
+        const remainingToPay = k.remainingBalance;
+        const completedMonths = k.paidInstallmentsCount;
+        const pendingMonths = k.pendingInstallmentsCount;
+        const overdueMonths = k.overdueInstallmentsCount;
+        const totalOverdue = k.totalOverdueAmount;
 
         return (
           <div className="bg-gradient-to-br from-amber-50/60 via-white to-slate-50/70 p-5 rounded-2xl border border-amber-200/80 shadow-2xs space-y-4">
@@ -1127,55 +1358,64 @@ export const CustomerChitScheduleScreen = () => {
                     <span>{isDisbursed ? 'Prize Disbursed & Repayment Calculation (With Interest)' : 'Prize Disbursal & Installment Repayment Structure'}</span>
                   </h4>
                   <p className="text-xs text-slate-500 font-medium">
-                    {isDisbursed 
-                      ? 'Prize money has been disbursed. Post-draw monthly repayments reflect 1% monthly interest/charge.'
-                      : 'Transparent chit fund breakdown of price disbursed, interest rates, and dues.'}
+                    {isDisbursed
+                      ? `Prize disbursed at Month ${scheduleData.disbursalMonthIndex}. ${k.postDrawInterestPct}% monthly fee (${formatCurrency(monthlyInterest)}) applies from Month ${scheduleData.disbursalMonthIndex + 1} onwards.`
+                      : `Configured rules: ${k.foremanCommissionPct}% foreman commission, ${k.postDrawInterestPct}% post-draw monthly charge after withdrawal.`}
                   </p>
                 </div>
               </div>
 
-              <div>
+              <div className="flex items-center gap-2 flex-wrap">
+                {isStaffOrAdmin && (
+                  <button
+                    type="button"
+                    onClick={handleOpenWithdrawalModal}
+                    className="px-3 py-1 rounded-full text-xs font-bold bg-white hover:bg-amber-50 text-amber-900 border border-amber-300 shadow-2xs cursor-pointer transition-colors"
+                  >
+                    {isDisbursed ? 'Edit Withdrawal / Interest' : '+ Record Prize Withdrawal'}
+                  </button>
+                )}
                 {isDisbursed ? (
                   <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-black bg-emerald-100 text-emerald-800 border border-emerald-300">
-                    <CheckCircle2 className="w-3.5 h-3.5" /> Disbursed ✓
+                    <CheckCircle2 className="w-3.5 h-3.5" /> Disbursed (M{scheduleData.disbursalMonthIndex}) ✓
                   </span>
                 ) : (
                   <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-bold bg-blue-100 text-blue-900 border border-blue-300">
-                    Eligible for Disbursal
+                    Eligible: {formatCurrency(k.currentEligiblePrizeAmount)}
                   </span>
                 )}
               </div>
             </div>
 
-            {/* 5 Key Metric Financial Tiles */}
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
-              {/* Tile 1: Disbursed Amount */}
+            {/* 6 Key Metric Financial Tiles (All Powered by Same Backend KPIs) */}
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+              {/* Tile 1: Net Prize on Disbursal */}
               <div className="bg-white p-3.5 rounded-xl border border-slate-200 shadow-2xs">
                 <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 block">
-                  {isDisbursed ? 'Price Disbursed' : 'Net Prize on Disbursal'}
+                  {isDisbursed ? 'Net Prize Disbursed' : 'Net Prize on Disbursal'}
                 </span>
                 <p className="text-lg font-black text-slate-900 mt-0.5">
                   {formatCurrency(disbursedAmount)}
                 </p>
                 <span className="text-[10px] text-slate-400 font-medium">
-                  {isDisbursed ? 'Disbursed to Member' : '95% Pool (5% foreman fee)'}
+                  {100 - k.foremanCommissionPct}% Pool ({k.foremanCommissionPct}% fee)
                 </span>
               </div>
 
-              {/* Tile 2: Monthly Due with Interest */}
+              {/* Tile 2: Post-Draw Monthly Due */}
               <div className={`p-3.5 rounded-xl border shadow-2xs ${isDisbursed ? 'bg-amber-50/70 border-amber-300' : 'bg-white border-slate-200'}`}>
                 <span className="text-[10px] font-bold uppercase tracking-wider text-slate-600 block">
-                  {isDisbursed ? 'Monthly Due (With Interest)' : 'Post-Draw Monthly Due'}
+                  Post-Draw Monthly Due
                 </span>
                 <p className={`text-lg font-black mt-0.5 ${isDisbursed ? 'text-amber-900' : 'text-slate-900'}`}>
                   {formatCurrency(postDrawMonthlyDue)} <span className="text-[10px] font-normal text-slate-500">/mo</span>
                 </p>
-                <span className="text-[10px] text-amber-800 font-semibold block truncate" title={`${formatCurrency(baseMonthlyDue)} base + ${formatCurrency(monthlyInterest)} (1% interest)`}>
-                  {formatCurrency(baseMonthlyDue)} base + {formatCurrency(monthlyInterest)} (1% fee)
+                <span className="text-[10px] text-amber-800 font-semibold block truncate" title={`${formatCurrency(baseMonthlyDue)} base + ${formatCurrency(monthlyInterest)} (${k.postDrawInterestPct}% interest)`}>
+                  {formatCurrency(baseMonthlyDue)} + {formatCurrency(monthlyInterest)} ({k.postDrawInterestPct}%)
                 </span>
               </div>
 
-              {/* Tile 3: Total Payable With Interest */}
+              {/* Tile 3: Total Payable (With Interest) */}
               <div className="bg-white p-3.5 rounded-xl border border-slate-200 shadow-2xs">
                 <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 block">
                   Total Payable (With Interest)
@@ -1197,22 +1437,43 @@ export const CustomerChitScheduleScreen = () => {
                   {formatCurrency(totalPaid)}
                 </p>
                 <span className="text-[10px] text-slate-500 font-medium">
-                  {completedMonths} of {duration} Months Cleared
+                  {completedMonths} Paid Installments
                 </span>
               </div>
 
-              {/* Tile 5: Remaining Balance to Pay */}
-              <div className="bg-white p-3.5 rounded-xl border border-rose-200 shadow-2xs col-span-2 sm:col-span-1">
-                <span className="text-[10px] font-bold uppercase tracking-wider text-rose-700 block">
+              {/* Tile 5: Remaining Balance */}
+              <div className="bg-white p-3.5 rounded-xl border border-slate-200 shadow-2xs">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-700 block">
                   Remaining Balance
                 </span>
-                <p className="text-lg font-black text-rose-700 mt-0.5">
+                <p className="text-lg font-black text-slate-900 mt-0.5">
                   {formatCurrency(remainingToPay)}
                 </p>
-                <span className="text-[10px] text-rose-600 font-medium">
-                  {remainingMonths} Installments Left
+                <span className="text-[10px] text-slate-500 font-medium">
+                  {pendingMonths} Pending · {k.unpaidInstallmentsCount} Left
                 </span>
               </div>
+
+              {/* Tile 6: Clickable Total Overdue Amount */}
+              <button
+                type="button"
+                onClick={() => setIsOverdueModalOpen(true)}
+                className={`text-left p-3.5 rounded-xl border shadow-2xs transition-all cursor-pointer hover:shadow-sm ${
+                  totalOverdue > 0
+                    ? 'bg-rose-50/90 border-rose-300 hover:border-rose-400'
+                    : 'bg-white border-emerald-200'
+                }`}
+              >
+                <span className="text-[10px] font-bold uppercase tracking-wider text-rose-700 block">
+                  Total Overdue
+                </span>
+                <p className={`text-lg font-black mt-0.5 ${totalOverdue > 0 ? 'text-rose-700' : 'text-emerald-700'}`}>
+                  {formatCurrency(totalOverdue)}
+                </p>
+                <span className="text-[10px] text-rose-600 font-bold underline">
+                  {overdueMonths} Overdue Month{overdueMonths !== 1 ? 's' : ''} &rarr;
+                </span>
+              </button>
             </div>
 
             {/* Explanatory Note */}
@@ -1222,17 +1483,17 @@ export const CustomerChitScheduleScreen = () => {
                 <strong>Financial Calculation Details: </strong>
                 {isDisbursed ? (
                   <span>
-                    Prize money of <strong className="text-slate-900 font-bold">{formatCurrency(disbursedAmount)}</strong> has been disbursed. 
-                    Under chit terms, post-disbursal monthly installment is <strong className="text-slate-900 font-bold">{formatCurrency(postDrawMonthlyDue)}</strong>, 
-                    comprising the base monthly installment of <strong className="text-slate-800">{formatCurrency(baseMonthlyDue)}</strong> plus 1% post-draw interest/fee of <strong className="text-slate-800">{formatCurrency(monthlyInterest)}</strong>. 
-                    You have paid <strong className="text-emerald-700 font-bold">{formatCurrency(totalPaid)}</strong> ({completedMonths} months cleared), 
-                    with a remaining balance of <strong className="text-rose-700 font-bold">{formatCurrency(remainingToPay)}</strong> over {remainingMonths} remaining months.
+                    Prize money of <strong className="text-slate-900 font-bold">{formatCurrency(disbursedAmount)}</strong> was disbursed at Month {scheduleData.disbursalMonthIndex}.
+                    From Month {scheduleData.disbursalMonthIndex + 1} onwards, monthly installment is <strong className="text-slate-900 font-bold">{formatCurrency(postDrawMonthlyDue)}</strong>{' '}
+                    ({formatCurrency(baseMonthlyDue)} base + {k.postDrawInterestPct}% post-draw charge of {formatCurrency(monthlyInterest)}).
+                    Total Payable: <strong>{formatCurrency(totalPayableWithInterest)}</strong> · Paid: <strong className="text-emerald-700">{formatCurrency(totalPaid)}</strong> ({completedMonths} paid) ·{' '}
+                    Remaining: <strong>{formatCurrency(remainingToPay)}</strong> ({pendingMonths} pending, <span className="text-rose-700 font-bold">{overdueMonths} overdue: {formatCurrency(totalOverdue)}</span>).
                   </span>
                 ) : (
                   <span>
-                    Net prize pool available on withdrawal is <strong className="text-slate-900 font-bold">{formatCurrency(disbursedAmount)}</strong> (95% of {formatCurrency(chitVal)} chit value after 5% foreman commission). 
-                    Your pre-draw installment is <strong className="text-slate-900 font-bold">{formatCurrency(baseMonthlyDue)}/month</strong>. 
-                    When you claim and disburse your prize, a standard 1% monthly interest/charge (<strong className="text-slate-800">{formatCurrency(monthlyInterest)}/mo</strong>) will be added to future monthly dues (<strong className="text-slate-900">{formatCurrency(postDrawMonthlyDue)}/mo</strong>).
+                    Standard net prize on disbursal is <strong className="text-slate-900 font-bold">{formatCurrency(disbursedAmount)}</strong> ({100 - k.foremanCommissionPct}% of {formatCurrency(chitVal)} after {k.foremanCommissionPct}% foreman commission).
+                    Pre-draw base installment is <strong className="text-slate-900 font-bold">{formatCurrency(baseMonthlyDue)}/month</strong>.
+                    After prize withdrawal, {k.postDrawInterestPct}% monthly charge (<strong className="text-slate-800">{formatCurrency(monthlyInterest)}/mo</strong>) applies from the following month onwards (<strong className="text-slate-900">{formatCurrency(postDrawMonthlyDue)}/mo</strong>).
                   </span>
                 )}
               </div>
@@ -1296,8 +1557,8 @@ export const CustomerChitScheduleScreen = () => {
             <tbody className="divide-y divide-slate-100">
               {scheduleData.schedule.map((row: DueInstallmentRow) => {
                 const isPaid = row.status === 'PAID';
-                const isPartial = row.status === 'PARTIALLY_PAID';
-                const isOverdue = row.status === 'OVERDUE';
+                const isOverdue = row.status === 'OVERDUE' || Boolean(row.isOverdue);
+                const isPartial = row.status === 'PARTIALLY_PAID' || Boolean(row.isPartial);
                 const isNextDue = !isPaid && row.monthNumber === scheduleData.currentDueMonthIndex;
 
                 return (
@@ -1367,14 +1628,19 @@ export const CustomerChitScheduleScreen = () => {
                           <CheckCircle2 className="w-3 h-3 mr-1" /> PAID
                         </span>
                       )}
-                      {isPartial && (
+                      {isOverdue && (
+                        <div className="inline-flex flex-col items-center gap-0.5">
+                          <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 text-rose-800 border border-rose-200">
+                            <AlertCircle className="w-3 h-3 mr-1" /> {isPartial ? 'OVERDUE · PARTIAL' : 'OVERDUE'}
+                          </span>
+                          {(row.overdueDays || 0) > 0 && (
+                            <span className="text-[9px] font-semibold text-rose-600">{row.overdueDays}d overdue</span>
+                          )}
+                        </div>
+                      )}
+                      {!isOverdue && isPartial && (
                         <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-200">
                           <Clock className="w-3 h-3 mr-1" /> PARTIAL
-                        </span>
-                      )}
-                      {isOverdue && (
-                        <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 text-rose-800 border border-rose-200">
-                          <AlertCircle className="w-3 h-3 mr-1" /> OVERDUE
                         </span>
                       )}
                       {!isPaid && !isPartial && !isOverdue && (
@@ -1389,6 +1655,11 @@ export const CustomerChitScheduleScreen = () => {
                       <span className={row.amountPaid > 0 ? 'text-emerald-700' : 'text-slate-400'}>
                         {row.amountPaid > 0 ? formatCurrency(row.amountPaid) : '—'}
                       </span>
+                      {row.outstandingDue > 0 && row.amountPaid > 0 && (
+                        <span className="block text-[10px] text-rose-600 font-semibold">
+                          Bal: {formatCurrency(row.outstandingDue)}
+                        </span>
+                      )}
                     </td>
 
                     {/* Paid Date */}
@@ -1421,68 +1692,44 @@ export const CustomerChitScheduleScreen = () => {
                     {/* Action / Receipt */}
                     <td className="py-3.5 px-4 text-center whitespace-nowrap">
                       <div className="flex items-center justify-center gap-1.5 flex-wrap">
-                        {isPaid && (
-                          <>
-                            <button
-                              onClick={() => handlePrintSlip(row)}
-                              className="p-1.5 rounded-lg border bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border-emerald-200 transition-all shadow-2xs active:scale-95 inline-flex items-center gap-1 text-[11px] font-bold cursor-pointer"
-                              title="Print Payment Receipt Voucher"
-                            >
-                              <Printer className="w-3.5 h-3.5" />
-                              <span>Receipt</span>
-                            </button>
-                            {isStaffOrAdmin && (
-                              <button
-                                onClick={() => handleOpenEditForMonth(row)}
-                                className="p-1.5 rounded-lg border bg-amber-50 hover:bg-amber-100 text-amber-900 border-amber-300 transition-all shadow-2xs active:scale-95 inline-flex items-center gap-1 text-[11px] font-bold cursor-pointer"
-                                title="Edit Cash / UPI Amount & Payment Details"
-                              >
-                                <Pencil className="w-3.5 h-3.5 text-amber-700" />
-                                <span>Edit</span>
-                              </button>
-                            )}
-                          </>
+                        <button
+                          onClick={() => setSelectedMonthForDetails(row)}
+                          className="px-2 py-1.5 rounded-lg border bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-200 transition-all shadow-2xs inline-flex items-center gap-1 text-[11px] font-bold cursor-pointer"
+                          title={`View Month ${row.monthNumber} details & payment history (${row.payments?.length || 0} receipts)`}
+                        >
+                          <span>Details{row.payments && row.payments.length > 0 ? ` (${row.payments.length})` : ''}</span>
+                        </button>
+
+                        {row.amountPaid > 0 && (
+                          <button
+                            onClick={() => handlePrintSlip(row)}
+                            className="p-1.5 rounded-lg border bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border-emerald-200 transition-all shadow-2xs active:scale-95 inline-flex items-center gap-1 text-[11px] font-bold cursor-pointer"
+                            title="Print Payment Receipt Voucher"
+                          >
+                            <Printer className="w-3.5 h-3.5" />
+                            <span>Receipt</span>
+                          </button>
                         )}
 
-                        {isPartial && (
-                          <>
-                            <button
-                              onClick={() => handlePrintSlip(row)}
-                              className="p-1.5 rounded-lg border bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border-emerald-200 transition-all shadow-2xs active:scale-95 inline-flex items-center gap-1 text-[11px] font-bold cursor-pointer"
-                              title="Print Partial Payment Receipt"
-                            >
-                              <Printer className="w-3.5 h-3.5" />
-                              <span>Receipt</span>
-                            </button>
-                            {isStaffOrAdmin && (
-                              <button
-                                onClick={() => handleOpenEditForMonth(row)}
-                                className="p-1.5 rounded-lg border bg-amber-50 hover:bg-amber-100 text-amber-900 border-amber-300 transition-all shadow-2xs active:scale-95 inline-flex items-center gap-1 text-[11px] font-bold cursor-pointer"
-                                title="Edit Partial Payment Amount / Details"
-                              >
-                                <Pencil className="w-3.5 h-3.5 text-amber-700" />
-                                <span>Edit</span>
-                              </button>
-                            )}
-                            <button
-                              onClick={() => handleOpenPayForMonth(row)}
-                              className="px-2.5 py-1.5 rounded-lg bg-linear-to-r from-amber-600 to-[#9a6d25] hover:from-amber-700 hover:to-[#855c1b] text-white text-[11px] font-bold shadow-xs inline-flex items-center gap-1 active:scale-95 transition-all cursor-pointer"
-                              title={`Pay Remaining Due (${formatCurrency(row.revisedDue - (row.amountPaid || 0))})`}
-                            >
-                              <QrCode className="w-3.5 h-3.5" />
-                              <span>Pay Due</span>
-                            </button>
-                          </>
+                        {row.amountPaid > 0 && isStaffOrAdmin && (
+                          <button
+                            onClick={() => handleOpenEditForMonth(row)}
+                            className="p-1.5 rounded-lg border bg-amber-50 hover:bg-amber-100 text-amber-900 border-amber-300 transition-all shadow-2xs active:scale-95 inline-flex items-center gap-1 text-[11px] font-bold cursor-pointer"
+                            title="Edit Cash / UPI Amount & Payment Details"
+                          >
+                            <Pencil className="w-3.5 h-3.5 text-amber-700" />
+                            <span>Edit</span>
+                          </button>
                         )}
 
-                        {!isPaid && !isPartial && (
+                        {!isPaid && (
                           <button
                             onClick={() => handleOpenPayForMonth(row)}
                             className="px-3 py-1.5 rounded-lg bg-linear-to-r from-amber-600 to-[#9a6d25] hover:from-amber-700 hover:to-[#855c1b] text-white text-[11px] font-bold shadow-xs inline-flex items-center gap-1.5 active:scale-95 transition-all cursor-pointer"
-                            title={`Pay Month ${row.monthNumber} Installment (${formatCurrency(row.revisedDue)})`}
+                            title={`Pay Month ${row.monthNumber} Remaining (${formatCurrency(row.outstandingDue || row.revisedDue)})`}
                           >
                             <QrCode className="w-3.5 h-3.5" />
-                            <span>Pay Now</span>
+                            <span>{row.amountPaid > 0 ? 'Pay Due' : 'Pay Now'}</span>
                           </button>
                         )}
                       </div>
@@ -1925,6 +2172,422 @@ export const CustomerChitScheduleScreen = () => {
                 </div>
               </form>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: Clickable Total Overdue Month-Wise Breakdown */}
+      {isOverdueModalOpen && scheduleData && (
+        <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center z-50 p-4 animate-in fade-in duration-150">
+          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-5xl border border-slate-200 flex flex-col overflow-hidden max-h-[90vh]">
+            <div className="px-6 py-4 bg-rose-900 text-white flex justify-between items-center shrink-0">
+              <div>
+                <h3 className="text-base font-bold flex items-center gap-2">
+                  <AlertCircle className="w-5 h-5 text-rose-200" />
+                  <span>Month-Wise Overdue Breakdown — {scheduleData.customerName}</span>
+                </h3>
+                <p className="text-xs text-rose-100 mt-0.5">
+                  Group: <strong>{scheduleData.groupName}</strong> (#{scheduleData.ticketNumber}) · Plan: <strong>{scheduleData.scheme}</strong> · Click any overdue month to open its payment details
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsOverdueModalOpen(false)}
+                className="text-white/80 hover:text-white p-1.5 rounded-lg hover:bg-white/10 cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="p-5 overflow-y-auto flex-1 space-y-4">
+              {(() => {
+                const overdueRows = scheduleData.schedule.filter((r) => r.isOverdue && r.outstandingDue > 0);
+                if (overdueRows.length === 0) {
+                  return (
+                    <div className="py-12 text-center text-slate-500">
+                      <CheckCircle2 className="w-10 h-10 text-emerald-500 mx-auto mb-2" />
+                      <p className="font-bold text-slate-800">No Overdue Installments</p>
+                      <p className="text-xs mt-1">All past due dates for this chit are completely paid.</p>
+                    </div>
+                  );
+                }
+                return (
+                  <div className="overflow-x-auto border border-slate-200 rounded-xl">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-slate-50 text-[10px] font-black uppercase tracking-wider text-slate-600 border-b border-slate-200">
+                        <tr>
+                          <th className="py-3 px-3">Customer / Group / Plan</th>
+                          <th className="py-3 px-3">Month</th>
+                          <th className="py-3 px-3">Due Date</th>
+                          <th className="py-3 px-3 text-right">Original Due</th>
+                          <th className="py-3 px-3 text-right">Post-Draw Int.</th>
+                          <th className="py-3 px-3 text-right">Paid</th>
+                          <th className="py-3 px-3 text-right">Outstanding</th>
+                          <th className="py-3 px-3 text-center">Overdue Days</th>
+                          <th className="py-3 px-3 text-center">Status</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {overdueRows.map((row) => (
+                          <tr
+                            key={row.monthNumber}
+                            onClick={() => {
+                              setIsOverdueModalOpen(false);
+                              setSelectedMonthForDetails(row);
+                            }}
+                            className="hover:bg-rose-50/50 cursor-pointer transition-colors"
+                            title={`Click to open Month ${row.monthNumber} (${row.monthName}) payment details`}
+                          >
+                            <td className="py-3 px-3">
+                              <div className="font-bold text-slate-900">{scheduleData.customerName}</div>
+                              <div className="text-[11px] text-slate-500">{scheduleData.groupName} · {scheduleData.scheme}</div>
+                            </td>
+                            <td className="py-3 px-3 font-bold text-slate-900 whitespace-nowrap">
+                              M{row.monthNumber} · {row.monthName}
+                            </td>
+                            <td className="py-3 px-3 whitespace-nowrap text-slate-700">{row.dueDate}</td>
+                            <td className="py-3 px-3 text-right font-semibold">{formatCurrency(row.originalDue)}</td>
+                            <td className="py-3 px-3 text-right text-amber-800 font-semibold">
+                              {row.interestCharge > 0 ? `+${formatCurrency(row.interestCharge)}` : '—'}
+                            </td>
+                            <td className="py-3 px-3 text-right font-bold text-emerald-700">
+                              {formatCurrency(row.amountPaid)}
+                            </td>
+                            <td className="py-3 px-3 text-right font-black text-rose-700">
+                              {formatCurrency(row.outstandingDue)}
+                            </td>
+                            <td className="py-3 px-3 text-center font-bold text-rose-700">
+                              {row.overdueDays || 1} d
+                            </td>
+                            <td className="py-3 px-3 text-center">
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 text-rose-800 border border-rose-200">
+                                {row.isPartial ? 'OVERDUE · PARTIAL' : 'OVERDUE'}
+                              </span>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                      <tfoot className="bg-rose-50 border-t-2 border-rose-200 font-black text-xs">
+                        <tr>
+                          <td colSpan={6} className="py-3 px-3 text-right text-slate-800">
+                            TOTAL OVERDUE ({overdueRows.length} Months):
+                          </td>
+                          <td className="py-3 px-3 text-right text-rose-700 text-sm">
+                            {formatCurrency(scheduleData.kpis.totalOverdueAmount)}
+                          </td>
+                          <td colSpan={2}></td>
+                        </tr>
+                      </tfoot>
+                    </table>
+                  </div>
+                );
+              })()}
+            </div>
+
+            <div className="px-6 py-3 bg-slate-50 border-t border-slate-200 flex justify-end">
+              <button
+                type="button"
+                onClick={() => setIsOverdueModalOpen(false)}
+                className="px-4 py-2 bg-slate-200 hover:bg-slate-300 text-slate-800 font-bold rounded-xl text-xs cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: Month-Wise Independent Payment Details, History & Partial Payments */}
+      {selectedMonthForDetails && scheduleData && (
+        <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center z-50 p-4 animate-in fade-in duration-150">
+          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-2xl border border-slate-200 flex flex-col overflow-hidden max-h-[90vh]">
+            <div className="px-6 py-4 bg-[#1f1a14] text-white flex justify-between items-center shrink-0">
+              <div>
+                <h3 className="text-base font-bold">
+                  Month {selectedMonthForDetails.monthNumber} ({selectedMonthForDetails.monthName}) — Payment Details
+                </h3>
+                <p className="text-xs text-amber-200/80 mt-0.5">
+                  {scheduleData.customerName} · {scheduleData.groupName} (#{scheduleData.ticketNumber}) · Due Date: {selectedMonthForDetails.dueDate}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedMonthForDetails(null)}
+                className="text-white/80 hover:text-white p-1.5 rounded-lg hover:bg-white/10 cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="p-5 overflow-y-auto space-y-4">
+              {/* Month Balance Summary Strip */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div className="p-3 bg-slate-50 rounded-xl border border-slate-200">
+                  <span className="text-[10px] font-bold uppercase text-slate-500 block">Installment Due</span>
+                  <span className="text-base font-black text-slate-900">{formatCurrency(selectedMonthForDetails.revisedDue)}</span>
+                  {selectedMonthForDetails.interestCharge > 0 && (
+                    <span className="text-[10px] text-amber-800 block">
+                      Incl. +{formatCurrency(selectedMonthForDetails.interestCharge)} interest
+                    </span>
+                  )}
+                </div>
+                <div className="p-3 bg-emerald-50 rounded-xl border border-emerald-200">
+                  <span className="text-[10px] font-bold uppercase text-emerald-700 block">Amount Paid</span>
+                  <span className="text-base font-black text-emerald-700">{formatCurrency(selectedMonthForDetails.amountPaid)}</span>
+                </div>
+                <div className="p-3 bg-rose-50 rounded-xl border border-rose-200">
+                  <span className="text-[10px] font-bold uppercase text-rose-700 block">Outstanding</span>
+                  <span className="text-base font-black text-rose-700">{formatCurrency(selectedMonthForDetails.outstandingDue)}</span>
+                </div>
+                <div className="p-3 bg-slate-50 rounded-xl border border-slate-200">
+                  <span className="text-[10px] font-bold uppercase text-slate-500 block">Status</span>
+                  <span className="text-xs font-black text-slate-900 mt-1 block">
+                    {selectedMonthForDetails.status}
+                    {(selectedMonthForDetails.overdueDays || 0) > 0 ? ` (${selectedMonthForDetails.overdueDays}d)` : ''}
+                  </span>
+                </div>
+              </div>
+
+              {/* Payment History for THIS Specific Month */}
+              <div>
+                <div className="flex items-center justify-between mb-2">
+                  <h4 className="text-xs font-black uppercase tracking-wider text-slate-700">
+                    Recorded Receipts for Month {selectedMonthForDetails.monthNumber} ({selectedMonthForDetails.payments?.length || 0})
+                  </h4>
+                  {selectedMonthForDetails.outstandingDue > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => handleOpenPayForMonth(selectedMonthForDetails)}
+                      className="px-3 py-1.5 rounded-lg bg-[#9a6d25] hover:bg-[#855c1b] text-white text-xs font-bold shadow-xs cursor-pointer"
+                    >
+                      + Add Payment ({formatCurrency(selectedMonthForDetails.outstandingDue)})
+                    </button>
+                  )}
+                </div>
+
+                {selectedMonthForDetails.payments && selectedMonthForDetails.payments.length > 0 ? (
+                  <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden">
+                    {selectedMonthForDetails.payments.map((p, idx) => (
+                      <div key={p.receiptNumber || p.receiptId || idx} className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-white hover:bg-slate-50">
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <span className="font-mono text-xs font-bold text-slate-900">{p.receiptNumber}</span>
+                            <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 text-[10px] font-bold">
+                              {p.paymentMode}
+                            </span>
+                            {p.referenceNo && (
+                              <span className="text-[11px] font-mono text-slate-500">Ref: {p.referenceNo}</span>
+                            )}
+                          </div>
+                          <div className="text-[11px] text-slate-500 mt-0.5">
+                            Date: {new Date(p.paymentDate).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}
+                            {p.executive ? ` · By ${p.executive}` : ''}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <span className="text-sm font-black text-emerald-700 mr-2">{formatCurrency(p.amount)}</span>
+                          <button
+                            type="button"
+                            onClick={() => handlePrintSlip({ ...selectedMonthForDetails, amountPaid: p.amount, receiptNo: p.receiptNumber, referenceNo: p.referenceNo, paymentMode: p.paymentMode, paidOn: new Date(p.paymentDate).toLocaleDateString('en-IN') })}
+                            className="p-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-xs font-bold cursor-pointer"
+                            title="Print Receipt"
+                          >
+                            <Printer className="w-3.5 h-3.5" />
+                          </button>
+                          {isStaffOrAdmin && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => handleOpenEditForMonth(selectedMonthForDetails, p)}
+                                className="p-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-xs font-bold cursor-pointer"
+                                title="Edit Receipt"
+                              >
+                                <Pencil className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteSingleReceipt(selectedMonthForDetails, p.receiptNumber || p.receiptId, p.amount)}
+                                className="p-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-bold cursor-pointer"
+                                title="Delete Receipt"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="p-6 text-center bg-slate-50 rounded-xl border border-slate-200 text-xs text-slate-500">
+                    No payments recorded for Month {selectedMonthForDetails.monthNumber} yet.
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="px-6 py-3 bg-slate-50 border-t border-slate-200 flex justify-end gap-2">
+              {selectedMonthForDetails.outstandingDue > 0 && (
+                <button
+                  type="button"
+                  onClick={() => handleOpenPayForMonth(selectedMonthForDetails)}
+                  className="px-4 py-2 bg-[#9a6d25] hover:bg-[#855c1b] text-white font-bold rounded-xl text-xs cursor-pointer"
+                >
+                  Record / Pay Month {selectedMonthForDetails.monthNumber}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setSelectedMonthForDetails(null)}
+                className="px-4 py-2 bg-slate-200 hover:bg-slate-300 text-slate-800 font-bold rounded-xl text-xs cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: Record / Edit Prize Withdrawal & Interest Recalculation */}
+      {isWithdrawalModalOpen && scheduleData && (
+        <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center z-50 p-4 animate-in fade-in duration-150">
+          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-lg border border-slate-200 overflow-hidden">
+            <div className="px-6 py-4 bg-[#1f1a14] text-white flex justify-between items-center">
+              <div>
+                <h3 className="text-base font-bold flex items-center gap-2">
+                  <Award className="w-4 h-4 text-amber-400" />
+                  <span>Prize Withdrawal & Interest Settings</span>
+                </h3>
+                <p className="text-xs text-amber-200/80">
+                  Recalculates future installments from Month {wDisbursedMonth + 1} onwards without altering earlier months.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsWithdrawalModalOpen(false)}
+                className="text-white/80 hover:text-white p-1 rounded-lg hover:bg-white/10 cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4">
+              <label className="flex items-center gap-2.5 p-3 rounded-xl border border-slate-200 bg-slate-50 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={wIsWithdrawn}
+                  onChange={(e) => setWIsWithdrawn(e.target.checked)}
+                  className="w-4 h-4 accent-[#9a6d25]"
+                />
+                <span className="text-xs font-bold text-slate-800">
+                  Customer Has Withdrawn / Disbursed Chit Prize
+                </span>
+              </label>
+
+              {wIsWithdrawn && (
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-bold uppercase text-slate-600 mb-1">Disbursal Month</label>
+                    <select
+                      value={wDisbursedMonth}
+                      onChange={(e) => setWDisbursedMonth(Number(e.target.value))}
+                      className="w-full border border-slate-300 rounded-xl px-3 py-2 text-xs font-bold"
+                    >
+                      {scheduleData.schedule.map((r) => (
+                        <option key={r.monthNumber} value={r.monthNumber}>
+                          Month {r.monthNumber} ({r.monthName})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold uppercase text-slate-600 mb-1">Withdrawal Date</label>
+                    <input
+                      type="date"
+                      value={wDate}
+                      onChange={(e) => setWDate(e.target.value)}
+                      className="w-full border border-slate-300 rounded-xl px-3 py-2 text-xs font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold uppercase text-slate-600 mb-1">Net Prize Amount (₹)</label>
+                    <input
+                      type="number"
+                      value={wAmount}
+                      onChange={(e) => setWAmount(e.target.value)}
+                      className="w-full border border-slate-300 rounded-xl px-3 py-2 text-xs font-bold"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold uppercase text-slate-600 mb-1">Payout Mode</label>
+                    <select
+                      value={wMode}
+                      onChange={(e) => setWMode(e.target.value)}
+                      className="w-full border border-slate-300 rounded-xl px-3 py-2 text-xs font-bold"
+                    >
+                      <option value="Bank Transfer">Bank Transfer</option>
+                      <option value="UPI">UPI</option>
+                      <option value="Cheque">Cheque</option>
+                      <option value="Cash">Cash</option>
+                    </select>
+                  </div>
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] font-bold uppercase text-slate-600 mb-1">Foreman Commission (%)</label>
+                  <input
+                    type="number"
+                    step="0.1"
+                    value={wCommissionPct}
+                    onChange={(e) => setWCommissionPct(e.target.value)}
+                    className="w-full border border-slate-300 rounded-xl px-3 py-2 text-xs font-bold"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold uppercase text-slate-600 mb-1">Post-Draw Interest (%)</label>
+                  <input
+                    type="number"
+                    step="0.1"
+                    value={wInterestPct}
+                    onChange={(e) => setWInterestPct(e.target.value)}
+                    className="w-full border border-slate-300 rounded-xl px-3 py-2 text-xs font-bold"
+                  />
+                </div>
+              </div>
+
+              {wIsWithdrawn && (
+                <div>
+                  <label className="block text-[11px] font-bold uppercase text-slate-600 mb-1">Reference / Cheque / UTR</label>
+                  <input
+                    type="text"
+                    value={wRef}
+                    onChange={(e) => setWRef(e.target.value)}
+                    placeholder="e.g. DISB-904821"
+                    className="w-full border border-slate-300 rounded-xl px-3 py-2 text-xs font-mono"
+                  />
+                </div>
+              )}
+
+              <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setIsWithdrawalModalOpen(false)}
+                  className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold rounded-xl text-xs cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={savingWithdrawal}
+                  onClick={handleSaveWithdrawalSettings}
+                  className="px-5 py-2 bg-[#9a6d25] hover:bg-[#855c1b] text-white font-bold rounded-xl text-xs cursor-pointer disabled:opacity-50"
+                >
+                  {savingWithdrawal ? 'Recalculating...' : 'Save & Recalculate Schedule'}
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       )}

@@ -108,11 +108,19 @@ export const ChitGroupDetailScreen: React.FC<{ route: any; navigation: any }> = 
             if (isMatch) {
               const custId = c.id || (c as any).customerCode || c.mongoId || 'CUST';
               const ticket = String(ch.ticketNumber || matched.length + 1);
-              const key = `${custId}-${ticket}`;
+              const rawChitId = String(ch.chitId || ch.id || '').trim();
+              const hasRealChit = Boolean(rawChitId && !rawChitId.startsWith('MEM-') && rawChitId !== String(custId) && !/^\+?\d{10,13}$/.test(rawChitId));
+              const resolvedChitId = hasRealChit
+                ? rawChitId
+                : `CHIT-${String((group as any)?.code || group?.id || 'GRP').replace(/[^a-zA-Z0-9-]/g, '').slice(0, 12).toUpperCase()}-T${ticket.replace(/^#+/, '')}-${String(custId).slice(-4).toUpperCase()}`;
+              const key = hasRealChit
+                ? `ID:${rawChitId}`
+                : `${String(c.phone || c.mobile || custId).slice(-10)}-${ticket}-${String(ch.scheme || 'regular').toLowerCase()}`;
 
               if (!seenKey.has(key)) {
                 seenKey.add(key);
                 matched.push({
+                  chitId: resolvedChitId,
                   customerId: custId,
                   mongoId: c.mongoId,
                   customerName: c.name || c.fullName || 'Member',
@@ -128,7 +136,7 @@ export const ChitGroupDetailScreen: React.FC<{ route: any; navigation: any }> = 
                   isWithdrawn: ch.isWithdrawn || false,
                   withdrawnAmount: ch.withdrawnAmount,
                   fullCustomer: c,
-                  chitObject: ch,
+                  chitObject: { ...ch, chitId: resolvedChitId, id: resolvedChitId },
                 });
               }
             }
@@ -335,7 +343,7 @@ export const ChitGroupDetailScreen: React.FC<{ route: any; navigation: any }> = 
   const handleRemoveMember = (member: any) => {
     showConfirmDialog(
       'Remove Member',
-      `Remove "${member.customerName}" from ${currentGroup.name}?`,
+      `Remove "${member.customerName}" (Ticket #${member.ticketNumber || '1'}${member.chitId ? ` · ${member.chitId}` : ''}) from ${currentGroup.name}?\n\nOnly this specific chit subscription and its linked payments will be removed.`,
       [
         { text: 'Cancel', style: 'cancel' },
         {
@@ -343,20 +351,19 @@ export const ChitGroupDetailScreen: React.FC<{ route: any; navigation: any }> = 
           style: 'destructive',
           onPress: async () => {
             try {
-              const customers = await DataSyncManager.getCustomers();
-              const cust = customers.find(c => c.id === member.customerId || c.mongoId === member.customerId);
-              if (cust && Array.isArray(cust.chits)) {
-                const remaining = cust.chits.filter((ch: any) => {
-                  const chGId = String(ch.groupId || '').toLowerCase().trim();
-                  const chGName = String(ch.groupName || '').toLowerCase().trim();
-                  const targetId = (currentGroup?.id || '').toLowerCase().trim();
-                  const targetName = (currentGroup?.name || '').toLowerCase().trim();
-                  return chGId !== targetId && chGName !== targetName;
-                });
-                await DataSyncManager.updateCustomer(cust.id, { chits: remaining });
-              }
+              await DataSyncManager.removeMemberChitSeat({
+                customerId: member.customerId,
+                mongoId: member.mongoId,
+                phone: member.mobile,
+                chitId: member.chitId || member.chitObject?.chitId,
+                groupId: currentGroup?.id || currentGroup?.name,
+                groupName: currentGroup?.name,
+                ticketNumber: member.ticketNumber,
+                scheme: member.scheme,
+                knownPaidAmount: Number(member.chitObject?.totalPaid || member.totalPaid || 0),
+              });
               await loadGroupMembers();
-              showAlert('Removed', `Member removed from ${currentGroup.name}`);
+              showAlert('Removed', `Seat removed from ${currentGroup.name} and linked payments cleared.`);
             } catch (err: any) {
               showAlert('Error', err?.message || 'Failed to remove member');
             }
@@ -704,7 +711,9 @@ export const ChitGroupDetailScreen: React.FC<{ route: any; navigation: any }> = 
                           </Text>
                           <Ionicons name="calendar-outline" size={13} color={Colors.gold.dark} />
                         </View>
-                        <Text style={styles.memberCustIdText}>ID: {item.customerId}</Text>
+                        <Text style={styles.memberCustIdText}>
+                          {item.chitId ? `${item.chitId} • ` : ''}Cust ID: {item.customerId}
+                        </Text>
                       </TouchableOpacity>
 
                       <View style={{ alignItems: 'flex-end', gap: 4 }}>

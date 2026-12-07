@@ -3,11 +3,37 @@ import { Installment } from '../installments/installment.model';
 import { Auction } from '../auctions/auction.model';
 import { Payment } from '../payments/payment.model';
 import { ChitMember } from '../chit-members/chit-member.model';
+import { FinancialService } from '../financials/financial.service';
 
 export class ReportsService {
   static async getDefaultersList(params: { branchId?: string; minOverdueAmount: number; limit: number; page: number }) {
     const { minOverdueAmount, limit, page } = params;
     const skip = (page - 1) * limit;
+
+    const overdue = await FinancialService.getGlobalOverdueReport();
+    const byCustomer = new Map<string, any>();
+    overdue.items.forEach((item) => {
+      if (!byCustomer.has(item.customerId)) {
+        byCustomer.set(item.customerId, {
+          _id: item.customerId,
+          customerName: item.customerName,
+          mobile: item.mobile,
+          totalOverdue: 0,
+          installments: [],
+        });
+      }
+      const entry = byCustomer.get(item.customerId);
+      entry.totalOverdue += item.outstandingAmount;
+      entry.installments.push(item);
+    });
+
+    const filtered = Array.from(byCustomer.values())
+      .filter((x) => x.totalOverdue >= (minOverdueAmount || 0))
+      .sort((a, b) => b.totalOverdue - a.totalOverdue);
+
+    if (filtered.length > 0) {
+      return filtered.slice(skip, skip + limit);
+    }
 
     const pipeline: any[] = [
       { $match: { status: 'OVERDUE', pendingAmount: { $gte: minOverdueAmount } } },
@@ -32,9 +58,7 @@ export class ReportsService {
       { $limit: limit }
     ];
 
-    // Note: Branch filtering would require joining with branches or storing branchId on installments
-    const results = await Installment.aggregate(pipeline);
-    return results;
+    return await Installment.aggregate(pipeline);
   }
 
   static async getUpcomingAuctions(params: { branchId?: string; days: number; limit: number; page: number }) {
