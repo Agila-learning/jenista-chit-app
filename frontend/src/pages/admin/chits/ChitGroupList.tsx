@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useCallback } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { Button } from '../../../components/common/Button';
 import { Input } from '../../../components/common/Input';
@@ -28,6 +28,8 @@ interface ChitGroup {
   firstDueDate?: string;
 }
 
+const getDefaultStartMonth = () => new Date().toISOString().slice(0, 7);
+
 export const ChitGroupList = () => {
   const location = useLocation();
   const [searchTerm, setSearchTerm] = useState('');
@@ -41,19 +43,26 @@ export const ChitGroupList = () => {
 
   // Create Modal State
   const [isModalOpen, setIsModalOpen] = useState(false);
-  const [formData, setFormData] = useState({
+  const [formData, setFormData] = useState(() => ({
     name: '',
     type: 'MULTI',
     value: '',
     duration: '',
     members: '',
-    startMonth: new Date().toISOString().slice(0, 7)
-  });
+    startMonth: getDefaultStartMonth()
+  }));
 
   // Edit Modal State
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
   const [editingGroup, setEditingGroup] = useState<ChitGroup | null>(null);
-  const [editFormData, setEditFormData] = useState({ name: '', type: 'MULTI', value: '', duration: '', members: '', startMonth: new Date().toISOString().slice(0, 7) });
+  const [editFormData, setEditFormData] = useState(() => ({
+    name: '',
+    type: 'MULTI',
+    value: '',
+    duration: '',
+    members: '',
+    startMonth: getDefaultStartMonth()
+  }));
 
   // 3-dot dropdown
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
@@ -65,7 +74,8 @@ export const ChitGroupList = () => {
       location.search.includes('action=create') ||
       location.search.includes('action=new-group')
     ) {
-      setIsModalOpen(true);
+      const timer = setTimeout(() => setIsModalOpen(true), 0);
+      return () => clearTimeout(timer);
     }
   }, [location.state, location.search]);
 
@@ -336,15 +346,15 @@ export const ChitGroupList = () => {
   };
 
   // Cache memberships for multi-scheme breakdowns
-  const memberships = useMemo(() => {
+  const [memberships] = useState<any[]>(() => {
     try {
       return JSON.parse(localStorage.getItem('chitGroupMemberships') || '[]');
     } catch {
       return [];
     }
-  }, [groups]);
+  });
 
-  const getGroupBreakdown = (g: ChitGroup) => {
+  const getGroupBreakdown = useCallback((g: ChitGroup) => {
     const backendMembers = Array.isArray((g as any).enrolledMembers) ? (g as any).enrolledMembers : [];
     const matched = (g as any).syncedToMongo
       ? backendMembers
@@ -370,7 +380,7 @@ export const ChitGroupList = () => {
       auc,
       isMulti: g.type === 'MULTI' || (reg > 0 && fix > 0) || (reg > 0 && auc > 0) || (fix > 0 && auc > 0)
     };
-  };
+  }, [memberships]);
 
   const activeFiltersCount =
     (filterType ? 1 : 0) +
@@ -444,7 +454,7 @@ export const ChitGroupList = () => {
       if (sortBy === 'name-asc') return a.name.localeCompare(b.name);
       return 0;
     });
-  }, [groups, searchTerm, filterType, filterStatus, filterValueRange, filterDuration, sortBy, memberships]);
+  }, [groups, searchTerm, filterType, filterStatus, filterValueRange, filterDuration, sortBy, getGroupBreakdown]);
 
   // Calculate dynamic stats
   const totalGroups = groups.length;

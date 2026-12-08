@@ -1,6 +1,8 @@
 import { Link } from 'react-router-dom';
 import { Mail, Phone, MapPin } from 'lucide-react';
 
+const CURRENT_YEAR = new Date().getFullYear();
+
 export const Footer = () => {
   return (
     <footer className="bg-gradient-to-b from-[#F8F1E5] via-[#FFFDF7] to-[#F8F1E5] text-slate-600 py-12 border-t border-amber-200/80">
@@ -79,7 +81,7 @@ export const Footer = () => {
         </div>
         
         <div className="pt-8 border-t border-amber-200/80 flex flex-col md:flex-row justify-between items-center text-xs text-slate-500">
-          <p>&copy; {new Date().getFullYear()} Jenista Chits Pvt. Ltd. All rights reserved.</p>
+          <p>&copy; {CURRENT_YEAR} Jenista Chits Pvt. Ltd. All rights reserved.</p>
           <div className="flex space-x-4 mt-4 md:mt-0 font-medium">
             <Link to="/privacy" className="hover:text-[#064E3B] transition-colors">Privacy Policy</Link>
             <Link to="/terms" className="hover:text-[#064E3B] transition-colors">Terms of Service</Link>

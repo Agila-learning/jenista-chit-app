@@ -1,47 +1,26 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { useState } from 'react';
+import { AuthContext, type AuthUser, type UserRole } from './useAuth';
 
-export type UserRole = 'SUPER_ADMIN' | 'ADMIN' | 'BRANCH_MANAGER' | 'STAFF' | 'COLLECTION_AGENT' | 'ACCOUNTANT' | 'CUSTOMER';
+export type { UserRole };
 
-interface AuthUser {
-  id: string;
-  name: string;
-  role: UserRole;
-  email?: string;
-  phone?: string;
-  mobile?: string;
-  permissions: string[];
-}
+const getInitialUser = (): AuthUser | null => {
+  const token = localStorage.getItem('token');
+  const storedUser = localStorage.getItem('user');
 
-interface AuthContextType {
-  user: AuthUser | null;
-  isAuthenticated: boolean;
-  isLoading: boolean;
-  login: (token: string, userData: AuthUser) => void;
-  logout: () => void;
-  hasPermission: (permission: string) => boolean;
-}
-
-const AuthContext = createContext<AuthContextType | undefined>(undefined);
+  if (token && storedUser) {
+    try {
+      return JSON.parse(storedUser);
+    } catch {
+      localStorage.removeItem('token');
+      localStorage.removeItem('user');
+    }
+  }
+  return null;
+};
 
 export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
-  const [user, setUser] = useState<AuthUser | null>(null);
-  const [isLoading, setIsLoading] = useState(true);
-
-  useEffect(() => {
-    // Check localStorage for token and hydrate user
-    const token = localStorage.getItem('token');
-    const storedUser = localStorage.getItem('user');
-    
-    if (token && storedUser) {
-      try {
-        setUser(JSON.parse(storedUser));
-      } catch (e) {
-        localStorage.removeItem('token');
-        localStorage.removeItem('user');
-      }
-    }
-    setIsLoading(false);
-  }, []);
+  const [user, setUser] = useState<AuthUser | null>(getInitialUser);
+  const [isLoading] = useState(false);
 
   const login = (token: string, userData: AuthUser) => {
     localStorage.setItem('token', token);
@@ -66,12 +45,4 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
       {children}
     </AuthContext.Provider>
   );
-};
-
-export const useAuth = () => {
-  const context = useContext(AuthContext);
-  if (context === undefined) {
-    throw new Error('useAuth must be used within an AuthProvider');
-  }
-  return context;
 };

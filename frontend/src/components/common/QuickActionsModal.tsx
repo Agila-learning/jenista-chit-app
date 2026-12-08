@@ -133,15 +133,13 @@ export const QuickActionsModal: React.FC<QuickActionsModalProps> = ({
   });
 
   useEffect(() => {
-    setSelectedIndex(0);
-  }, [searchQuery]);
-
-  useEffect(() => {
-    if (isOpen) {
+    if (!isOpen) return;
+    const timer = setTimeout(() => {
       setSearchQuery('');
       setSelectedIndex(0);
-      setTimeout(() => inputRef.current?.focus(), 50);
-    }
+      inputRef.current?.focus();
+    }, 0);
+    return () => clearTimeout(timer);
   }, [isOpen]);
 
   const executeAction = (action: QuickActionItem) => {
@@ -192,7 +190,10 @@ export const QuickActionsModal: React.FC<QuickActionsModalProps> = ({
             ref={inputRef}
             type="text"
             value={searchQuery}
-            onChange={e => setSearchQuery(e.target.value)}
+            onChange={e => {
+              setSearchQuery(e.target.value);
+              setSelectedIndex(0);
+            }}
             placeholder="Type a command or jump to feature (Alt+G, Alt+P)..."
             className="flex-1 text-sm font-semibold text-slate-800 placeholder:text-slate-400 outline-none bg-transparent"
           />

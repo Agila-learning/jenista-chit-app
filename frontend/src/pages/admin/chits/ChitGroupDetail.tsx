@@ -24,7 +24,7 @@ import { isSameTicket, cleanDigits } from '../../../utils/cascadeDelete';
 import { isRealChitId, buildSeatCompositeKey, normalizePhone10, doesTxnMatchSeat, purgePaymentsForSeat } from '../../../utils/seatKey';
 import { mergeCustomerChitsSafely, normalizeBackendGroup, syncDeletedTombstonesFromBackend, syncReceiptsWithBackend } from '../../../utils/serverSync';
 import { notifyPaymentSync } from '../../../utils/paymentRequestsData';
-import { useAuth } from '../../../store/AuthContext';
+import { useAuth } from '../../../store/useAuth';
 import { fetchClient } from '../../../api/client';
 import { CurrencyInput } from '../../../components/common/CurrencyInput';
 
@@ -44,8 +44,22 @@ export const ChitGroupDetail = () => {
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const isSubmittingCollectRef = useRef(false);
 
-  // MongoDB customers state
+  // MongoDB & synced local snapshot states
   const [mongoCustomers, setMongoCustomers] = useState<any[]>([]);
+  const [ledger, setLedger] = useState<any[]>(() => {
+    try {
+      return JSON.parse(localStorage.getItem('ledgerTransactions') || '[]');
+    } catch {
+      return [];
+    }
+  });
+  const [localCustomers, setLocalCustomers] = useState<any[]>(() => {
+    try {
+      return (JSON.parse(localStorage.getItem('mockCustomers') || '[]')).filter((c: any) => !isMockCustomer(c));
+    } catch {
+      return [];
+    }
+  });
 
   // Add Member Form state
   const [memberSearchQuery, setMemberSearchQuery] = useState('');
@@ -204,20 +218,19 @@ export const ChitGroupDetail = () => {
   const installmentPerMember = members > 0 ? Math.round(chitValue / members) : 0;
   const totalExpected = installmentPerMember * members;
 
-  // Global data fetches for metrics and members tab
-  const ledger = useMemo(() => {
-    try {
-      return JSON.parse(localStorage.getItem('ledgerTransactions') || '[]');
-    } catch {
-      return [];
-    }
-  }, [groupRefreshTrigger]);
-
   // Fetch Mongo customers, tombstones & receipts in background to keep data live
   useEffect(() => {
     let isMounted = true;
     const fetchMongo = async () => {
       try {
+        try {
+          const freshLedger = JSON.parse(localStorage.getItem('ledgerTransactions') || '[]');
+          const freshCusts = (JSON.parse(localStorage.getItem('mockCustomers') || '[]')).filter((c: any) => !isMockCustomer(c));
+          if (isMounted) {
+            setLedger(Array.isArray(freshLedger) ? freshLedger : []);
+            setLocalCustomers(Array.isArray(freshCusts) ? freshCusts : []);
+          }
+        } catch {}
         await syncDeletedTombstonesFromBackend();
         const [res] = await Promise.all([
           fetchClient('/customers').catch(() => null),
@@ -225,6 +238,12 @@ export const ChitGroupDetail = () => {
         ]);
         if (isMounted && res && res.data && Array.isArray(res.data)) {
           setMongoCustomers(res.data);
+        }
+        if (isMounted) {
+          try {
+            const updatedLedger = JSON.parse(localStorage.getItem('ledgerTransactions') || '[]');
+            setLedger(Array.isArray(updatedLedger) ? updatedLedger : []);
+          } catch {}
         }
       } catch {}
     };
@@ -234,8 +253,7 @@ export const ChitGroupDetail = () => {
 
   const customers = useMemo(() => {
     try {
-      const local = (JSON.parse(localStorage.getItem('mockCustomers') || '[]')).filter((c: any) => !isMockCustomer(c));
-      const combined = [...local];
+      const combined = [...localCustomers];
 
       // Also discover and restore from websiteLeads (e.g. Agila G)
       try {
@@ -300,7 +318,7 @@ export const ChitGroupDetail = () => {
     } catch {
       return [];
     }
-  }, [mongoCustomers, groupRefreshTrigger]);
+  }, [localCustomers, mongoCustomers]);
 
   // Build resolved list of enrolled members for this group
   const groupMembers = useMemo(() => {
@@ -432,7 +450,7 @@ export const ChitGroupDetail = () => {
 
     membersList.sort((a, b) => Number(a.ticketNumber) - Number(b.ticketNumber));
     return membersList;
-  }, [group, customers, groupRefreshTrigger]);
+  }, [group, customers]);
 
   const isMemberPaid = (m: any) => {
     const mCustId = m.customerId || m.id;

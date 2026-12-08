@@ -30,6 +30,10 @@ import { isSameTicket, cascadeDeleteCustomer } from '../../../utils/cascadeDelet
 import { isRealChitId, normalizePhone10, purgePaymentsForSeat } from '../../../utils/seatKey';
 import { syncDeletedTombstonesFromBackend, syncReceiptsWithBackend } from '../../../utils/serverSync';
 
+const getTodayIsoDate = () => new Date().toISOString().split('T')[0];
+const nowIsoString = () => new Date().toISOString();
+const generateDisbursalId = () => `DISB-${Date.now().toString().slice(-6)}`;
+
 export const CustomerProfile = () => {
   const { id } = useParams();
   const navigate = useNavigate();
@@ -37,6 +41,8 @@ export const CustomerProfile = () => {
   const [activeTab, setActiveTab] = useState('overview');
   const [customer, setCustomer] = useState<any>(null);
   const [referralCount, setReferralCount] = useState(0);
+  const [renderDateFormatted] = useState(() => formatDate(new Date()));
+  const [generatedTimestamp] = useState(() => new Date().toLocaleString('en-IN'));
 
   // Group Filter Scope: When arrived from a specific chit group (e.g. JJ-2), focus only on that group by default
   const initialGroup = searchParams.get('chitGroup') || searchParams.get('group') || searchParams.get('groupId') || '';
@@ -580,7 +586,7 @@ export const CustomerProfile = () => {
           matchedLead.convertedCustomerId = id;
           try {
             localStorage.setItem('websiteLeads', JSON.stringify(storedLeads));
-          } catch (e) { }
+          } catch { }
         }
       }
 
@@ -759,30 +765,33 @@ export const CustomerProfile = () => {
     const amountParam = searchParams.get('amount');
 
     if (action === 'receive-payment' || pay === 'true' || searchParams.has('receivePayment')) {
-      setIsPaymentModalOpen(true);
-      const chitsList = customer?.chits || [];
-      const exactChit = chitsList.find((c: any) => {
-        const cId = c.chitId || c.id;
-        if (chitIdParam && cId) return cId === chitIdParam;
-        if (groupParam && ticketParam) {
-          const sameGrp = c.groupId === groupParam || c.groupName === groupParam;
-          return sameGrp && isSameTicket(c.ticketNumber, ticketParam);
+      const timer = setTimeout(() => {
+        setIsPaymentModalOpen(true);
+        const chitsList = customer?.chits || [];
+        const exactChit = chitsList.find((c: any) => {
+          const cId = c.chitId || c.id;
+          if (chitIdParam && cId) return cId === chitIdParam;
+          if (groupParam && ticketParam) {
+            const sameGrp = c.groupId === groupParam || c.groupName === groupParam;
+            return sameGrp && isSameTicket(c.ticketNumber, ticketParam);
+          }
+          return groupParam && (c.groupId === groupParam || c.groupName === groupParam);
+        });
+        if (exactChit) {
+          const exactIdx = chitsList.indexOf(exactChit);
+          const exactKey = exactChit.chitId || exactChit.id || `${exactChit.groupId}_${exactChit.ticketNumber || exactIdx}`;
+          setSelectedChitForPayment(exactKey);
+          if (!amountParam && exactChit.monthlyInstallment) {
+            setPaymentAmount(String(exactChit.monthlyInstallment));
+          }
+        } else if (groupParam) {
+          setSelectedChitForPayment(groupParam);
         }
-        return groupParam && (c.groupId === groupParam || c.groupName === groupParam);
-      });
-      if (exactChit) {
-        const exactIdx = chitsList.indexOf(exactChit);
-        const exactKey = exactChit.chitId || exactChit.id || `${exactChit.groupId}_${exactChit.ticketNumber || exactIdx}`;
-        setSelectedChitForPayment(exactKey);
-        if (!amountParam && exactChit.monthlyInstallment) {
-          setPaymentAmount(String(exactChit.monthlyInstallment));
+        if (amountParam) {
+          setPaymentAmount(amountParam);
         }
-      } else if (groupParam) {
-        setSelectedChitForPayment(groupParam);
-      }
-      if (amountParam) {
-        setPaymentAmount(amountParam);
-      }
+      }, 0);
+      return () => clearTimeout(timer);
     }
   }, [searchParams, customer]);
 
@@ -807,7 +816,7 @@ export const CustomerProfile = () => {
       setWithdrawAmount(String(eligibleAmount));
     }
 
-    setWithdrawDate(chit.withdrawnAt ? String(chit.withdrawnAt).slice(0, 10) : new Date().toISOString().split('T')[0]);
+    setWithdrawDate(chit.withdrawnAt ? String(chit.withdrawnAt).slice(0, 10) : getTodayIsoDate());
     setWithdrawMode(chit.payoutMode || chit.withdrawnMode || 'Bank Transfer');
     setWithdrawRef(chit.payoutRef || chit.withdrawnRef || '');
     setWithdrawNotes(`Prize money disbursal for ${chit.groupId} - Month ${defaultMonth}`);
@@ -849,8 +858,8 @@ export const CustomerProfile = () => {
 
         const wasAlreadyWithdrawn = Boolean(selectedChitForWithdraw.isWithdrawn);
         const amount = Number(withdrawAmount);
-        const payoutRefNo = withdrawRef.trim() || `DISB-${Date.now().toString().slice(-6)}`;
-        const withdrawnIso = withdrawDate ? new Date(`${withdrawDate}T12:00:00`).toISOString() : new Date().toISOString();
+        const payoutRefNo = withdrawRef.trim() || generateDisbursalId();
+        const withdrawnIso = withdrawDate ? new Date(`${withdrawDate}T12:00:00`).toISOString() : nowIsoString();
         const chitVal = Number(selectedChitForWithdraw.chitValue || selectedChitForWithdraw.amount || 100000);
         const duration = Number(selectedChitForWithdraw.durationMonths || selectedChitForWithdraw.duration || selectedChitForWithdraw.months || 20);
         const postInterestPct = Number(selectedChitForWithdraw.postDrawInterestPct ?? 1);
@@ -929,7 +938,7 @@ export const CustomerProfile = () => {
           });
           if (!updatedExistingDisb) {
             nextLedger.unshift({
-              id: `DISB-${Date.now().toString().slice(-6)}`,
+              id: generateDisbursalId(),
               date: withdrawnIso,
               reference: `${displayId} / ${selectedChitForWithdraw.groupId}`,
               description: `Prize Money Disbursal - Month ${withdrawMonth} (${withdrawMode} Ref: ${payoutRefNo})`,
@@ -945,7 +954,7 @@ export const CustomerProfile = () => {
           localStorage.setItem('ledgerTransactions', JSON.stringify(nextLedger));
         } else {
           const newTxn = {
-            id: `DISB-${Date.now().toString().slice(-6)}`,
+            id: generateDisbursalId(),
             date: withdrawnIso,
             reference: `${displayId} / ${selectedChitForWithdraw.groupId}`,
             description: `Prize Money Disbursal - Month ${withdrawMonth} (${withdrawMode} Ref: ${payoutRefNo})`,
@@ -1391,7 +1400,7 @@ export const CustomerProfile = () => {
             mobile: custPhone10,
             ticketNumber: tNo,
             scheme: targetScheme,
-            deletedAt: new Date().toISOString()
+            deletedAt: nowIsoString()
           }]));
         } catch { }
 
@@ -1519,7 +1528,7 @@ export const CustomerProfile = () => {
           if (!isNaN(d.getTime())) {
             return d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
           }
-        } catch (e) { }
+        } catch { }
         return String(dateVal);
       };
 
@@ -1604,7 +1613,7 @@ export const CustomerProfile = () => {
         const isCredit = editingTxn.type === 'CREDIT';
         const resolvedEditIsoDate = editTxnDate
           ? new Date(editTxnDate.includes('T') ? editTxnDate : `${editTxnDate}T12:00:00`).toISOString()
-          : new Date().toISOString();
+          : nowIsoString();
         const descMonthMatch = editTxnDesc.match(/Month\s+(\d+)/i);
         const resolvedMonthNum = descMonthMatch ? Number(descMonthMatch[1]) : Number(editingTxn.monthNumber || editingTxn.month || 1);
 
@@ -1972,7 +1981,7 @@ export const CustomerProfile = () => {
                 </div>
                 <div className="flex justify-between items-center text-sm">
                   <span className="text-neutral-500 flex items-center gap-2"><Calendar className="w-4 h-4" /> Joined</span>
-                  <span className="font-medium text-neutral-900 text-right">{formatDate(new Date())}</span>
+                  <span className="font-medium text-neutral-900 text-right">{renderDateFormatted}</span>
                 </div>
               </div>
             </div>
@@ -3036,7 +3045,7 @@ export const CustomerProfile = () => {
                       </table>
                     </div>
                     <div className="p-4 border-t border-neutral-200 bg-neutral-50 flex justify-between items-center text-sm text-neutral-500">
-                      <p>Generated on {new Date().toLocaleString('en-IN')}</p>
+                      <p>Generated on {generatedTimestamp}</p>
                       <button
                         onClick={handleDownloadPassbook}
                         className="flex items-center text-primary-600 font-bold hover:text-primary-800 transition-colors cursor-pointer hover:underline"

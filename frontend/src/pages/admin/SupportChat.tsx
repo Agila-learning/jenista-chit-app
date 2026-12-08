@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { 
   MessageSquare, 
   Send, 
@@ -11,7 +11,7 @@ import {
   ChevronRight
 } from 'lucide-react';
 import { fetchClient } from '../../api/client';
-import { useAuth } from '../../store/AuthContext';
+import { useAuth } from '../../store/useAuth';
 import { formatDate } from '../../utils/format';
 
 interface Conversation {
@@ -48,6 +48,59 @@ const QUICK_REPLIES = [
   'Our customer executive is reviewing your request and will contact you shortly.',
 ];
 
+const nowIsoString = () => new Date().toISOString();
+
+const resolveCustomerDetailsFromList = (
+  knownList: any[],
+  idOrPhone?: string,
+  existingName?: string
+) => {
+  if (!idOrPhone && !existingName) return { name: 'Customer', phone: '', code: '' };
+  const cleanDigits = String(idOrPhone || '').replace(/\D/g, '');
+
+  const allKnown = [...knownList];
+  try {
+    const stored = JSON.parse(localStorage.getItem('mockCustomers') || '[]');
+    if (Array.isArray(stored)) {
+      stored.forEach((s: any) => {
+        if (!allKnown.some(k => k.id === s.id || (k.mongoId && k.mongoId === s.mongoId))) {
+          allKnown.push(s);
+        }
+      });
+    }
+  } catch { }
+
+  const found = allKnown.find((c: any) => {
+    const cMobile = String(c.mobile || c.phone || '').replace(/\D/g, '');
+    const cId = String(c.id || c.customerCode || c._id || '').toLowerCase();
+    const target = String(idOrPhone || '').toLowerCase();
+    return (
+      (cleanDigits && cMobile && (cMobile === cleanDigits || cMobile.endsWith(cleanDigits) || cleanDigits.endsWith(cMobile))) ||
+      (cId && cId === target)
+    );
+  });
+
+  if (found) {
+    return {
+      name: found.fullName || found.name || existingName || 'Customer',
+      phone: found.mobile || found.phone || idOrPhone || '',
+      code: found.id || found.customerCode || ''
+    };
+  }
+
+  const hasValidName =
+    existingName &&
+    existingName !== 'Customer' &&
+    existingName !== 'Member' &&
+    existingName !== idOrPhone &&
+    !/^\d+$/.test(existingName);
+  return {
+    name: hasValidName ? existingName : (cleanDigits ? `Member (${idOrPhone})` : (idOrPhone || 'Customer')),
+    phone: cleanDigits ? idOrPhone : '',
+    code: idOrPhone || ''
+  };
+};
+
 export const SupportChat: React.FC = () => {
   const { user } = useAuth();
   const [conversations, setConversations] = useState<Conversation[]>([]);
@@ -62,56 +115,33 @@ export const SupportChat: React.FC = () => {
   const [showNewChatModal, setShowNewChatModal] = useState(false);
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const [fallbackDateIso] = useState(() => new Date().toISOString());
+  const customersListRef = useRef<any[]>([]);
+  const selectedConvRef = useRef<Conversation | null>(null);
+
+  useEffect(() => {
+    customersListRef.current = customersList;
+    selectedConvRef.current = selectedConv;
+  });
 
   const scrollToBottom = () => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   };
 
   // Helper to resolve real customer name from directory if only phone or fallback was stored
-  const resolveCustomerDetails = (idOrPhone?: string, existingName?: string, overrideList?: any[]) => {
-    if (!idOrPhone && !existingName) return { name: 'Customer', phone: '', code: '' };
-    const cleanDigits = String(idOrPhone || '').replace(/\D/g, '');
-
-    const allKnown = [...(overrideList && overrideList.length > 0 ? overrideList : customersList)];
-    try {
-      const stored = JSON.parse(localStorage.getItem('mockCustomers') || '[]');
-      if (Array.isArray(stored)) {
-        stored.forEach((s: any) => {
-          if (!allKnown.some(k => k.id === s.id || (k.mongoId && k.mongoId === s.mongoId))) {
-            allKnown.push(s);
-          }
-        });
-      }
-    } catch { }
-
-    const found = allKnown.find((c: any) => {
-      const cMobile = String(c.mobile || c.phone || '').replace(/\D/g, '');
-      const cId = String(c.id || c.customerCode || c._id || '').toLowerCase();
-      const target = String(idOrPhone || '').toLowerCase();
-      return (cleanDigits && cMobile && (cMobile === cleanDigits || cMobile.endsWith(cleanDigits) || cleanDigits.endsWith(cMobile))) || (cId && cId === target);
-    });
-
-    if (found) {
-      return {
-        name: found.fullName || found.name || existingName || 'Customer',
-        phone: found.mobile || found.phone || idOrPhone || '',
-        code: found.id || found.customerCode || ''
-      };
-    }
-
-    const hasValidName = existingName && existingName !== 'Customer' && existingName !== 'Member' && existingName !== idOrPhone && !/^\d+$/.test(existingName);
-    return {
-      name: hasValidName ? existingName : (cleanDigits ? `Member (${idOrPhone})` : (idOrPhone || 'Customer')),
-      phone: cleanDigits ? idOrPhone : '',
-      code: idOrPhone || ''
-    };
-  };
+  const resolveCustomerDetails = useCallback((idOrPhone?: string, existingName?: string, overrideList?: any[]) => {
+    return resolveCustomerDetailsFromList(
+      overrideList && overrideList.length > 0 ? overrideList : customersListRef.current,
+      idOrPhone,
+      existingName
+    );
+  }, []);
 
   // Load conversations from backend
-  const loadConversations = async (silent = false) => {
+  const loadConversations = useCallback(async (silent = false) => {
     if (!silent) setLoadingConv(true);
     try {
-      let activeCustomers = customersList;
+      let activeCustomers = customersListRef.current;
       if (activeCustomers.length === 0) {
         try {
           const cRes = await fetchClient('/customers');
@@ -133,7 +163,7 @@ export const SupportChat: React.FC = () => {
           };
         });
         setConversations(mapped);
-        if (!selectedConv && mapped.length > 0) {
+        if (!selectedConvRef.current && mapped.length > 0) {
           setSelectedConv(mapped[0]);
         }
       }
@@ -148,12 +178,12 @@ export const SupportChat: React.FC = () => {
             customerName: c.name || c.fullName || 'Customer',
             customerPhone: c.phone || c.mobile || '',
             lastMessage: 'Tap to start live customer support chat...',
-            lastMessageAt: new Date().toISOString(),
+            lastMessageAt: nowIsoString(),
             lastSenderRole: 'SYSTEM',
             unreadCount: 0,
           }));
           setConversations(fallbackList);
-          if (!selectedConv && fallbackList.length > 0) {
+          if (!selectedConvRef.current && fallbackList.length > 0) {
             setSelectedConv(fallbackList[0]);
           }
         }
@@ -161,10 +191,10 @@ export const SupportChat: React.FC = () => {
     } finally {
       if (!silent) setLoadingConv(false);
     }
-  };
+  }, [resolveCustomerDetails]);
 
   // Load registered customers for "New Chat" modal
-  const loadCustomers = async () => {
+  const loadCustomers = useCallback(async () => {
     try {
       const res = await fetchClient('/customers');
       if (res && res.data) {
@@ -176,10 +206,10 @@ export const SupportChat: React.FC = () => {
       const stored = JSON.parse(localStorage.getItem('mockCustomers') || '[]');
       setCustomersList(stored);
     } catch {}
-  };
+  }, []);
 
   // Load messages for the active conversation
-  const loadMessages = async (convId: string, silent = false) => {
+  const loadMessages = useCallback(async (convId: string, silent = false) => {
     if (!silent) setLoadingMsgs(true);
     try {
       const res = await fetchClient(`/chat/messages/${encodeURIComponent(convId)}`);
@@ -195,12 +225,15 @@ export const SupportChat: React.FC = () => {
     } finally {
       if (!silent) setLoadingMsgs(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
-    loadConversations();
-    loadCustomers();
-  }, []);
+    const timer = setTimeout(() => {
+      loadConversations(true);
+      loadCustomers();
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [loadConversations, loadCustomers]);
 
   // Poll for new messages every 3.5s
   useEffect(() => {
@@ -211,18 +244,21 @@ export const SupportChat: React.FC = () => {
       }
     }, 3500);
     return () => clearInterval(interval);
-  }, [selectedConv]);
+  }, [selectedConv, loadConversations, loadMessages]);
 
   // When selected conversation changes, load messages immediately
   useEffect(() => {
     if (selectedConv) {
-      loadMessages(selectedConv.conversationId);
+      const timer = setTimeout(() => {
+        loadMessages(selectedConv.conversationId);
+      }, 0);
       // Mark read
       fetchClient(`/chat/messages/${encodeURIComponent(selectedConv.conversationId)}/read`, {
         method: 'PATCH',
       }).catch(() => {});
+      return () => clearTimeout(timer);
     }
-  }, [selectedConv?.conversationId]);
+  }, [selectedConv, loadMessages]);
 
   useEffect(() => {
     scrollToBottom();
@@ -242,7 +278,7 @@ export const SupportChat: React.FC = () => {
       senderName: user?.name || (user?.role === 'STAFF' ? 'Collection Staff' : 'System Admin'),
       senderRole: (user?.role === 'STAFF' ? 'STAFF' : 'ADMIN'),
       text,
-      createdAt: new Date().toISOString(),
+      createdAt: nowIsoString(),
       status: 'SENT',
     };
 
@@ -276,7 +312,7 @@ export const SupportChat: React.FC = () => {
       customerName: c.name,
       customerPhone: c.phone || c.mobile || '',
       lastMessage: 'Conversation opened',
-      lastMessageAt: new Date().toISOString(),
+      lastMessageAt: nowIsoString(),
       lastSenderRole: 'ADMIN',
       unreadCount: 0,
     };
@@ -286,7 +322,7 @@ export const SupportChat: React.FC = () => {
   };
 
   const filteredConversations = conversations.map((c) => {
-    const resolved = resolveCustomerDetails(c.customerId || c.customerPhone || c.conversationId, c.customerName);
+    const resolved = resolveCustomerDetailsFromList(customersList, c.customerId || c.customerPhone || c.conversationId, c.customerName);
     return {
       ...c,
       customerName: resolved.name || c.customerName || 'Customer',
@@ -401,7 +437,7 @@ export const SupportChat: React.FC = () => {
                           {c.customerName}
                         </p>
                         <span className="text-[10px] text-slate-400">
-                          {formatDate(c.lastMessageAt || new Date())}
+                          {formatDate(c.lastMessageAt || fallbackDateIso)}
                         </span>
                       </div>
                       <p className="text-[11px] text-slate-500 truncate mt-0.5">
@@ -423,7 +459,8 @@ export const SupportChat: React.FC = () => {
 
         {/* Right Pane: Active Message Thread */}
         {selectedConv ? (() => {
-          const activeDetails = resolveCustomerDetails(
+          const activeDetails = resolveCustomerDetailsFromList(
+            customersList,
             selectedConv.customerId || selectedConv.customerPhone || selectedConv.conversationId,
             selectedConv.customerName
           );

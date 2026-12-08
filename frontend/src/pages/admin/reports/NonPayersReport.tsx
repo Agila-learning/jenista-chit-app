@@ -19,77 +19,76 @@ import { isCustomerOrLeadDeleted } from '../../../utils/cascadeDelete';
 import { fetchClient } from '../../../api/client';
 import { buildCustomerChitSchedule } from '../../../utils/customerChitSchedule';
 
+const getInitialLocalOverdue = () => {
+  const allGroups = (JSON.parse(localStorage.getItem('mockChitGroups') || '[]')).filter((g: any) => !isMockGroup(g) && !isDeletedGroup(g));
+  const customers = (JSON.parse(localStorage.getItem('mockCustomers') || '[]')).filter((c: any) => !isMockCustomer(c) && !isCustomerOrLeadDeleted(c.id, c.mobile, c.name));
+  const ledger = JSON.parse(localStorage.getItem('ledgerTransactions') || '[]');
+
+  const rows: any[] = [];
+  const seenKeys = new Set<string>();
+  customers.forEach((cust: any) => {
+    if (!Array.isArray(cust.chits)) return;
+    cust.chits.forEach((chit: any) => {
+      const matchedGrp = allGroups.find((g: any) =>
+        chit.groupId === g.id ||
+        chit.groupId === g.code ||
+        chit.groupName === g.name ||
+        (chit.groupId && chit.groupId.toLowerCase() === String(g.id || '').toLowerCase())
+      );
+      if (isMockGroup(matchedGrp || { id: chit.groupId, name: chit.groupName })) return;
+      if (isDeletedGroup(matchedGrp || { id: chit.groupId, name: chit.groupName })) return;
+
+      const summary = buildCustomerChitSchedule({
+        customer: cust,
+        chit,
+        group: matchedGrp,
+        ledgerTransactions: ledger,
+      });
+      summary.schedule.forEach((r) => {
+        if (r.status === 'OVERDUE' && r.outstandingDue > 0) {
+          const dedupeKey = `${summary.customerId}::${summary.chitId || summary.groupId}::${summary.ticketNumber}::${r.monthNumber}`;
+          if (seenKeys.has(dedupeKey)) return;
+          seenKeys.add(dedupeKey);
+          rows.push({
+            customerId: summary.customerId,
+            customerName: summary.customerName,
+            mobile: summary.mobile,
+            chitId: summary.chitId || '',
+            groupId: summary.groupId,
+            groupName: summary.groupName,
+            scheme: summary.scheme,
+            ticketNumber: summary.ticketNumber || '1',
+            monthNumber: r.monthNumber,
+            monthName: r.monthName,
+            dueDate: r.dueDate,
+            originalDue: r.originalDue,
+            interestCharge: r.interestCharge,
+            revisedDue: r.revisedDue,
+            amountPaid: r.amountPaid,
+            amountDue: r.outstandingDue,
+            overdueDays: r.overdueDays || 1,
+            chitValue: summary.chitValue,
+          });
+        }
+      });
+    });
+  });
+
+  return { allGroups, rows };
+};
+
 export const NonPayersReport: React.FC = () => {
   const navigate = useNavigate();
-  const [nonPayers, setNonPayers] = useState<any[]>([]);
+  const [initialData] = useState(getInitialLocalOverdue);
+  const [nonPayers, setNonPayers] = useState<any[]>(() => initialData.rows);
   const [searchTerm, setSearchTerm] = useState('');
   const [schemeFilter, setSchemeFilter] = useState<'ALL' | 'AUCTION' | 'FIXED' | 'REGULAR'>('ALL');
   const [groupFilter, setGroupFilter] = useState('');
   const [amountRangeFilter, setAmountRangeFilter] = useState<'ALL' | 'UNDER_5K' | '5K_TO_20K' | 'OVER_20K'>('ALL');
-  const [groups, setGroups] = useState<any[]>([]);
+  const [groups] = useState<any[]>(() => initialData.allGroups);
 
   useEffect(() => {
-    const allGroups = (JSON.parse(localStorage.getItem('mockChitGroups') || '[]')).filter((g: any) => !isMockGroup(g) && !isDeletedGroup(g));
-    const customers = (JSON.parse(localStorage.getItem('mockCustomers') || '[]')).filter((c: any) => !isMockCustomer(c) && !isCustomerOrLeadDeleted(c.id, c.mobile, c.name));
-    const ledger = JSON.parse(localStorage.getItem('ledgerTransactions') || '[]');
-
-    setGroups(allGroups);
-
-    const buildLocalOverdueRows = () => {
-      const rows: any[] = [];
-      const seenKeys = new Set<string>();
-      customers.forEach((cust: any) => {
-        if (!Array.isArray(cust.chits)) return;
-        cust.chits.forEach((chit: any) => {
-          const matchedGrp = allGroups.find((g: any) =>
-            chit.groupId === g.id ||
-            chit.groupId === g.code ||
-            chit.groupName === g.name ||
-            (chit.groupId && chit.groupId.toLowerCase() === String(g.id || '').toLowerCase())
-          );
-          if (isMockGroup(matchedGrp || { id: chit.groupId, name: chit.groupName })) return;
-          if (isDeletedGroup(matchedGrp || { id: chit.groupId, name: chit.groupName })) return;
-
-          const summary = buildCustomerChitSchedule({
-            customer: cust,
-            chit,
-            group: matchedGrp,
-            ledgerTransactions: ledger,
-          });
-          summary.schedule.forEach((r) => {
-            if (r.status === 'OVERDUE' && r.outstandingDue > 0) {
-              const dedupeKey = `${summary.customerId}::${summary.chitId || summary.groupId}::${summary.ticketNumber}::${r.monthNumber}`;
-              if (seenKeys.has(dedupeKey)) return;
-              seenKeys.add(dedupeKey);
-              rows.push({
-                customerId: summary.customerId,
-                customerName: summary.customerName,
-                mobile: summary.mobile,
-                chitId: summary.chitId || '',
-                groupId: summary.groupId,
-                groupName: summary.groupName,
-                scheme: summary.scheme,
-                ticketNumber: summary.ticketNumber || '1',
-                monthNumber: r.monthNumber,
-                monthName: r.monthName,
-                dueDate: r.dueDate,
-                originalDue: r.originalDue,
-                interestCharge: r.interestCharge,
-                revisedDue: r.revisedDue,
-                amountPaid: r.amountPaid,
-                amountDue: r.outstandingDue,
-                overdueDays: r.overdueDays || 1,
-                chitValue: summary.chitValue,
-              });
-            }
-          });
-        });
-      });
-      return rows;
-    };
-
-    const localRows = buildLocalOverdueRows();
-    setNonPayers(localRows);
+    const localRows = initialData.rows;
 
     fetchClient('/financials/overdue')
       .then((res: any) => {
@@ -118,7 +117,7 @@ export const NonPayersReport: React.FC = () => {
         }
       })
       .catch(() => {});
-  }, []);
+  }, [initialData.rows]);
 
   // Filtered dataset
   const filteredData = useMemo(() => {

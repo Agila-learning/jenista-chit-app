@@ -7,7 +7,7 @@ import {
 } from 'lucide-react';
 import { formatCurrency, formatDate, formatDateTime } from '../../utils/format';
 import { printCashReceipt } from '../../utils/receiptPrinter';
-import { useAuth } from '../../store/AuthContext';
+import { useAuth } from '../../store/useAuth';
 import { fetchClient } from '../../api/client';
 import { FixedPlanSchedule } from '../../components/customer/FixedPlanSchedule';
 import { AuctionPlanSchedule } from '../../components/customer/AuctionPlanSchedule';
@@ -29,6 +29,9 @@ import {
   type Announcement 
 } from '../../utils/notificationsData';
 import { CustomerChatWidget } from '../../components/customer/CustomerChatWidget';
+
+const getTodayIsoDate = () => new Date().toISOString().split('T')[0];
+const nowIsoString = () => new Date().toISOString();
 
 export const CustomerDashboard = () => {
   const navigate = useNavigate();
@@ -459,7 +462,7 @@ export const CustomerDashboard = () => {
     }
     printCashReceipt({
       receiptNo: row.receiptNo || `REC-M${row.monthNumber}-${chit?.ticketNumber || '1'}`,
-      date: row.paidOn || new Date().toISOString().split('T')[0],
+      date: row.paidOn || getTodayIsoDate(),
       customerName: user?.name || 'Customer',
       customerId: user?.id || 'CUST',
       customerMobile: user?.phone || '',
@@ -602,7 +605,7 @@ export const CustomerDashboard = () => {
     if (!window.confirm(`Confirm that you have received the prize money of ${formatCurrency(wReq.eligibleAmount)} into your bank / UPI account?`)) {
       return;
     }
-    const ackTime = new Date().toISOString();
+    const ackTime = nowIsoString();
     
     // 1. Update local storage
     const local = JSON.parse(localStorage.getItem('withdrawalRequests') || '[]');

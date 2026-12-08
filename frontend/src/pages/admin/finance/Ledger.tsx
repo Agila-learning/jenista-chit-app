@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useMemo, useCallback } from 'react';
 import { Button } from '../../../components/common/Button';
 import { 
   Search, 
@@ -24,11 +24,76 @@ import { formatCurrency, formatDate } from '../../../utils/format';
 import { printCashReceipt } from '../../../utils/receiptPrinter';
 import { isMockGroup } from '../../../utils/cleanMockData';
 
+const loadInitialLedgerData = () => {
+  const saved = localStorage.getItem('ledgerTransactions');
+  let txns: any[] = [];
+  if (saved) {
+    try {
+      const deletedIds = new Set<string>(JSON.parse(localStorage.getItem('deletedCustomerIds') || '[]'));
+      const rawParsed = JSON.parse(saved);
+      if (Array.isArray(rawParsed)) {
+        txns = rawParsed.filter((t: any) =>
+          !deletedIds.has(t.id) &&
+          !deletedIds.has(t.customerId) &&
+          !deletedIds.has(t.paymentRequestId) &&
+          !deletedIds.has(t.receiptNo) &&
+          (!t.mobileNumber || !deletedIds.has(t.mobileNumber.replace(/\D/g, '')))
+        );
+      }
+    } catch {
+      txns = [];
+    }
+  }
+
+  const custsRaw = localStorage.getItem('mockCustomers');
+  const custMap: Record<string, any> = {};
+  if (custsRaw) {
+    try {
+      const parsed = JSON.parse(custsRaw);
+      if (Array.isArray(parsed)) {
+        parsed.forEach((c: any) => {
+          if (c.id) custMap[c.id.toLowerCase()] = c;
+          if (c.customerCode) custMap[c.customerCode.toLowerCase()] = c;
+          if (c.mongoId) custMap[c.mongoId.toLowerCase()] = c;
+          if (c.mobile) custMap[c.mobile.replace(/\D/g, '')] = c;
+        });
+      }
+    } catch {}
+  }
+
+  const groupsRaw = localStorage.getItem('mockChitGroups');
+  const groupNames = new Set<string>();
+  if (groupsRaw) {
+    try {
+      const parsedG = JSON.parse(groupsRaw);
+      if (Array.isArray(parsedG)) {
+        parsedG.filter((g: any) => !isMockGroup(g)).forEach((g: any) => {
+          if (g.name) groupNames.add(g.name);
+          else if (g.id) groupNames.add(g.id);
+        });
+      }
+    } catch {}
+  }
+
+  txns.forEach((t: any) => {
+    if (t.groupId) groupNames.add(t.groupId);
+    if (t.chitGroup) groupNames.add(t.chitGroup);
+  });
+
+  return {
+    txns,
+    custMap,
+    groupNames: Array.from(groupNames),
+  };
+};
+
 export const Ledger: React.FC = () => {
   const [searchTerm, setSearchTerm] = useState('');
-  const [transactions, setTransactions] = useState<any[]>([]);
-  const [customersMap, setCustomersMap] = useState<Record<string, any>>({});
-  const [availableGroups, setAvailableGroups] = useState<string[]>([]);
+  const [initialLedger] = useState(loadInitialLedgerData);
+  const [transactions, setTransactions] = useState<any[]>(() => initialLedger.txns);
+  const [customersMap] = useState<Record<string, any>>(() => initialLedger.custMap);
+  const [availableGroups] = useState<string[]>(() => initialLedger.groupNames);
+  const [renderTimeMs] = useState(() => Date.now());
 
   // Filter States
   const [paymentMethodFilter, setPaymentMethodFilter] = useState<string>('ALL');
@@ -145,73 +210,8 @@ export const Ledger: React.FC = () => {
     setEditingTxn(null);
   };
 
-  useEffect(() => {
-    // 1. Load transactions from localStorage
-    const saved = localStorage.getItem('ledgerTransactions');
-    let txns: any[] = [];
-    if (saved) {
-      try {
-        const deletedIds = new Set<string>(JSON.parse(localStorage.getItem('deletedCustomerIds') || '[]'));
-        const rawParsed = JSON.parse(saved);
-        if (Array.isArray(rawParsed)) {
-          txns = rawParsed.filter((t: any) => 
-            !deletedIds.has(t.id) &&
-            !deletedIds.has(t.customerId) &&
-            !deletedIds.has(t.paymentRequestId) &&
-            !deletedIds.has(t.receiptNo) &&
-            (!t.mobileNumber || !deletedIds.has(t.mobileNumber.replace(/\D/g, '')))
-          );
-        }
-      } catch {
-        txns = [];
-      }
-    }
-
-    // 2. Load customers for dynamic name resolution if missing
-    const custsRaw = localStorage.getItem('mockCustomers');
-    const custMap: Record<string, any> = {};
-    if (custsRaw) {
-      try {
-        const parsed = JSON.parse(custsRaw);
-        if (Array.isArray(parsed)) {
-          parsed.forEach((c: any) => {
-            if (c.id) custMap[c.id.toLowerCase()] = c;
-            if (c.customerCode) custMap[c.customerCode.toLowerCase()] = c;
-            if (c.mongoId) custMap[c.mongoId.toLowerCase()] = c;
-            if (c.mobile) custMap[c.mobile.replace(/\D/g, '')] = c;
-          });
-        }
-      } catch {}
-    }
-    setCustomersMap(custMap);
-
-    // 3. Extract unique group names for filter dropdown
-    const groupsRaw = localStorage.getItem('mockChitGroups');
-    const groupNames = new Set<string>();
-    if (groupsRaw) {
-      try {
-        const parsedG = JSON.parse(groupsRaw);
-        if (Array.isArray(parsedG)) {
-          parsedG.filter((g: any) => !isMockGroup(g)).forEach((g: any) => {
-            if (g.name) groupNames.add(g.name);
-            else if (g.id) groupNames.add(g.id);
-          });
-        }
-      } catch {}
-    }
-
-    // Also collect group names from transactions themselves
-    txns.forEach((t: any) => {
-      if (t.groupId) groupNames.add(t.groupId);
-      if (t.chitGroup) groupNames.add(t.chitGroup);
-    });
-
-    setAvailableGroups(Array.from(groupNames));
-    setTransactions(txns);
-  }, []);
-
   // Helper to resolve customer details from txn
-  const resolveCustomer = (txn: any) => {
+  const resolveCustomer = useCallback((txn: any) => {
     if (txn.customerName && txn.customerName !== 'Valued Member') {
       return {
         name: txn.customerName,
@@ -262,7 +262,7 @@ export const Ledger: React.FC = () => {
       id: txn.customerId || txn.reference?.split('/')?.[0]?.trim() || '',
       phone: txn.mobileNumber || ''
     };
-  };
+  }, [customersMap]);
 
   // Helper to determine transaction payment method
   const resolvePaymentMethod = (txn: any): string => {
@@ -324,7 +324,7 @@ export const Ledger: React.FC = () => {
         const txnDate = txn.date ? new Date(txn.date) : null;
         if (!txnDate || isNaN(txnDate.getTime())) return false;
 
-        const now = new Date();
+        const now = new Date(renderTimeMs);
         const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
 
         if (dateFilter === 'TODAY') {
@@ -361,7 +361,7 @@ export const Ledger: React.FC = () => {
 
       return true;
     });
-  }, [transactions, searchTerm, paymentMethodFilter, dateFilter, customDate, groupFilter, schemeFilter, customersMap]);
+  }, [transactions, searchTerm, paymentMethodFilter, dateFilter, customDate, groupFilter, schemeFilter, resolveCustomer, renderTimeMs]);
 
   // Compute summary for current filtered view
   const totalCredits = filtered.filter(t => t.type === 'CREDIT').reduce((s, t) => s + Number(t.amount || 0), 0);

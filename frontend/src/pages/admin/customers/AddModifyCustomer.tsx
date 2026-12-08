@@ -5,7 +5,7 @@ import { Search, User, Phone, Lock, Eye, EyeOff, ShieldCheck, CreditCard, Users 
 import { Input } from '../../../components/common/Input';
 import { Button } from '../../../components/common/Button';
 import { fetchClient } from '../../../api/client';
-import { useAuth } from '../../../store/AuthContext';
+import { useAuth } from '../../../store/useAuth';
 import { isMockCustomer, isMockGroup, isDeletedGroup } from '../../../utils/cleanMockData';
 import { addSystemNotification, saveWebsiteLead } from '../../../utils/notificationsData';
 import { mergeCustomerChitsSafely, syncLocalCustomersToBackend } from '../../../utils/serverSync';
@@ -978,17 +978,22 @@ export const AddModifyCustomer = () => {
     setActiveAction('ADD');
   };
 
+  const handleConfirmRef = useRef(handleConfirm);
+  useEffect(() => {
+    handleConfirmRef.current = handleConfirm;
+  });
+
   // Keyboard shortcut: Ctrl + S (or Cmd + S) to save customer and proceed to next step
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
         e.preventDefault();
-        handleConfirm();
+        handleConfirmRef.current();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [activeAction, activeCustomer]);
+  }, []);
 
   return (
     <ActionLayout 

@@ -10,6 +10,8 @@ interface ChatMessage {
   options?: { label: string; action: string }[];
 }
 
+const nextChatId = (prefix: 'user' | 'bot') => `${prefix}-${Date.now()}`;
+
 export const FloatingWhatsApp: React.FC = () => {
   const [isOpen, setIsOpen] = useState(false);
   const [lang, setLang] = useState<Language>('EN');
@@ -189,7 +191,7 @@ Your data is safely isolated and protected under Chit Funds Act, 1982.`,
 
   const handleOptionClick = async (action: string, label: string) => {
     const userMsg: ChatMessage = {
-      id: `user-${Date.now()}`,
+      id: nextChatId('user'),
       sender: 'user',
       text: label,
     };
@@ -199,7 +201,7 @@ Your data is safely isolated and protected under Chit Funds Act, 1982.`,
     switch (action) {
       case 'COMPARE_PLANS':
         botResponse = {
-          id: `bot-${Date.now()}`,
+          id: nextChatId('bot'),
           sender: 'bot',
           text: currentI18n.plansText,
           options: [
@@ -212,7 +214,7 @@ Your data is safely isolated and protected under Chit Funds Act, 1982.`,
 
       case 'CALCULATOR':
         botResponse = {
-          id: `bot-${Date.now()}`,
+          id: nextChatId('bot'),
           sender: 'bot',
           text: currentI18n.calcText,
           options: [
@@ -225,7 +227,7 @@ Your data is safely isolated and protected under Chit Funds Act, 1982.`,
 
       case 'DOCS':
         botResponse = {
-          id: `bot-${Date.now()}`,
+          id: nextChatId('bot'),
           sender: 'bot',
           text: currentI18n.docsText,
           options: [
@@ -237,7 +239,7 @@ Your data is safely isolated and protected under Chit Funds Act, 1982.`,
 
       case 'BRANCH':
         botResponse = {
-          id: `bot-${Date.now()}`,
+          id: nextChatId('bot'),
           sender: 'bot',
           text: currentI18n.branchText,
           options: [
@@ -249,7 +251,7 @@ Your data is safely isolated and protected under Chit Funds Act, 1982.`,
 
       case 'TRACK_PROMPT':
         botResponse = {
-          id: `bot-${Date.now()}`,
+          id: nextChatId('bot'),
           sender: 'bot',
           text: currentI18n.trackingPrompt,
           options: [
@@ -282,7 +284,7 @@ Your data is safely isolated and protected under Chit Funds Act, 1982.`,
 
     // User Message
     const userMsg: ChatMessage = {
-      id: `user-${Date.now()}`,
+      id: nextChatId('user'),
       sender: 'user',
       text: clean,
     };
@@ -334,7 +336,7 @@ Your data is safely isolated and protected under Chit Funds Act, 1982.`,
     }
 
     const botResponse: ChatMessage = {
-      id: `bot-${Date.now()}`,
+      id: nextChatId('bot'),
       sender: 'bot',
       text: replyText,
       options: [

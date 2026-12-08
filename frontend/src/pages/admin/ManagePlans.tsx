@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { Plus, Trash2, Edit2, Gavel, Table, Sparkles, Eye, Layers, ShieldCheck } from 'lucide-react';
 import { formatCurrency } from '../../utils/format';
 import { 
@@ -82,11 +82,12 @@ export const ManagePlans = () => {
       ? fixedCategories 
       : auctionCategories;
 
-  useEffect(() => {
+  const activeCategoryValue = useMemo(() => {
     if (currentCategories.length > 0 && !currentCategories.some(c => c.value === selectedCategoryValue)) {
-      setSelectedCategoryValue(currentCategories[0].value);
+      return currentCategories[0].value;
     }
-  }, [activeTab, currentCategories]);
+    return selectedCategoryValue;
+  }, [currentCategories, selectedCategoryValue]);
 
   const handleOpenAdd = () => {
     setModalMode('add');
@@ -176,11 +177,11 @@ export const ManagePlans = () => {
   const previewAuction = calculateAuctionPlanSchedule(previewValue, previewDuration);
 
   // Active category calculation for the table
-  const selectedCatObj = currentCategories.find(c => c.value === selectedCategoryValue);
+  const selectedCatObj = currentCategories.find(c => c.value === activeCategoryValue);
   const selectedCatDuration = selectedCatObj?.duration || 20;
-  const activeRegularDetails = calculateRegularPlanSchedule(selectedCategoryValue, selectedCatDuration);
-  const activeFixedDetails = calculateFixedPlanSchedule(selectedCategoryValue, selectedCatDuration);
-  const activeAuctionDetails = calculateAuctionPlanSchedule(selectedCategoryValue, selectedCatDuration);
+  const activeRegularDetails = calculateRegularPlanSchedule(activeCategoryValue, selectedCatDuration);
+  const activeFixedDetails = calculateFixedPlanSchedule(activeCategoryValue, selectedCatDuration);
+  const activeAuctionDetails = calculateAuctionPlanSchedule(activeCategoryValue, selectedCatDuration);
 
   return (
     <div className="space-y-6 animate-in fade-in duration-300">
@@ -269,7 +270,7 @@ export const ManagePlans = () => {
       {/* Category Cards with Auto-Calculated Highlights */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         {currentCategories.map((cat) => {
-          const isSelected = selectedCategoryValue === cat.value;
+          const isSelected = activeCategoryValue === cat.value;
           const catDuration = cat.duration || 20;
           const regularCalc = calculateRegularPlanSchedule(cat.value, catDuration);
           const fixedCalc = calculateFixedPlanSchedule(cat.value, catDuration);
@@ -446,7 +447,7 @@ export const ManagePlans = () => {
                   ? 'Regular Plan Auto-Calculated Schedule' 
                   : activeTab === 'fixed' 
                     ? 'Fixed Plan Auto-Calculated Schedule' 
-                    : 'Auction Plan Auto-Calculated Schedule'} • {formatCurrency(selectedCategoryValue)}
+                    : 'Auction Plan Auto-Calculated Schedule'} • {formatCurrency(activeCategoryValue)}
               </h3>
               <p className="text-xs text-white/80">
                 {selectedCatDuration} Months • {selectedCatDuration} Members • {activeTab === 'regular' ? (selectedCatDuration === 20 ? 'Based on Official Jenista Chits Pamphlet' : 'Dynamic Tamil Nadu Chit Fund Standard') : 'Generated dynamically from formula'}
@@ -598,7 +599,7 @@ export const ManagePlans = () => {
                     {formatCurrency(activeFixedDetails.maxPayout)}
                   </td>
                   <td className="py-3 px-4 text-emerald-900 text-xs font-bold">
-                    +{((activeFixedDetails.maxPayout / selectedCategoryValue - 1) * 100).toFixed(0)}% Return ({selectedCatDuration}M)
+                    +{((activeFixedDetails.maxPayout / activeCategoryValue - 1) * 100).toFixed(0)}% Return ({selectedCatDuration}M)
                   </td>
                 </tr>
               </tbody>

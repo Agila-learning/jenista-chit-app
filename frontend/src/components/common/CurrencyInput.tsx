@@ -1,4 +1,4 @@
-import React, { useRef, useLayoutEffect, useState, useEffect } from 'react';
+import React, { useRef, useLayoutEffect, useState } from 'react';
 import { formatIndianNumber, parseIndianNumber, calculateIndianCursorPosition } from '../../utils/indianCurrency';
 import { cn } from '../../utils/cn';
 
@@ -34,26 +34,23 @@ export const CurrencyInput = React.forwardRef<HTMLInputElement, CurrencyInputPro
     const generatedId = React.useId();
     const inputId = id || generatedId;
 
-    // Track the internal formatted display string
-    const [displayValue, setDisplayValue] = useState<string>(() => {
-      if (value === null || value === undefined || value === '') return '';
-      return formatIndianNumber(value, { allowDecimals });
-    });
+    // Track the internal formatted display string while user is actively editing
+    const [localEdit, setLocalEdit] = useState<{
+      text: string;
+      allowDecimals: boolean;
+    } | null>(null);
+
+    const displayValue =
+      localEdit !== null &&
+      localEdit.allowDecimals === allowDecimals &&
+      parseIndianNumber(localEdit.text) === parseIndianNumber(value)
+        ? localEdit.text
+        : value === null || value === undefined || value === ''
+          ? ''
+          : formatIndianNumber(value, { allowDecimals });
 
     // Store cursor position to restore after React render
     const cursorRef = useRef<number | null>(null);
-
-    // Sync when external value prop changes
-    useEffect(() => {
-      const formatted = formatIndianNumber(value, { allowDecimals });
-      setDisplayValue(prev => {
-        // If numeric value didn't change, avoid resetting display to preserve user-entered decimal points like "100."
-        if (parseIndianNumber(prev) === parseIndianNumber(value)) {
-          return prev;
-        }
-        return formatted;
-      });
-    }, [value, allowDecimals]);
 
     // Restore cursor position seamlessly
     useLayoutEffect(() => {
@@ -82,7 +79,7 @@ export const CurrencyInput = React.forwardRef<HTMLInputElement, CurrencyInputPro
       const newCursorPos = calculateIndianCursorPosition(rawEntered, currentCursor, formatted);
 
       cursorRef.current = newCursorPos;
-      setDisplayValue(formatted);
+      setLocalEdit({ text: formatted, allowDecimals });
 
       const rawNumeric = parseIndianNumber(formatted);
       onChange(rawNumeric, formatted, sanitized);

@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import { useParams, useSearchParams, useNavigate, Link } from 'react-router-dom';
 import { 
   ArrowLeft, 
@@ -23,7 +23,7 @@ import {
 } from 'lucide-react';
 import { formatCurrency } from '../../../utils/format';
 import { printCashReceipt } from '../../../utils/receiptPrinter';
-import { useAuth } from '../../../store/AuthContext';
+import { useAuth } from '../../../store/useAuth';
 import {
   buildCustomerChitSchedule,
   mapBackendFinancialsToSummary,
@@ -38,6 +38,8 @@ import { savePaymentRequest } from '../../../utils/paymentRequestsData';
 import { isSameTicket } from '../../../utils/cascadeDelete';
 import { isRealChitId, normalizePhone10, doesTxnMatchSeat } from '../../../utils/seatKey';
 import { syncDeletedTombstonesFromBackend, syncReceiptsWithBackend } from '../../../utils/serverSync';
+
+const getTodayIsoDate = () => new Date().toISOString().split('T')[0];
 
 export const CustomerChitScheduleScreen = () => {
   const { id: customerIdParam } = useParams<{ id: string }>();
@@ -88,7 +90,7 @@ export const CustomerChitScheduleScreen = () => {
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [chitGroups, setChitGroups] = useState<any[]>([]);
 
-  const loadData = async () => {
+  const loadData = useCallback(async () => {
     try {
       const targetId = customerIdParam || user?.id || '';
       if (!targetId) return;
@@ -318,7 +320,7 @@ export const CustomerChitScheduleScreen = () => {
     } finally {
       setLoading(false);
     }
-  };
+  }, [customerIdParam, user, groupParam, ticketParam, chitIdParam, openMonthParam]);
 
   useEffect(() => {
     loadData();
@@ -332,7 +334,7 @@ export const CustomerChitScheduleScreen = () => {
       window.removeEventListener('storage', loadData);
       window.removeEventListener('ledgerSync', loadData);
     };
-  }, [customerIdParam, groupParam, ticketParam, chitIdParam]);
+  }, [loadData]);
 
   const getGroupDetails = (groupId?: string, groupName?: string) => {
     const cleanId = String(groupId || '').toLowerCase();
@@ -1218,7 +1220,7 @@ export const CustomerChitScheduleScreen = () => {
     }
     printCashReceipt({
       receiptNo: row.receiptNo || `REC-M${row.monthNumber}-${scheduleData.ticketNumber}`,
-      date: row.paidOn || new Date().toISOString().split('T')[0],
+      date: row.paidOn || getTodayIsoDate(),
       customerName: scheduleData.customerName,
       customerId: scheduleData.customerId,
       customerMobile: scheduleData.mobile,

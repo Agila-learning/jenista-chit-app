@@ -12,7 +12,7 @@ import {
   User,
   ShieldCheck
 } from 'lucide-react';
-import { useAuth } from '../../store/AuthContext';
+import { useAuth } from '../../store/useAuth';
 import { fetchClient } from '../../api/client';
 
 export const LoginPage: React.FC = () => {

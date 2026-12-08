@@ -39,7 +39,7 @@ import {
 } from 'lucide-react';
 import { ResponsiveContainer, PieChart, Pie, Cell, Tooltip as RechartsTooltip } from 'recharts';
 import { formatCurrency, formatDate, formatIsoToDmy, parseDmyToIso } from '../../utils/format';
-import { useAuth } from '../../store/AuthContext';
+import { useAuth } from '../../store/useAuth';
 import { StaffDashboard } from '../staff/StaffDashboard';
 import { fetchClient } from '../../api/client';
 import {
@@ -61,6 +61,14 @@ import {
   getStoredBankAccounts,
   resolveBankForPayment
 } from '../../utils/bankAccountsData';
+
+const nowIsoString = () => new Date().toISOString();
+const getTodayIsoDate = () => new Date().toISOString().split('T')[0];
+const getCurrentMonthPrefix = () => new Date().toISOString().slice(0, 7);
+const generateLedgerHoId = () => `LEDGER-HO-${Date.now().toString().slice(-6)}`;
+const generateLeadCustomerCode = () => `TC-${Math.floor(10000 + Math.random() * 90000)}`;
+const generateGroupCodeSuffix = () => Date.now().toString().slice(-4);
+const nowLocaleString = () => new Date().toLocaleString('en-IN');
 
 export const AdminDashboard = () => {
   const navigate = useNavigate();
@@ -168,7 +176,9 @@ export const AdminDashboard = () => {
   const [bankMemberSearchQuery, setBankMemberSearchQuery] = useState('');
 
   // Live greeting determination
-  const currentHour = new Date().getHours();
+  const [currentHour] = useState(() => new Date().getHours());
+  const [renderNowMs] = useState(() => Date.now());
+  const [currentMonthStr] = useState(getCurrentMonthPrefix);
   const greeting = currentHour < 12 ? 'Good Morning' : currentHour < 17 ? 'Good Afternoon' : 'Good Evening';
   const adminDisplayName = user?.name || 'Santy Y';
 
@@ -221,8 +231,8 @@ export const AdminDashboard = () => {
     if (targetH) {
       const existingLedger = JSON.parse(localStorage.getItem('ledgerTransactions') || '[]');
       const ledgerEntry = {
-        id: `LEDGER-HO-${Date.now().toString().slice(-6)}`,
-        date: new Date().toISOString(),
+        id: generateLedgerHoId(),
+        date: nowIsoString(),
         type: 'CREDIT',
         category: 'STAFF_HANDOVER',
         amount: Number(targetH.totalCashCollected || 0),
@@ -257,22 +267,22 @@ export const AdminDashboard = () => {
       targetGroup = cleanGroups[0];
     }
 
-    const now = new Date();
     const gStart = targetGroup?.startMonth || targetGroup?.startingMonth || targetGroup?.startDate || targetGroup?.firstDueDate;
-    const effectiveDueDate = gStart ? (gStart.length === 7 ? `${gStart}-15` : gStart) : now.toISOString().split('T')[0];
+    const effectiveDueDate = gStart ? (gStart.length === 7 ? `${gStart}-15` : gStart) : getTodayIsoDate();
+    const nowForApproval = new Date(effectiveDueDate);
     let paymentStartsMonth = cust.paymentStartsMonth;
     if (!paymentStartsMonth && gStart) {
       try {
-        const p = new Date(effectiveDueDate);
-        if (!isNaN(p.getTime())) {
-          paymentStartsMonth = p.toLocaleDateString('en-IN', { month: 'short', year: 'numeric' });
+        if (!isNaN(nowForApproval.getTime())) {
+          paymentStartsMonth = nowForApproval.toLocaleDateString('en-IN', { month: 'short', year: 'numeric' });
         }
       } catch { }
     }
+    const todayFallbackDate = new Date(renderNowMs);
     if (!paymentStartsMonth) {
-      paymentStartsMonth = now.toLocaleDateString('en-IN', { month: 'short', year: 'numeric' });
+      paymentStartsMonth = todayFallbackDate.toLocaleDateString('en-IN', { month: 'short', year: 'numeric' });
     }
-    const monthJoined = cust.monthJoined || now.toLocaleDateString('en-IN', { month: 'short', year: 'numeric' });
+    const monthJoined = cust.monthJoined || todayFallbackDate.toLocaleDateString('en-IN', { month: 'short', year: 'numeric' });
 
     let assignedTicket = cust.chits?.[0]?.ticketNumber || '1';
     if (targetGroup) {
@@ -295,7 +305,7 @@ export const AdminDashboard = () => {
           monthlyInstallment: Math.round(Number(targetGroup.value) / Number(targetGroup.duration || 20)),
           monthJoined,
           paymentStartsMonth,
-          joiningDate: cust.joiningDate || now.toISOString(),
+          joiningDate: cust.joiningDate || nowIsoString(),
           dueDate: effectiveDueDate,
           firstDueDate: effectiveDueDate,
           paymentStatus: 'DUE',
@@ -334,7 +344,7 @@ export const AdminDashboard = () => {
             monthlyInstallment: Math.round(Number(targetGroup.value) / Number(targetGroup.duration || 20)),
             monthJoined,
             paymentStartsMonth,
-            joiningDate: cust.joiningDate || now.toISOString(),
+            joiningDate: cust.joiningDate || nowIsoString(),
             dueDate: effectiveDueDate,
             firstDueDate: effectiveDueDate,
             paymentStatus: 'DUE'
@@ -358,7 +368,7 @@ export const AdminDashboard = () => {
             months: Number(targetGroup.duration || 20),
             ticketNumber: assignedTicket,
             scheme: targetGroup.scheme || 'Regular',
-            joiningDate: c.joiningDate || now.toISOString(),
+            joiningDate: c.joiningDate || nowIsoString(),
             monthJoined,
             paymentStartsMonth,
             dueDate: effectiveDueDate,
@@ -397,18 +407,22 @@ export const AdminDashboard = () => {
     alert(`Customer ${cust.name} approved and assigned to ${targetGroup?.name || 'Chit Group'}!`);
   };
 
-  const nowFormatted = new Date().toLocaleString('en-IN', {
-    day: 'numeric',
-    month: 'short',
-    year: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: true
-  });
+  const [nowFormatted] = useState(() =>
+    new Date().toLocaleString('en-IN', {
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: true
+    })
+  );
 
   useEffect(() => {
     // 1. Purge legacy mock data from localStorage
-    purgeMockData();
+    const initTimer = setTimeout(() => {
+      purgeMockData();
+    }, 0);
 
     // Unified Groups Sync: Aggregates groups from mockChitGroups, chitGroupMemberships, customer.chits, and backend
     const syncAndLoadAllGroups = (liveCustomers?: any[]) => {
@@ -659,20 +673,32 @@ export const AdminDashboard = () => {
       return finalGroups;
     };
 
-    // Initial load and sync of all groups
-    syncAndLoadAllGroups();
+    // Initial load and sync of all groups (deferred to avoid synchronous setState in effect)
+    const bootstrapTimer = setTimeout(() => {
+      syncAndLoadAllGroups();
 
-    // Load initial local customers
-    const c = localStorage.getItem('mockCustomers');
-    if (c) {
-      try {
-        const parsed = JSON.parse(c);
-        const cleanCust = Array.isArray(parsed) ? parsed.filter((cust: any) => !isMockCustomer(cust)) : [];
-        setCustomers(cleanCust);
-      } catch {
-        setCustomers([]);
+      const c = localStorage.getItem('mockCustomers');
+      if (c) {
+        try {
+          const parsed = JSON.parse(c);
+          const cleanCust = Array.isArray(parsed) ? parsed.filter((cust: any) => !isMockCustomer(cust)) : [];
+          setCustomers(cleanCust);
+        } catch {
+          setCustomers([]);
+        }
       }
-    }
+
+      loadPaymentRequests();
+
+      const rawHo = localStorage.getItem('staffHandovers');
+      if (rawHo) {
+        try {
+          setHandovers(JSON.parse(rawHo));
+        } catch {
+          setHandovers([]);
+        }
+      }
+    }, 0);
 
     // Listen to real-time storage updates
     const handleStorageChange = () => {
@@ -920,10 +946,10 @@ export const AdminDashboard = () => {
                 if (rawP.toLowerCase().includes('fix')) dScheme = 'Fixed';
                 else if (rawP.toLowerCase().includes('reg')) dScheme = 'Regular';
                 if (!lead.convertedCustomerId) {
-                  lead.convertedCustomerId = `TC-${Math.floor(10000 + Math.random() * 90000)}`;
+                  lead.convertedCustomerId = generateLeadCustomerCode();
                   try {
                     localStorage.setItem('websiteLeads', JSON.stringify(storedLeads));
-                  } catch (e) { }
+                  } catch { }
                 }
                 const newCode = lead.convertedCustomerId;
 
@@ -952,10 +978,10 @@ export const AdminDashboard = () => {
                       duration: 20,
                       ticketNumber: '1',
                       paymentStatus: 'ACTIVE',
-                      joiningDate: lead.submittedAt || new Date().toISOString()
+                      joiningDate: lead.submittedAt || nowIsoString()
                     }
                   ],
-                  createdAt: lead.submittedAt || new Date().toISOString()
+                  createdAt: lead.submittedAt || nowIsoString()
                 });
               }
             });
@@ -970,20 +996,12 @@ export const AdminDashboard = () => {
       })
       .catch((err) => console.log('MongoDB customers offline:', err));
 
-    loadPaymentRequests();
     const unsubPaymentSync = onPaymentSync(loadPaymentRequests);
     const paymentPollInterval = setInterval(loadPaymentRequests, 3000);
 
-    const rawHo = localStorage.getItem('staffHandovers');
-    if (rawHo) {
-      try {
-        setHandovers(JSON.parse(rawHo));
-      } catch {
-        setHandovers([]);
-      }
-    }
-
     return () => {
+      clearTimeout(initTimer);
+      clearTimeout(bootstrapTimer);
       window.removeEventListener('storage', handleStorageChange);
       window.removeEventListener('groupSync', handleStorageChange);
       window.removeEventListener('paymentSync', handleStorageChange);
@@ -1004,27 +1022,30 @@ export const AdminDashboard = () => {
 
   // Keep selectedSchemeFilter and selectedGroup synchronized with URL query params so Browser Back restores exact state
   useEffect(() => {
-    const viewParam = searchParams.get('view');
-    if (viewParam === 'GROUPS' || viewParam === 'FIXED' || viewParam === 'REGULAR' || viewParam === 'AUCTION') {
-      setSelectedSchemeFilter(viewParam);
-    } else {
-      setSelectedSchemeFilter(null);
-    }
-
-    const groupParam = searchParams.get('group');
-    if (groupParam) {
-      const cleanParam = groupParam.trim().toLowerCase();
-      const matched = chitGroups.find((g: any) =>
-        String(g.code || '').trim().toLowerCase() === cleanParam ||
-        String(g.id || '').trim().toLowerCase() === cleanParam ||
-        String(g.name || '').trim().toLowerCase() === cleanParam
-      );
-      if (matched) {
-        setSelectedGroup(matched);
+    const timer = setTimeout(() => {
+      const viewParam = searchParams.get('view');
+      if (viewParam === 'GROUPS' || viewParam === 'FIXED' || viewParam === 'REGULAR' || viewParam === 'AUCTION') {
+        setSelectedSchemeFilter(viewParam);
+      } else {
+        setSelectedSchemeFilter(null);
       }
-    } else {
-      setSelectedGroup(null);
-    }
+
+      const groupParam = searchParams.get('group');
+      if (groupParam) {
+        const cleanParam = groupParam.trim().toLowerCase();
+        const matched = chitGroups.find((g: any) =>
+          String(g.code || '').trim().toLowerCase() === cleanParam ||
+          String(g.id || '').trim().toLowerCase() === cleanParam ||
+          String(g.name || '').trim().toLowerCase() === cleanParam
+        );
+        if (matched) {
+          setSelectedGroup(matched);
+        }
+      } else {
+        setSelectedGroup(null);
+      }
+    }, 0);
+    return () => clearTimeout(timer);
   }, [searchParams, chitGroups]);
 
   const openViewFilter = (view: 'GROUPS' | 'FIXED' | 'REGULAR' | 'AUCTION') => {
@@ -1053,7 +1074,7 @@ export const AdminDashboard = () => {
     }
 
     const trimmedName = newGroupName.trim();
-    const groupCode = trimmedName.replace(/\s+/g, '-').toUpperCase() + '-' + Date.now().toString().slice(-4);
+    const groupCode = trimmedName.replace(/\s+/g, '-').toUpperCase() + '-' + generateGroupCodeSuffix();
     const newGroup: any = {
       id: groupCode,
       code: groupCode,
@@ -1754,7 +1775,7 @@ export const AdminDashboard = () => {
         `"Group: ${activeGroup.name || activeGroup.id} (Code: ${activeGroup.code || activeGroup.id})"`,
         `"Total Value: ${formatCurrency(totalExpectedGroupValue)} | Duration: ${groupDuration} Months | Capacity: ${totalGroupMembers} | Enrolled: ${groupCustomers.length}"`,
         `"Total Collected: ${formatCurrency(totalCollectedForGroup)} | Total Outstanding: ${formatCurrency(totalPendingForGroup)}"`,
-        `"Generated On: ${new Date().toLocaleString('en-IN')}"`,
+        `"Generated On: ${nowLocaleString()}"`,
         '',
         headers.join(','),
         ...rows.map(r => r.join(','))
@@ -1816,7 +1837,7 @@ export const AdminDashboard = () => {
       const csvContent = '\uFEFF' + [
         `"Jenista Chits Pvt. Ltd. - Group Month-Wise Payment Tracking Matrix"`,
         `"Group: ${activeGroup.name || activeGroup.id} | Duration: ${groupDuration} Months"`,
-        `"Export Timestamp: ${new Date().toLocaleString('en-IN')}"`,
+        `"Export Timestamp: ${nowLocaleString()}"`,
         '',
         headers.join(','),
         ...rows.map(r => r.join(','))
@@ -2139,7 +2160,7 @@ export const AdminDashboard = () => {
           mobile: targetPhone10,
           ticketNumber: String(targetTicket || ''),
           scheme: targetScheme,
-          deletedAt: new Date().toISOString()
+          deletedAt: nowIsoString()
         };
         localStorage.setItem('deletedMemberSeats', JSON.stringify([...seats, newSeatEntry]));
       } catch {}
@@ -2441,7 +2462,7 @@ export const AdminDashboard = () => {
                         const isChitPaid = chit?.paymentStatus === 'PAID' || (monthlyDue > 0 && paidForThisGroup >= monthlyDue);
                         const custPending = Math.max(0, (monthlyDue * groupDuration) - paidForThisGroup);
 
-                        const joinDateObj = new Date(chit?.joiningDate || c.joiningDate || c.createdAt || Date.now());
+                        const joinDateObj = new Date(chit?.joiningDate || c.joiningDate || c.createdAt || renderNowMs);
                         const monthJoined = c.monthJoined || chit?.monthJoined || (!isNaN(joinDateObj.getTime()) ? joinDateObj.toLocaleDateString('en-IN', { month: 'short', year: 'numeric' }) : '—');
                         const gStartStr = activeGroup?.startMonth || activeGroup?.startingMonth || chit?.startMonth || chit?.firstDueDate;
                         let paymentStartsFrom = c.paymentStartsMonth || chit?.paymentStartsMonth;
@@ -3622,7 +3643,6 @@ export const AdminDashboard = () => {
 
   // Calculate this month's collections per bank
   const getBankMonthCollections = (bankId: string) => {
-    const currentMonthStr = new Date().toISOString().slice(0, 7);
     let total = 0;
     paymentRequests.forEach(req => {
       if (req.status === 'APPROVED') {

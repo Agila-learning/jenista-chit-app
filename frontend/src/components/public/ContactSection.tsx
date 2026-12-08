@@ -1,33 +1,30 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useRef } from 'react';
 import { MapPin, Phone, Mail, Clock, CheckCircle2, ArrowRight } from 'lucide-react';
 import { Button } from '../common/Button';
 import { Input } from '../common/Input';
 import { saveWebsiteLead } from '../../utils/notificationsData';
 import { isMockGroup } from '../../utils/cleanMockData';
 
+const loadInitialContactGroups = (): any[] => {
+  try {
+    const raw = localStorage.getItem('mockChitGroups');
+    if (raw) {
+      return JSON.parse(raw).filter((g: any) => !isMockGroup(g));
+    }
+  } catch {}
+  return [];
+};
+
 export const ContactSection = () => {
   const [firstName, setFirstName] = useState('');
   const [lastName, setLastName] = useState('');
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
-  const [adminGroups, setAdminGroups] = useState<any[]>([]);
-  const [interestedPlan, setInterestedPlan] = useState('Regular Chit Plan');
+  const [adminGroups] = useState<any[]>(loadInitialContactGroups);
+  const [interestedPlan, setInterestedPlan] = useState(() => loadInitialContactGroups()[0]?.name || 'Regular Chit Plan');
   const [message, setMessage] = useState('');
   const [isSubmitted, setIsSubmitted] = useState(false);
   const isSubmittingRef = useRef(false);
-
-  useEffect(() => {
-    try {
-      const raw = localStorage.getItem('mockChitGroups');
-      if (raw) {
-        const groups = JSON.parse(raw).filter((g: any) => !isMockGroup(g));
-        setAdminGroups(groups);
-        if (groups.length > 0) {
-          setInterestedPlan(groups[0].name);
-        }
-      }
-    } catch {}
-  }, []);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();

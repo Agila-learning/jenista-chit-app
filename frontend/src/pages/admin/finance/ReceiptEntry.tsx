@@ -4,7 +4,7 @@ import { Search, Printer, CheckCircle2, RotateCcw } from 'lucide-react';
 import { CurrencyInput } from '../../../components/common/CurrencyInput';
 import { fetchClient } from '../../../api/client';
 import { printCashReceipt } from '../../../utils/receiptPrinter';
-import { useAuth } from '../../../store/AuthContext';
+import { useAuth } from '../../../store/useAuth';
 import { isMockCustomer, isMockGroup } from '../../../utils/cleanMockData';
 import { notifyPaymentSync } from '../../../utils/paymentRequestsData';
 
@@ -42,13 +42,65 @@ const EMPTY: ReceiptData = {
   remarks: '',
 };
 
+const getInitialCustomersDB = (): any[] => {
+  const c = localStorage.getItem('mockCustomers');
+  if (!c) return [];
+  try {
+    const parsed = JSON.parse(c);
+    return Array.isArray(parsed) ? parsed.filter((cust: any) => !isMockCustomer(cust)) : [];
+  } catch {
+    return [];
+  }
+};
+
+const getInitialChitGroups = (): any[] => {
+  const g = localStorage.getItem('mockChitGroups');
+  if (!g) return [];
+  try {
+    const parsed = JSON.parse(g);
+    return Array.isArray(parsed) ? parsed.filter((grp: any) => !isMockGroup(grp)) : [];
+  } catch {
+    return [];
+  }
+};
+
 export const ReceiptEntry = () => {
   const { user } = useAuth();
   const [searchParams] = useSearchParams();
-  const [form, setForm] = useState<ReceiptData>({ ...EMPTY, executive: user?.name || 'Staff User' });
+  const [customersDB, setCustomersDB] = useState<any[]>(getInitialCustomersDB);
+  const [chitGroups] = useState<any[]>(getInitialChitGroups);
+  const [form, setForm] = useState<ReceiptData>(() => {
+    const nextNo = `REC-${Date.now().toString().slice(-6)}`;
+    const paramCustId = searchParams.get('customerId');
+    const paramAmt = searchParams.get('amount');
+    const paramGroup = searchParams.get('chitGroup');
+    const loadedCusts = getInitialCustomersDB();
+
+    if (paramCustId && loadedCusts.length > 0) {
+      const found = loadedCusts.find((cust: any) => cust.id === paramCustId || cust.mongoId === paramCustId);
+      if (found) {
+        return {
+          ...EMPTY,
+          receiptNo: nextNo,
+          executive: user?.name || 'Staff User',
+          customerId: found.id,
+          customerName: found.name,
+          mobileNumber: found.mobile || found.phone || '',
+          receiptAmt: paramAmt || String(found.pending || ''),
+          chitGroup: paramGroup || (found.chits && found.chits[0]?.groupName) || '',
+        };
+      }
+    }
+
+    return {
+      ...EMPTY,
+      receiptNo: nextNo,
+      executive: user?.name || 'Staff User',
+      ...(paramGroup ? { chitGroup: paramGroup } : {}),
+      ...(paramAmt ? { receiptAmt: paramAmt } : {}),
+    };
+  });
   const [saved, setSaved] = useState(false);
-  const [customersDB, setCustomersDB] = useState<any[]>([]);
-  const [chitGroups, setChitGroups] = useState<any[]>([]);
   const [showCustomerPicker, setShowCustomerPicker] = useState(false);
   const [customerQuery, setCustomerQuery] = useState('');
   const printRef = useRef<HTMLDivElement>(null);
@@ -59,54 +111,6 @@ export const ReceiptEntry = () => {
   const [signatoryTitle, setSignatoryTitle] = useState<string>(() => localStorage.getItem('adminSignatoryTitle') || 'Authorized Signatory');
 
   useEffect(() => {
-    const c = localStorage.getItem('mockCustomers');
-    let loadedCusts: any[] = [];
-    if (c) {
-      try {
-        const parsed = JSON.parse(c);
-        loadedCusts = Array.isArray(parsed) ? parsed.filter((cust: any) => !isMockCustomer(cust)) : [];
-        setCustomersDB(loadedCusts);
-      } catch {
-        setCustomersDB([]);
-      }
-    }
-    const g = localStorage.getItem('mockChitGroups');
-    if (g) {
-      try {
-        const parsed = JSON.parse(g);
-        setChitGroups(Array.isArray(parsed) ? parsed.filter((grp: any) => !isMockGroup(grp)) : []);
-      } catch {
-        setChitGroups([]);
-      }
-    }
-    
-    // Auto-generate receipt number
-    const nextNo = `REC-${Date.now().toString().slice(-6)}`;
-    
-    // Check if query params were passed from Staff Dashboard
-    const paramCustId = searchParams.get('customerId');
-    const paramAmt = searchParams.get('amount');
-    const paramGroup = searchParams.get('chitGroup');
-
-    if (paramCustId && loadedCusts.length > 0) {
-      const found = loadedCusts.find((cust: any) => cust.id === paramCustId || cust.mongoId === paramCustId);
-      if (found) {
-        setForm(f => ({
-          ...f,
-          receiptNo: nextNo,
-          executive: user?.name || 'Staff User',
-          customerId: found.id,
-          customerName: found.name,
-          mobileNumber: found.mobile || found.phone || '',
-          receiptAmt: paramAmt || String(found.pending || ''),
-          chitGroup: paramGroup || (found.chits && found.chits[0]?.groupName) || '',
-        }));
-        return;
-      }
-    }
-
-    setForm(f => ({ ...f, receiptNo: nextNo, executive: user?.name || 'Staff User', ...(paramGroup ? { chitGroup: paramGroup } : {}), ...(paramAmt ? { receiptAmt: paramAmt } : {}) }));
-
     fetchClient('/customers')
       .then((res: any) => {
         if (res && res.data && Array.isArray(res.data)) {

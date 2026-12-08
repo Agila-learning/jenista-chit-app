@@ -1,5 +1,5 @@
 import { Navigate, Outlet, useLocation } from 'react-router-dom';
-import { useAuth } from '../../store/AuthContext';
+import { useAuth } from '../../store/useAuth';
 import type { UserRole } from '../../store/AuthContext';
 
 interface ProtectedRouteProps {

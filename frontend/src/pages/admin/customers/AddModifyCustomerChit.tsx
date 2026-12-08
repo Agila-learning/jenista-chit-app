@@ -7,10 +7,10 @@ import { cascadeDeleteCustomer } from '../../../utils/cascadeDelete';
 export const AddModifyCustomerChit = () => {
   const [pendingCustomers, setPendingCustomers] = useState<any[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
-  const [isLoading, setIsLoading] = useState(false);
+  const [isLoading, setIsLoading] = useState(true);
 
-  const loadPendingCustomers = async () => {
-    setIsLoading(true);
+  const loadPendingCustomers = async (silent = false) => {
+    if (!silent) setIsLoading(true);
     try {
       // Fetch directly from MongoDB backend
       const res = await fetchClient('/customers?status=PENDING_APPROVAL');
@@ -76,7 +76,8 @@ export const AddModifyCustomerChit = () => {
   };
 
   useEffect(() => {
-    loadPendingCustomers();
+    const timer = setTimeout(() => loadPendingCustomers(true), 0);
+    return () => clearTimeout(timer);
   }, []);
 
   const [toastMsg, setToastMsg] = useState<string | null>(null);

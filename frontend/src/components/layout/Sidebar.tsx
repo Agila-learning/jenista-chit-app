@@ -23,7 +23,7 @@ import {
   Layers,
   MessageSquare
 } from 'lucide-react';
-import { useAuth } from '../../store/AuthContext';
+import { useAuth } from '../../store/useAuth';
 
 interface SidebarProps {
   isCollapsed?: boolean;

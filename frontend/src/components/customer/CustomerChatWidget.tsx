@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { 
   MessageSquare, 
   Send, 
@@ -7,7 +7,7 @@ import {
   ShieldCheck 
 } from 'lucide-react';
 import { fetchClient } from '../../api/client';
-import { useAuth } from '../../store/AuthContext';
+import { useAuth } from '../../store/useAuth';
 
 interface Message {
   _id?: string;
@@ -32,6 +32,8 @@ const QUICK_INQUIRIES = [
   'How do I enroll in another chit scheme?',
 ];
 
+const nowIsoString = () => new Date().toISOString();
+
 export const CustomerChatWidget: React.FC = () => {
   const { user } = useAuth();
   const [isOpen, setIsOpen] = useState(false);
@@ -52,7 +54,7 @@ export const CustomerChatWidget: React.FC = () => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   };
 
-  const loadMessages = async (silent = false) => {
+  const loadMessages = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
     try {
       const res = await fetchClient(`/chat/messages/${encodeURIComponent(conversationId)}`);
@@ -78,11 +80,12 @@ export const CustomerChatWidget: React.FC = () => {
     } finally {
       if (!silent) setLoading(false);
     }
-  };
+  }, [conversationId, isOpen]);
 
   useEffect(() => {
-    loadMessages();
-  }, [conversationId]);
+    const timer = setTimeout(() => loadMessages(), 0);
+    return () => clearTimeout(timer);
+  }, [loadMessages]);
 
   // Poll for replies every 3.5 seconds
   useEffect(() => {
@@ -90,17 +93,20 @@ export const CustomerChatWidget: React.FC = () => {
       loadMessages(true);
     }, 3500);
     return () => clearInterval(interval);
-  }, [conversationId, isOpen]);
+  }, [loadMessages]);
 
   useEffect(() => {
     if (isOpen) {
-      setUnreadCount(0);
-      scrollToBottom();
+      const timer = setTimeout(() => {
+        setUnreadCount(0);
+        scrollToBottom();
+      }, 0);
       fetchClient(`/chat/messages/${encodeURIComponent(conversationId)}/read`, {
         method: 'PATCH',
       }).catch(() => {});
+      return () => clearTimeout(timer);
     }
-  }, [isOpen, messages.length]);
+  }, [isOpen, messages.length, conversationId]);
 
   const handleSendMessage = async (customText?: string) => {
     const text = (customText || inputText).trim();
@@ -117,7 +123,7 @@ export const CustomerChatWidget: React.FC = () => {
       senderName: customerName,
       senderRole: 'CUSTOMER',
       text,
-      createdAt: new Date().toISOString(),
+      createdAt: nowIsoString(),
       status: 'SENT',
     };
 

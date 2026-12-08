@@ -591,7 +591,7 @@ export const downloadPassbookPDF = (data: PassbookStatementData) => {
       try {
         iframe.contentWindow?.focus();
         iframe.contentWindow?.print();
-      } catch (err) {
+      } catch {
         // Fallback to window.open if iframe print fails
         const printWindow = window.open('', '_blank');
         if (printWindow) {

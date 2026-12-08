@@ -36,13 +36,25 @@ type TabType = 'ACCOUNTS' | 'GROUP_ASSIGNMENTS' | 'CUSTOMER_ASSIGNMENTS' | 'STAT
 
 export const ManageBanks = () => {
   const [activeTab, setActiveTab] = useState<TabType>('ACCOUNTS');
-  const [banks, setBanks] = useState<BankAccount[]>([]);
-  const [assignments, setAssignments] = useState(getStoredBankAssignments());
+  const [banks, setBanks] = useState<BankAccount[]>(() => getStoredBankAccounts());
+  const [assignments, setAssignments] = useState(() => getStoredBankAssignments());
   const [selectedBankFilter, setSelectedBankFilter] = useState<string>('ALL');
 
   // Groups and Customers from localStorage
-  const [groups, setGroups] = useState<any[]>([]);
-  const [customers, setCustomers] = useState<any[]>([]);
+  const [groups, setGroups] = useState<any[]>(() => {
+    try {
+      return (JSON.parse(localStorage.getItem('mockChitGroups') || '[]')).filter((group: any) => !isMockGroup(group));
+    } catch {
+      return [];
+    }
+  });
+  const [customers, setCustomers] = useState<any[]>(() => {
+    try {
+      return (JSON.parse(localStorage.getItem('mockCustomers') || '[]')).filter((cust: any) => !isMockCustomer(cust));
+    } catch {
+      return [];
+    }
+  });
 
   // Search & Filter
   const [customerSearch, setCustomerSearch] = useState('');
@@ -81,7 +93,6 @@ export const ManageBanks = () => {
   };
 
   useEffect(() => {
-    loadData();
     window.addEventListener('storage', loadData);
     return () => window.removeEventListener('storage', loadData);
   }, []);

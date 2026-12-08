@@ -24,6 +24,9 @@ import { fetchClient } from '../../../api/client';
 import { formatDate } from '../../../utils/format';
 import { useNavigate } from 'react-router-dom';
 
+const generateLeadCustomerId = () => `TC-${Math.floor(10000 + Math.random() * 90000)}`;
+const nowIsoString = () => new Date().toISOString();
+
 export const LeadsManagement: React.FC = () => {
   const navigate = useNavigate();
   const [leads, setLeads] = useState<WebsiteLead[]>([]);
@@ -197,9 +200,12 @@ export const LeadsManagement: React.FC = () => {
   };
 
   useEffect(() => {
-    loadData();
+    const timer = setTimeout(loadData, 0);
     const unsub = onNotificationSync(loadData);
-    return () => unsub();
+    return () => {
+      clearTimeout(timer);
+      unsub();
+    };
   }, []);
 
   const handleConvertToCustomer = async (lead: WebsiteLead) => {
@@ -214,10 +220,11 @@ export const LeadsManagement: React.FC = () => {
       else if (rawPlan.toLowerCase().includes('auc')) detectedScheme = 'Auction';
 
       // 2. Generate unique customer code
-      const nextId = `TC-${Math.floor(10000 + Math.random() * 90000)}`;
+      const nextId = generateLeadCustomerId();
 
       // 3. Add to mockCustomers with chosen scheme and active enrollment chit
       const customers = JSON.parse(localStorage.getItem('mockCustomers') || '[]');
+      const joinedAt = nowIsoString();
       const newCustomer = {
         id: nextId,
         customerCode: nextId,
@@ -243,10 +250,10 @@ export const LeadsManagement: React.FC = () => {
             duration: 20,
             ticketNumber: '1',
             paymentStatus: 'ACTIVE',
-            joiningDate: new Date().toISOString()
+            joiningDate: joinedAt
           }
         ],
-        createdAt: new Date().toISOString()
+        createdAt: joinedAt
       };
 
       const updatedCustomers = [newCustomer, ...customers.filter((c: any) => c.id !== nextId && c.mobile !== lead.phone)];

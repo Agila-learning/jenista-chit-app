@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { 
   X, 
   Search, 
@@ -73,22 +73,17 @@ export const Customer360Modal: React.FC<Customer360ModalProps> = ({
     setSearchError(null);
   };
 
-  useEffect(() => {
-    if (initialMobile) {
-      setMobileQuery(initialMobile);
-      handleSearch(initialMobile);
-    }
-  }, [initialMobile, isOpen]);
-
   // Execute Search by mobile number or customer code
-  const handleSearch = async (phoneToSearch?: string) => {
+  const handleSearch = useCallback(async (phoneToSearch?: string, silentLoading = false) => {
     const raw = (phoneToSearch !== undefined ? phoneToSearch : mobileQuery).trim();
     if (!raw) {
       setSearchError('Please enter a 10-digit mobile number or customer ID.');
       return;
     }
     const cleanDigits = raw.replace(/\D/g, '');
-    setIsSearching(true);
+    if (!silentLoading) {
+      setIsSearching(true);
+    }
     setSearchError(null);
 
     try {
@@ -165,7 +160,16 @@ export const Customer360Modal: React.FC<Customer360ModalProps> = ({
     } finally {
       setIsSearching(false);
     }
-  };
+  }, [mobileQuery]);
+
+  useEffect(() => {
+    if (!initialMobile || !isOpen) return;
+    const timer = setTimeout(() => {
+      setMobileQuery(initialMobile);
+      handleSearch(initialMobile);
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [initialMobile, isOpen, handleSearch]);
 
   // Compile full 360 data across customer.chits, chitGroupMemberships, and ledger
   const customer360 = useMemo(() => {
@@ -818,7 +822,7 @@ export const Customer360Modal: React.FC<Customer360ModalProps> = ({
                         {customer360.allPayments.slice(0, 10).map((t: any, i: number) => (
                           <tr key={i} className="hover:bg-slate-50">
                             <td className="py-2 pr-3 font-mono text-slate-600">
-                              {t.date || formatDate(t.createdAt || Date.now())}
+                              {t.date || (t.createdAt ? formatDate(t.createdAt) : '—')}
                             </td>
                             <td className="py-2 px-3 font-semibold text-slate-800">
                               {t.description || t.reference || 'Installment Payment'}

@@ -21,6 +21,8 @@ import { cascadeDeleteCustomer, isCustomerOrLeadDeleted, isSameTicket } from '..
 import { mergeCustomerChitsSafely, syncLocalCustomersToBackend, syncDeletedTombstonesFromBackend } from '../../../utils/serverSync';
 import { isRealChitId, normalizePhone10, purgePaymentsForSeat } from '../../../utils/seatKey';
 
+const nowIsoString = () => new Date().toISOString();
+
 export const CustomerList = () => {
   const [searchName, setSearchName] = useState('');
   const [searchMobile, setSearchMobile] = useState('');
@@ -560,7 +562,7 @@ export const CustomerList = () => {
         mobile: custPhone10,
         ticketNumber: ticketNo,
         scheme: targetScheme,
-        deletedAt: new Date().toISOString()
+        deletedAt: nowIsoString()
       };
       localStorage.setItem('deletedMemberSeats', JSON.stringify([...seats, newSeatEntry]));
     } catch {}

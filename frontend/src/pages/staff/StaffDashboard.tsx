@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { 
   Receipt, 
@@ -22,12 +22,15 @@ import {
 } from 'lucide-react';
 import { formatCurrency, formatDate } from '../../utils/format';
 import { printCashReceipt } from '../../utils/receiptPrinter';
-import { useAuth } from '../../store/AuthContext';
+import { useAuth } from '../../store/useAuth';
 import { fetchClient } from '../../api/client';
 import { isMockCustomer, isMockGroup, isDeletedGroup } from '../../utils/cleanMockData';
 import { isCustomerOrLeadDeleted, isGroupDeleted } from '../../utils/cascadeDelete';
 import { onPaymentSync } from '../../utils/paymentRequestsData';
 import { syncOverdueAndDisbursementAlerts } from '../../utils/notificationsData';
+
+const createHandoverId = () => `HO-${Date.now().toString().slice(-6)}`;
+const nowIsoString = () => new Date().toISOString();
 
 export const StaffDashboard = () => {
   const navigate = useNavigate();
@@ -59,14 +62,14 @@ export const StaffDashboard = () => {
   const [isSubmittingHandover, setIsSubmittingHandover] = useState(false);
   const [actionSuccessMsg, setActionSuccessMsg] = useState('');
 
-  const todayStr = new Date().toISOString().split('T')[0];
+  const [todayStr] = useState(() => new Date().toISOString().split('T')[0]);
 
   const triggerAlert = (msg: string) => {
     setActionSuccessMsg(msg);
     setTimeout(() => setActionSuccessMsg(''), 4000);
   };
 
-  const loadAllData = () => {
+  const loadAllData = useCallback(() => {
     // 1. Load customers
     const c = localStorage.getItem('mockCustomers');
     if (c) {
@@ -170,20 +173,21 @@ export const StaffDashboard = () => {
         }
       })
       .catch(() => {});
-  };
+  }, [user?.name]);
 
   useEffect(() => {
-    loadAllData();
+    const timer = setTimeout(loadAllData, 0);
 
     const handleStorageChange = () => loadAllData();
     window.addEventListener('storage', handleStorageChange);
     const unsubPaymentSync = onPaymentSync(loadAllData);
 
     return () => {
+      clearTimeout(timer);
       window.removeEventListener('storage', handleStorageChange);
       unsubPaymentSync();
     };
-  }, [user]);
+  }, [loadAllData]);
 
   // Calculations for Today's Stats
   const todayReceipts = staffReceipts.filter((r: any) => r.date === todayStr);
@@ -257,9 +261,9 @@ export const StaffDashboard = () => {
     );
 
     const handoverRecord = {
-      id: `HO-${Date.now().toString().slice(-6)}`,
+      id: createHandoverId(),
       date: todayStr,
-      submittedAt: new Date().toISOString(),
+      submittedAt: nowIsoString(),
       staffId: user?.id || 'staff-1',
       staffName: user?.name || 'Rajesh Kumar (Staff)',
       totalCashCollected: todayCashTotal,

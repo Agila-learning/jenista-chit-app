@@ -160,7 +160,7 @@ export const Payments = () => {
   };
 
   useEffect(() => {
-    loadData();
+    const timer = setTimeout(loadData, 0);
 
     // Listen for storage changes and cross-tab/channel sync
     const unsubSync = onPaymentSync(loadData);
@@ -216,6 +216,7 @@ export const Payments = () => {
       .catch((err: any) => console.warn('Could not sync payments customers:', err));
 
     return () => {
+      clearTimeout(timer);
       unsubSync();
       clearInterval(interval);
     };

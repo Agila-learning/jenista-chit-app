@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
 import { Button } from '../../../components/common/Button';
 import { Input } from '../../../components/common/Input';
 import { 
@@ -37,15 +37,24 @@ const DEFAULT_ROLES = [
 const DEFAULT_KYC = { aadharRequired: true, panRequired: true, addressProof: false, autoVerify: false };
 const DEFAULT_NOTIFS = { emailAlerts: true, smsAlerts: true, dailyReports: false, loginAlerts: true };
 
+const loadStoredJson = <T,>(key: string, fallback: T): T => {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : fallback;
+  } catch {
+    return fallback;
+  }
+};
+
 export const Settings = () => {
   const [activeTab, setActiveTab] = useState('organization');
   
   // States
-  const [org, setOrg] = useState(DEFAULT_ORG);
-  const [branches, setBranches] = useState(DEFAULT_BRANCHES);
-  const [roles, setRoles] = useState(DEFAULT_ROLES);
-  const [kyc, setKyc] = useState(DEFAULT_KYC);
-  const [notifs, setNotifs] = useState(DEFAULT_NOTIFS);
+  const [org, setOrg] = useState(() => loadStoredJson('appSettings_org', DEFAULT_ORG));
+  const [branches, setBranches] = useState(() => loadStoredJson('appSettings_branches', DEFAULT_BRANCHES));
+  const [roles, setRoles] = useState(() => loadStoredJson('appSettings_roles', DEFAULT_ROLES));
+  const [kyc, setKyc] = useState(() => loadStoredJson('appSettings_kyc', DEFAULT_KYC));
+  const [notifs, setNotifs] = useState(() => loadStoredJson('appSettings_notifs', DEFAULT_NOTIFS));
 
   // Admin Signature & Authorized Signatory States
   const [adminSignature, setAdminSignature] = useState<string>(() => {
@@ -59,33 +68,6 @@ export const Settings = () => {
   });
 
   const [savedAlert, setSavedAlert] = useState(false);
-
-  // Load from local storage
-  useEffect(() => {
-    const sOrg = localStorage.getItem('appSettings_org');
-    if (sOrg) setOrg(JSON.parse(sOrg));
-
-    const sBranches = localStorage.getItem('appSettings_branches');
-    if (sBranches) setBranches(JSON.parse(sBranches));
-
-    const sRoles = localStorage.getItem('appSettings_roles');
-    if (sRoles) setRoles(JSON.parse(sRoles));
-
-    const sKyc = localStorage.getItem('appSettings_kyc');
-    if (sKyc) setKyc(JSON.parse(sKyc));
-
-    const sNotifs = localStorage.getItem('appSettings_notifs');
-    if (sNotifs) setNotifs(JSON.parse(sNotifs));
-
-    const sig = localStorage.getItem('adminSignature');
-    if (sig) setAdminSignature(sig);
-
-    const sName = localStorage.getItem('adminSignatoryName');
-    if (sName) setSignatoryName(sName);
-
-    const sTitle = localStorage.getItem('adminSignatoryTitle');
-    if (sTitle) setSignatoryTitle(sTitle);
-  }, []);
 
   // Show generic save alert
   const triggerSaveAlert = () => {

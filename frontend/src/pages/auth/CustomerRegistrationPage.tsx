@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useMemo } from 'react';
 import { useNavigate, Link, useSearchParams } from 'react-router-dom';
 import { Button } from '../../components/common/Button';
 import { Input } from '../../components/common/Input';
@@ -17,7 +17,6 @@ export const CustomerRegistrationPage = () => {
   const [password, setPassword] = useState('');
   const [referralCode, setReferralCode] = useState(urlRef);
   const isSubmittingRef = useRef(false);
-  const [resolvedReferrer, setResolvedReferrer] = useState<{ id: string; name: string } | null>(null);
   const [availableGroups, setAvailableGroups] = useState<any[]>([]);
   const [selectedGroupId, setSelectedGroupId] = useState<string>('');
   const [isLoading, setIsLoading] = useState(false);
@@ -25,11 +24,8 @@ export const CustomerRegistrationPage = () => {
   const navigate = useNavigate();
 
   // Dynamically resolve referring customer from local storage
-  useEffect(() => {
-    if (!referralCode.trim()) {
-      setResolvedReferrer(null);
-      return;
-    }
+  const resolvedReferrer = useMemo<{ id: string; name: string } | null>(() => {
+    if (!referralCode.trim()) return null;
     try {
       const saved = JSON.parse(localStorage.getItem('mockCustomers') || '[]');
       const cleanRef = referralCode.trim().toLowerCase();
@@ -42,16 +38,13 @@ export const CustomerRegistrationPage = () => {
         (c.name && c.name.toLowerCase() === cleanRef)
       );
       if (found) {
-        setResolvedReferrer({
+        return {
           id: found.customerCode || found.id,
           name: found.fullName || found.name
-        });
-      } else {
-        setResolvedReferrer(null);
+        };
       }
-    } catch {
-      setResolvedReferrer(null);
-    }
+    } catch {}
+    return null;
   }, [referralCode]);
 
   useEffect(() => {

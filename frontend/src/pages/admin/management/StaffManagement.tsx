@@ -99,12 +99,13 @@ export const StaffManagement: React.FC = () => {
     } catch {
       setStaffList(DEFAULT_STAFF);
     } finally {
-      if (!silent) setLoading(false);
+      setLoading(false);
     }
   };
 
   useEffect(() => {
-    loadStaff();
+    const timer = setTimeout(() => loadStaff(true), 0);
+    return () => clearTimeout(timer);
   }, []);
 
   const showToast = (msg: string) => {

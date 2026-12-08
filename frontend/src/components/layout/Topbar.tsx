@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect } from 'react';
+import { useState, useRef, useEffect, useMemo, useCallback } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { 
   Search, 
@@ -24,7 +24,7 @@ import {
   Keyboard,
   Trash2
 } from 'lucide-react';
-import { useAuth } from '../../store/AuthContext';
+import { useAuth } from '../../store/useAuth';
 import { isMockCustomer, isMockGroup } from '../../utils/cleanMockData';
 import { getStoredNotifications, deleteSystemNotification, onNotificationSync, syncOverdueAndDisbursementAlerts } from '../../utils/notificationsData';
 import { formatDate } from '../../utils/format';
@@ -52,11 +52,6 @@ export const Topbar = ({ onMenuClick, onOpenQuickActions, onOpenShortcutGuide }:
   // Search state
   const [searchQuery, setSearchQuery] = useState('');
   const [isSearchOpen, setIsSearchOpen] = useState(false);
-  const [searchResults, setSearchResults] = useState<{
-    customers: any[];
-    groups: any[];
-    payments: any[];
-  }>({ customers: [], groups: [], payments: [] });
   const searchRef = useRef<HTMLDivElement>(null);
 
   // Notification state
@@ -72,7 +67,7 @@ export const Topbar = ({ onMenuClick, onOpenQuickActions, onOpenShortcutGuide }:
   const [pendingApprovals, setPendingApprovals] = useState<any[]>([]);
   const [systemNotifs, setSystemNotifs] = useState<any[]>([]);
 
-  const loadNotificationsData = () => {
+  const loadNotificationsData = useCallback(() => {
     try {
       syncOverdueAndDisbursementAlerts();
 
@@ -91,24 +86,23 @@ export const Topbar = ({ onMenuClick, onOpenQuickActions, onOpenShortcutGuide }:
       setPendingApprovals([]);
       setSystemNotifs([]);
     }
-  };
+  }, []);
 
   useEffect(() => {
-    loadNotificationsData();
+    const timer = setTimeout(loadNotificationsData, 0);
     const unsub = onNotificationSync(loadNotificationsData);
     const interval = setInterval(loadNotificationsData, 3000);
     return () => {
+      clearTimeout(timer);
       unsub();
       clearInterval(interval);
     };
-  }, []);
+  }, [loadNotificationsData]);
 
   // Global Search logic
-  useEffect(() => {
+  const searchResults = useMemo<{ customers: any[]; groups: any[]; payments: any[] }>(() => {
     if (!searchQuery.trim()) {
-      setSearchResults({ customers: [], groups: [], payments: [] });
-      setIsSearchOpen(false);
-      return;
+      return { customers: [], groups: [], payments: [] };
     }
 
     const q = searchQuery.toLowerCase().trim();
@@ -139,12 +133,11 @@ export const Topbar = ({ onMenuClick, onOpenQuickActions, onOpenShortcutGuide }:
       return pRef.includes(q) || pName.includes(q);
     }).slice(0, 3);
 
-    setSearchResults({
+    return {
       customers: matchedCusts,
       groups: matchedGroups,
       payments: matchedPayments
-    });
-    setIsSearchOpen(true);
+    };
   }, [searchQuery]);
 
   // Handle click outside to close dropdowns
@@ -226,7 +219,11 @@ export const Topbar = ({ onMenuClick, onOpenQuickActions, onOpenShortcutGuide }:
             <input 
               type="text"
               value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
+              onChange={(e) => {
+                const next = e.target.value;
+                setSearchQuery(next);
+                setIsSearchOpen(Boolean(next.trim()));
+              }}
               onFocus={() => {
                 if (searchQuery.trim()) setIsSearchOpen(true);
               }}
@@ -235,7 +232,10 @@ export const Topbar = ({ onMenuClick, onOpenQuickActions, onOpenShortcutGuide }:
             />
             {searchQuery ? (
               <button
-                onClick={() => setSearchQuery('')}
+                onClick={() => {
+                  setSearchQuery('');
+                  setIsSearchOpen(false);
+                }}
                 className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 p-0.5 rounded-full"
               >
                 <X className="w-3.5 h-3.5" />
