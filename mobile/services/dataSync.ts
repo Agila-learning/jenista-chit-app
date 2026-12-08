@@ -32,6 +32,16 @@ const LOCAL_DEV_IP = '192.168.1.39';
 
 let cachedBaseUrl: string | null = null;
 
+const fetchWithTimeout = async (url: string, options: RequestInit = {}, timeoutMs = 10000): Promise<Response> => {
+  const controller = new AbortController();
+  const id = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } finally {
+    clearTimeout(id);
+  }
+};
+
 /**
  * Normalizes group names (stripping punctuation, spaces, and hyphens)
  * to safely merge identical groups like "JJ F 2 T" and "JJ-F-2-T".
@@ -223,9 +233,11 @@ export const DataSyncManager = {
     let mongoFetchOk = false;
     try {
       const baseUrl = await getActiveBaseUrl();
-      const res = await fetch(`${baseUrl}/customers`, {
-        headers: { 'Cache-Control': 'no-cache', Pragma: 'no-cache' },
-      });
+      const res = await fetchWithTimeout(
+        `${baseUrl}/customers`,
+        { headers: { 'Cache-Control': 'no-cache', Pragma: 'no-cache' } },
+        8000
+      );
       if (res.ok) {
         const json = await res.json();
         if (json && Array.isArray(json.data)) {
@@ -554,9 +566,11 @@ export const DataSyncManager = {
     let backendGroupsFetched = false;
     try {
       const baseUrl = await getActiveBaseUrl();
-      const res = await fetch(`${baseUrl}/chit-groups`, {
-        headers: { 'Cache-Control': 'no-cache', Pragma: 'no-cache' },
-      });
+      const res = await fetchWithTimeout(
+        `${baseUrl}/chit-groups`,
+        { headers: { 'Cache-Control': 'no-cache', Pragma: 'no-cache' } },
+        8000
+      );
       if (res.ok) {
         const json = await res.json();
         if (json && Array.isArray(json.data)) {
@@ -1028,7 +1042,7 @@ export const DataSyncManager = {
     let mongoReceipts: any[] = [];
     try {
       const baseUrl = await getActiveBaseUrl();
-      const res = await fetch(`${baseUrl}/receipts`);
+      const res = await fetchWithTimeout(`${baseUrl}/receipts`, {}, 8000);
       if (res.ok) {
         const json = await res.json();
         if (json && Array.isArray(json.data)) {
@@ -1146,29 +1160,35 @@ export const DataSyncManager = {
     const resolvedMonthNum = Number(receiptData.monthNumber) || 1;
     const resolvedMonthStr = String(resolvedMonthNum);
 
-    // 1. Post to MongoDB backend /receipts
+    // 1. Post to MongoDB backend /receipts (timeout-protected so slow backend doesn't freeze saving)
+    let syncedOk = false;
     try {
       const baseUrl = await getActiveBaseUrl();
-      await fetch(`${baseUrl}/receipts`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          receiptNo: receiptData.receiptNo,
-          customerId: receiptData.customerId,
-          customerName: receiptData.customerName,
-          chitGroup: receiptData.chitGroup,
-          groupName: receiptData.chitGroup,
-          chitId: receiptData.chitId,
-          ticketNumber: receiptData.ticketNumber ? String(receiptData.ticketNumber) : undefined,
-          scheme: receiptData.scheme,
-          monthNumber: resolvedMonthStr,
-          amount: Number(receiptData.amount),
-          paymentMode: receiptData.paymentMode,
-          referenceNo: receiptData.referenceNo || '',
-          executive: receiptData.executive || 'Staff User',
-          receiptDate: entryDate,
-        }),
-      });
+      const res = await fetchWithTimeout(
+        `${baseUrl}/receipts`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            receiptNo: receiptData.receiptNo,
+            customerId: receiptData.customerId,
+            customerName: receiptData.customerName,
+            chitGroup: receiptData.chitGroup,
+            groupName: receiptData.chitGroup,
+            chitId: receiptData.chitId,
+            ticketNumber: receiptData.ticketNumber ? String(receiptData.ticketNumber) : undefined,
+            scheme: receiptData.scheme,
+            monthNumber: resolvedMonthStr,
+            amount: Number(receiptData.amount),
+            paymentMode: receiptData.paymentMode,
+            referenceNo: receiptData.referenceNo || '',
+            executive: receiptData.executive || 'Staff User',
+            receiptDate: entryDate,
+          }),
+        },
+        10000
+      );
+      if (res.ok) syncedOk = true;
     } catch (e) {
       console.warn('Backend record receipt error:', e);
     }
@@ -1178,6 +1198,7 @@ export const DataSyncManager = {
     const entry: any = {
       id: receiptData.receiptNo,
       receiptNo: receiptData.receiptNo,
+      syncedToMongo: syncedOk,
       date: entryDate,
       type: 'CREDIT',
       category: 'INSTALLMENT',
@@ -1352,41 +1373,49 @@ export const DataSyncManager = {
 
     try {
       const baseUrl = await getActiveBaseUrl();
-      const res = await fetch(`${baseUrl}/receipts/${encodeURIComponent(params.receiptNo)}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          amount: Number(params.amount),
-          paymentMethod: params.paymentMode,
-          referenceNo: params.referenceNo || '',
-          monthNumber: String(resolvedMonthNum),
-          receiptDate: params.paymentDate,
-          chitId: params.chitId,
-          ticketNumber: params.ticketNumber ? String(params.ticketNumber) : undefined,
-          scheme: params.scheme,
-        }),
-      });
-      if (res.status === 404) {
-        await fetch(`${baseUrl}/receipts`, {
-          method: 'POST',
+      const res = await fetchWithTimeout(
+        `${baseUrl}/receipts/${encodeURIComponent(params.receiptNo)}`,
+        {
+          method: 'PATCH',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            receiptNo: params.receiptNo,
-            customerId: params.customerId,
-            customerName: params.customerName,
-            chitGroup: params.chitGroup,
-            groupName: params.chitGroup,
+            amount: Number(params.amount),
+            paymentMethod: params.paymentMode,
+            referenceNo: params.referenceNo || '',
+            monthNumber: String(resolvedMonthNum),
+            receiptDate: params.paymentDate,
             chitId: params.chitId,
             ticketNumber: params.ticketNumber ? String(params.ticketNumber) : undefined,
             scheme: params.scheme,
-            monthNumber: String(resolvedMonthNum),
-            amount: Number(params.amount),
-            paymentMode: params.paymentMode,
-            referenceNo: params.referenceNo || '',
-            receiptDate: params.paymentDate,
-            skipCustomerUpdate: true,
           }),
-        });
+        },
+        10000
+      );
+      if (res.status === 404) {
+        await fetchWithTimeout(
+          `${baseUrl}/receipts`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              receiptNo: params.receiptNo,
+              customerId: params.customerId,
+              customerName: params.customerName,
+              chitGroup: params.chitGroup,
+              groupName: params.chitGroup,
+              chitId: params.chitId,
+              ticketNumber: params.ticketNumber ? String(params.ticketNumber) : undefined,
+              scheme: params.scheme,
+              monthNumber: String(resolvedMonthNum),
+              amount: Number(params.amount),
+              paymentMode: params.paymentMode,
+              referenceNo: params.referenceNo || '',
+              receiptDate: params.paymentDate,
+              skipCustomerUpdate: true,
+            }),
+          },
+          10000
+        );
       }
     } catch (e) {
       console.warn('Backend update receipt error:', e);
@@ -1911,7 +1940,7 @@ export const DataSyncManager = {
       if (query?.scheme) qs.set('scheme', query.scheme);
       const qStr = qs.toString();
       const url = `${baseUrl}/financials/chits/${encodeURIComponent(chitId || 'resolve')}${qStr ? `?${qStr}` : ''}`;
-      const res = await fetch(url);
+      const res = await fetchWithTimeout(url, {}, 8000);
       if (res.ok) {
         const json = await res.json();
         return json?.data || null;
@@ -1930,7 +1959,7 @@ export const DataSyncManager = {
       if (params?.chitId) qs.set('chitId', params.chitId);
       if (params?.groupId) qs.set('groupId', params.groupId);
       const qStr = qs.toString();
-      const res = await fetch(`${baseUrl}/financials/overdue${qStr ? `?${qStr}` : ''}`);
+      const res = await fetchWithTimeout(`${baseUrl}/financials/overdue${qStr ? `?${qStr}` : ''}`, {}, 8000);
       if (res.ok) {
         const json = await res.json();
         return json?.data || null;
@@ -1944,6 +1973,11 @@ export const DataSyncManager = {
   async updateChitWithdrawal(
     chitId: string,
     payload: {
+      customerId?: string;
+      groupId?: string;
+      groupName?: string;
+      ticketNumber?: string;
+      scheme?: string;
       isWithdrawn: boolean;
       disbursedMonth?: number;
       withdrawnAmount?: number;
@@ -1954,26 +1988,89 @@ export const DataSyncManager = {
       postDrawInterestPct?: number;
     }
   ): Promise<any | null> {
-    const baseUrl = await getActiveBaseUrl();
-    const res = await fetch(`${baseUrl}/financials/chits/${encodeURIComponent(chitId)}/withdrawal`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
-    const json = await res.json();
-    if (!res.ok) {
-      throw new Error(json?.message || 'Failed to update withdrawal / agreement rules');
+    // Update local persisted customers first so offline & UI stay accurate
+    try {
+      const customers = await this.getCustomers();
+      const cleanTkt = String(payload.ticketNumber || '').replace(/^#+/, '').trim();
+      const cleanGid = String(payload.groupId || '').trim().toLowerCase();
+      const cleanGname = String(payload.groupName || '').trim().toLowerCase();
+      let patchedCustomer: any = null;
+      const nextCustomers = customers.map((c: any) => {
+        const matchesCust = !payload.customerId ||
+          c.id === payload.customerId ||
+          c.mongoId === payload.customerId ||
+          (c as any).customerCode === payload.customerId;
+        if (!matchesCust || !Array.isArray(c.chits)) return c;
+        const nextChits = c.chits.map((ch: any) => {
+          const chId = String(ch.chitId || ch.id || '').trim();
+          const matchById = chitId && chitId !== 'resolve' && chId && chId === chitId;
+          const matchBySeat =
+            (!cleanGid || String(ch.groupId || '').trim().toLowerCase() === cleanGid || String(ch.groupName || '').trim().toLowerCase() === cleanGname) &&
+            (!cleanTkt || String(ch.ticketNumber || '').replace(/^#+/, '').trim() === cleanTkt);
+          if (!matchById && !matchBySeat) return ch;
+          return {
+            ...ch,
+            isWithdrawn: payload.isWithdrawn,
+            disbursedMonth: payload.isWithdrawn ? payload.disbursedMonth : undefined,
+            withdrawnMonth: payload.isWithdrawn ? payload.disbursedMonth : undefined,
+            withdrawnAmount: payload.isWithdrawn ? Number(payload.withdrawnAmount || 0) : 0,
+            withdrawnAt: payload.isWithdrawn ? (payload.withdrawnAt || new Date().toISOString()) : undefined,
+            payoutMode: payload.isWithdrawn ? payload.withdrawnMode : undefined,
+            payoutRef: payload.isWithdrawn ? payload.withdrawnRef : undefined,
+            postDrawInterestPct: payload.postDrawInterestPct ?? ch.postDrawInterestPct,
+            status: payload.isWithdrawn ? 'Withdrawn' : 'ACTIVE',
+          };
+        });
+        patchedCustomer = { ...c, chits: nextChits };
+        return patchedCustomer;
+      });
+      await secureStorage.setItem('synced_customers', JSON.stringify(nextCustomers));
+      await secureStorage.setItem('mockCustomers', JSON.stringify(nextCustomers));
+
+      if (patchedCustomer?.mongoId || patchedCustomer?.id) {
+        const baseUrl = await getActiveBaseUrl();
+        fetchWithTimeout(
+          `${baseUrl}/customers/${encodeURIComponent(patchedCustomer.mongoId || patchedCustomer.id)}`,
+          {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ chits: patchedCustomer.chits }),
+          },
+          8000
+        ).catch(() => {});
+      }
+    } catch {}
+
+    try {
+      const baseUrl = await getActiveBaseUrl();
+      const res = await fetchWithTimeout(
+        `${baseUrl}/financials/chits/${encodeURIComponent(chitId || 'resolve')}/withdrawal`,
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        },
+        10000
+      );
+      if (res.ok) {
+        const json = await res.json();
+        return json?.data || null;
+      }
+    } catch (e) {
+      console.warn('Backend updateChitWithdrawal fallback:', e);
     }
-    return json?.data || null;
+    return null;
   },
 
   async deleteReceipt(receiptId: string): Promise<any | null> {
     await this.voidReceipt(receiptId);
     try {
       const baseUrl = await getActiveBaseUrl();
-      const res = await fetch(`${baseUrl}/financials/receipts/${encodeURIComponent(receiptId)}`, {
-        method: 'DELETE',
-      });
+      const res = await fetchWithTimeout(
+        `${baseUrl}/financials/receipts/${encodeURIComponent(receiptId)}`,
+        { method: 'DELETE' },
+        10000
+      );
       if (res.ok) {
         const json = await res.json();
         return json?.data || null;

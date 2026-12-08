@@ -624,6 +624,11 @@ export class FinancialService {
 
   static async recordInstallmentPayment(params: {
     chitId: string;
+    customerId?: string;
+    groupId?: string;
+    groupName?: string;
+    ticketNumber?: string;
+    scheme?: string;
     monthNumber: number;
     amount: number;
     paymentMode?: string;
@@ -641,7 +646,18 @@ export class FinancialService {
     }
 
     return await runAtomic(async (session) => {
-      const { subscription, customer } = await this.resolveSubscription({ chitId: params.chitId }, session);
+      const cleanChitId = params.chitId && params.chitId !== 'resolve' ? params.chitId : undefined;
+      const { subscription, customer } = await this.resolveSubscription(
+        {
+          chitId: cleanChitId,
+          customerId: params.customerId,
+          groupId: params.groupId,
+          groupName: params.groupName,
+          ticketNumber: params.ticketNumber,
+          scheme: params.scheme,
+        },
+        session
+      );
       const duration = Number(subscription.durationMonths || 20);
       const monthNumber = Number(params.monthNumber || 0);
       if (!Number.isInteger(monthNumber) || monthNumber < 1 || monthNumber > duration) {
@@ -871,9 +887,14 @@ export class FinancialService {
   static async updateChitWithdrawalOrAgreement(
     chitId: string,
     payload: {
+      customerId?: string;
+      groupId?: string;
+      groupName?: string;
+      ticketNumber?: string;
+      scheme?: string;
       isWithdrawn?: boolean;
       disbursedMonth?: number;
-      withdrawnAt?: string;
+      withdrawnAt?: string | Date;
       withdrawnAmount?: number;
       withdrawnMode?: string;
       withdrawnRef?: string;
@@ -887,7 +908,18 @@ export class FinancialService {
     asOfDate?: Date
   ) {
     return await runAtomic(async (session) => {
-      const { subscription, customer } = await this.resolveSubscription({ chitId }, session);
+      const cleanChitId = chitId && chitId !== 'resolve' ? chitId : undefined;
+      const { subscription, customer } = await this.resolveSubscription(
+        {
+          chitId: cleanChitId,
+          customerId: payload.customerId,
+          groupId: payload.groupId,
+          groupName: payload.groupName,
+          ticketNumber: payload.ticketNumber,
+          scheme: payload.scheme,
+        },
+        session
+      );
 
       if (payload.foremanCommissionPct !== undefined) {
         subscription.foremanCommissionPct = Number(payload.foremanCommissionPct);
@@ -927,7 +959,7 @@ export class FinancialService {
         subscription.withdrawnAt = undefined;
         subscription.withdrawnRef = undefined;
       } else {
-        if (!subscription.withdrawnAmount) {
+        if (payload.withdrawnAmount === undefined && !subscription.withdrawnAmount) {
           const commPct = Number(subscription.foremanCommissionPct ?? 5);
           subscription.withdrawnAmount = Math.round(Number(subscription.chitValue) * (1 - commPct / 100));
         }

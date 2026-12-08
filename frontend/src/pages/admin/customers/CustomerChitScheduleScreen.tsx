@@ -83,6 +83,8 @@ export const CustomerChitScheduleScreen = () => {
   const [payScreenshot, setPayScreenshot] = useState('');
   const [screenshotName, setScreenshotName] = useState('');
   const [paySuccessMsg, setPaySuccessMsg] = useState('');
+  const [payErrorMsg, setPayErrorMsg] = useState('');
+  const [isSavingPayment, setIsSavingPayment] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [chitGroups, setChitGroups] = useState<any[]>([]);
 
@@ -252,13 +254,26 @@ export const CustomerChitScheduleScreen = () => {
         }
       }
 
-      // 3. Build immediate local summary, then hydrate from authoritative backend financial engine
+      // 3. Build immediate local summary right away so screen renders without blocking on network
       let summary = buildCustomerChitSchedule({
         customer: foundCustomer,
         chit: matchedChit,
         group: targetGroup
       });
+      setScheduleData(summary);
+      setSelectedMonthForDetails((prev) =>
+        prev ? summary.schedule.find((r) => r.monthNumber === prev.monthNumber) || null : null
+      );
+      if (openMonthParam >= 1 && !openMonthHandledRef.current && summary.schedule.length > 0) {
+        const targetRow = summary.schedule.find((r) => r.monthNumber === openMonthParam);
+        if (targetRow) {
+          openMonthHandledRef.current = true;
+          setSelectedMonthForDetails(targetRow);
+        }
+      }
+      setLoading(false);
 
+      // 4. Hydrate from authoritative backend financial engine without clobbering unsynced local receipts
       try {
         const lookupChitId = String(matchedChit?.chitId || matchedChit?.id || chitIdParam || 'resolve').trim() || 'resolve';
         const qs = new URLSearchParams();
@@ -272,26 +287,33 @@ export const CustomerChitScheduleScreen = () => {
 
         const backendRes: any = await fetchClient(`/financials/chits/${encodeURIComponent(lookupChitId)}?${qs.toString()}`);
         if (backendRes?.success && backendRes?.data && Array.isArray(backendRes.data.schedule)) {
-          summary = mapBackendFinancialsToSummary(backendRes.data);
+          const backendSummary = mapBackendFinancialsToSummary(backendRes.data);
+          const localLedger: any[] = JSON.parse(localStorage.getItem('ledgerTransactions') || '[]');
+          const seatPhone10 = normalizePhone10(summary.mobile);
+          const hasUnsyncedLocal = localLedger.some(
+            (t: any) =>
+              t.syncedToMongo === false &&
+              (t.type === 'CREDIT' || t.category === 'INSTALLMENT') &&
+              doesTxnMatchSeat(t, {
+                chitId: String(matchedChit?.chitId || matchedChit?.id || chitIdParam || ''),
+                customerId: summary.customerId,
+                phone: seatPhone10,
+                groupId: summary.groupId,
+                groupName: summary.groupName,
+                ticketNumber: summary.ticketNumber,
+                scheme: summary.scheme,
+              })
+          );
+          if (!hasUnsyncedLocal && backendSummary.totalPaidAmount >= summary.totalPaidAmount) {
+            summary = backendSummary;
+            setScheduleData(summary);
+            setSelectedMonthForDetails((prev) =>
+              prev ? summary.schedule.find((r) => r.monthNumber === prev.monthNumber) || null : null
+            );
+          }
         }
       } catch {
-        // Offline / unseeded fallback cleanly keeps computed local summary
-      }
-
-      setScheduleData(summary);
-      setSelectedMonthForDetails((prev) =>
-        prev ? summary.schedule.find((r) => r.monthNumber === prev.monthNumber) || null : null
-      );
-      if (openMonthParam >= 1 && !openMonthHandledRef.current && summary.schedule.length > 0) {
-        const targetRow = summary.schedule.find((r) => r.monthNumber === openMonthParam);
-        if (targetRow) {
-          openMonthHandledRef.current = true;
-          setSelectedMonthForDetails(targetRow);
-        }
-      }
-      if (summary.schedule.length > 0) {
-        const nextDueRow = summary.schedule.find((r: DueInstallmentRow) => r.status !== 'PAID') || summary.schedule[0];
-        setPayAmount(String(nextDueRow.revisedDue));
+        // Offline / slow server fallback cleanly keeps computed local summary
       }
     } finally {
       setLoading(false);
@@ -306,11 +328,9 @@ export const CustomerChitScheduleScreen = () => {
       .catch(() => {});
     window.addEventListener('storage', loadData);
     window.addEventListener('ledgerSync', loadData);
-    const interval = setInterval(loadData, 4000);
     return () => {
       window.removeEventListener('storage', loadData);
       window.removeEventListener('ledgerSync', loadData);
-      clearInterval(interval);
     };
   }, [customerIdParam, groupParam, ticketParam, chitIdParam]);
 
@@ -350,6 +370,7 @@ export const CustomerChitScheduleScreen = () => {
     setPayScreenshot('');
     setScreenshotName('');
     setPaySuccessMsg('');
+    setPayErrorMsg('');
     setIsPayModalOpen(true);
   };
 
@@ -367,6 +388,7 @@ export const CustomerChitScheduleScreen = () => {
     setPayScreenshot('');
     setScreenshotName('');
     setPaySuccessMsg('');
+    setPayErrorMsg('');
     setIsPayModalOpen(true);
   };
 
@@ -421,22 +443,34 @@ export const CustomerChitScheduleScreen = () => {
   const handleSaveWithdrawalSettings = async () => {
     if (!scheduleData) return;
     const targetChitId = String(scheduleData.chitId || chitIdParam || '').trim();
-    const commPct = Number(wCommissionPct) || 5;
-    const intPct = Number(wInterestPct) || 1;
-    const amt = Number(wAmount) || Math.round(scheduleData.chitValue * (1 - commPct / 100));
+    const commPct = wCommissionPct !== '' && !isNaN(Number(wCommissionPct)) ? Number(wCommissionPct) : 5;
+    const intPct = wInterestPct !== '' && !isNaN(Number(wInterestPct)) ? Number(wInterestPct) : 1;
+    const defaultNetAmt = Math.round(scheduleData.chitValue * (1 - commPct / 100));
+    const amt = wAmount !== '' && !isNaN(Number(wAmount)) ? Number(wAmount) : defaultNetAmt;
     const withdrawnIso = wDate ? new Date(`${wDate}T12:00:00`).toISOString() : new Date().toISOString();
 
     setSavingWithdrawal(true);
     try {
-      // Update local mockCustomers so offline cache matches immediately
+      let matchedCustObj: any = null;
+      const targetPhone10 = normalizePhone10(scheduleData.mobile);
       try {
         const custs: any[] = JSON.parse(localStorage.getItem('mockCustomers') || '[]');
         const nextCusts = custs.map((c: any) => {
-          const isCust = c.id === scheduleData.customerId || c.customerCode === scheduleData.customerId || c.mongoId === scheduleData.customerId;
+          const cPhone10 = normalizePhone10(c.mobile || c.phone);
+          const isCust =
+            c.id === scheduleData.customerId ||
+            c.customerCode === scheduleData.customerId ||
+            c.mongoId === scheduleData.customerId ||
+            (targetPhone10 && cPhone10 === targetPhone10);
           if (!isCust || !Array.isArray(c.chits)) return c;
           const nextChits = c.chits.map((ch: any) => {
             const cId = String(ch.chitId || ch.id || '');
-            const matchesChit = targetChitId && cId ? cId === targetChitId : (ch.groupId === scheduleData.groupId && isSameTicket(ch.ticketNumber, scheduleData.ticketNumber));
+            const matchesChit = targetChitId && cId
+              ? cId === targetChitId
+              : (
+                  (ch.groupId === scheduleData.groupId || ch.groupName === scheduleData.groupName) &&
+                  isSameTicket(ch.ticketNumber, scheduleData.ticketNumber)
+                );
             if (!matchesChit) return ch;
             return {
               ...ch,
@@ -446,41 +480,103 @@ export const CustomerChitScheduleScreen = () => {
               withdrawnAt: wIsWithdrawn ? withdrawnIso : undefined,
               withdrawnAmount: wIsWithdrawn ? amt : 0,
               payoutMode: wIsWithdrawn ? wMode : undefined,
+              withdrawnMode: wIsWithdrawn ? wMode : undefined,
               payoutRef: wIsWithdrawn ? wRef : undefined,
+              withdrawnRef: wIsWithdrawn ? wRef : undefined,
               foremanCommissionPct: commPct,
               postDrawInterestPct: intPct,
               status: wIsWithdrawn ? 'Withdrawn' : 'ACTIVE',
             };
           });
-          return { ...c, chits: nextChits };
+          matchedCustObj = { ...c, chits: nextChits };
+          return matchedCustObj;
         });
         localStorage.setItem('mockCustomers', JSON.stringify(nextCusts));
       } catch {}
 
-      if (targetChitId) {
-        const res: any = await fetchClient(`/financials/chits/${encodeURIComponent(targetChitId)}/withdrawal`, {
-          method: 'PATCH',
-          body: JSON.stringify({
-            isWithdrawn: wIsWithdrawn,
-            disbursedMonth: wIsWithdrawn ? wDisbursedMonth : undefined,
-            withdrawnAt: wIsWithdrawn ? withdrawnIso : undefined,
-            withdrawnAmount: wIsWithdrawn ? amt : 0,
-            withdrawnMode: wMode,
-            withdrawnRef: wRef,
-            foremanCommissionPct: commPct,
-            postDrawInterestPct: intPct,
-          }),
-        }).catch(() => null);
+      // Update chitGroupMemberships & mockChitGroups for consistent directory display
+      try {
+        const memberships: any[] = JSON.parse(localStorage.getItem('chitGroupMemberships') || '[]');
+        localStorage.setItem(
+          'chitGroupMemberships',
+          JSON.stringify(
+            memberships.map((m: any) => {
+              const mId = String(m.chitId || m.id || '');
+              const sameSeat = (targetChitId && mId === targetChitId) ||
+                ((m.customerId === scheduleData.customerId || (targetPhone10 && normalizePhone10(m.mobile || m.phone) === targetPhone10)) &&
+                 (m.groupId === scheduleData.groupId || m.groupName === scheduleData.groupName) &&
+                 isSameTicket(m.ticketNumber, scheduleData.ticketNumber));
+              if (!sameSeat) return m;
+              return {
+                ...m,
+                isWithdrawn: wIsWithdrawn,
+                disbursedMonth: wIsWithdrawn ? wDisbursedMonth : undefined,
+                withdrawnAmount: wIsWithdrawn ? amt : 0,
+                withdrawnAt: wIsWithdrawn ? withdrawnIso : undefined,
+                payoutRef: wIsWithdrawn ? wRef : undefined,
+                status: wIsWithdrawn ? 'Withdrawn' : 'Active',
+              };
+            })
+          )
+        );
+      } catch {}
 
-        if (res?.success && res?.data) {
-          setScheduleData(mapBackendFinancialsToSummary(res.data));
-          setIsWithdrawalModalOpen(false);
-          window.dispatchEvent(new Event('storage'));
-          return;
-        }
+      const lookupWithdrawId = targetChitId || 'resolve';
+      const res: any = await fetchClient(`/financials/chits/${encodeURIComponent(lookupWithdrawId)}/withdrawal`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          customerId: scheduleData.customerId,
+          groupId: scheduleData.groupId,
+          groupName: scheduleData.groupName,
+          ticketNumber: scheduleData.ticketNumber,
+          scheme: scheduleData.scheme,
+          isWithdrawn: wIsWithdrawn,
+          disbursedMonth: wIsWithdrawn ? wDisbursedMonth : undefined,
+          withdrawnAt: wIsWithdrawn ? withdrawnIso : undefined,
+          withdrawnAmount: wIsWithdrawn ? amt : 0,
+          withdrawnMode: wMode,
+          withdrawnRef: wRef,
+          foremanCommissionPct: commPct,
+          postDrawInterestPct: intPct,
+        }),
+      }).catch(() => null);
+
+      const mongoCustId = scheduleData.customerMongoId || matchedCustObj?.mongoId || matchedCustObj?.id || scheduleData.customerId;
+      if (mongoCustId && matchedCustObj) {
+        fetchClient(`/customers/${encodeURIComponent(mongoCustId)}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ chits: matchedCustObj.chits }),
+        }).catch(() => {});
       }
 
-      await loadData();
+      if (res?.success && res?.data) {
+        setScheduleData(mapBackendFinancialsToSummary(res.data));
+      } else {
+        // Recompute local summary immediately
+        const freshCustomers: any[] = JSON.parse(localStorage.getItem('mockCustomers') || '[]');
+        const cObj = freshCustomers.find((c: any) => c.id === scheduleData.customerId || c.customerCode === scheduleData.customerId) || matchedCustObj || { id: scheduleData.customerId, name: scheduleData.customerName, mobile: scheduleData.mobile, chits: [] };
+        const chObj = (cObj.chits || []).find((ch: any) =>
+          (targetChitId && (ch.chitId === targetChitId || ch.id === targetChitId)) ||
+          (ch.groupId === scheduleData.groupId && isSameTicket(ch.ticketNumber, scheduleData.ticketNumber))
+        ) || {
+          chitId: targetChitId || undefined,
+          groupId: scheduleData.groupId,
+          groupName: scheduleData.groupName,
+          ticketNumber: scheduleData.ticketNumber,
+          scheme: scheduleData.scheme,
+          chitValue: scheduleData.chitValue,
+          duration: scheduleData.totalDurationMonths,
+          isWithdrawn: wIsWithdrawn,
+          disbursedMonth: wIsWithdrawn ? wDisbursedMonth : undefined,
+          withdrawnAmount: wIsWithdrawn ? amt : 0,
+          withdrawnAt: wIsWithdrawn ? withdrawnIso : undefined,
+          payoutMode: wIsWithdrawn ? wMode : undefined,
+          payoutRef: wIsWithdrawn ? wRef : undefined,
+          foremanCommissionPct: commPct,
+          postDrawInterestPct: intPct,
+        };
+        setScheduleData(buildCustomerChitSchedule({ customer: cObj, chit: chObj }));
+      }
       setIsWithdrawalModalOpen(false);
       window.dispatchEvent(new Event('storage'));
     } finally {
@@ -508,6 +604,7 @@ export const CustomerChitScheduleScreen = () => {
     setPayScreenshot('');
     setScreenshotName('');
     setPaySuccessMsg('');
+    setPayErrorMsg('');
     setIsPayModalOpen(true);
   };
 
@@ -647,18 +744,32 @@ export const CustomerChitScheduleScreen = () => {
 
   // Handle Cash or Direct Installment Payment Recording / Submission
   const handleRecordPayment = async () => {
-    if (isSubmittingPaymentRef.current) return;
-    if (!payAmount || Number(payAmount) <= 0 || !scheduleData) return;
+    if (isSubmittingPaymentRef.current || isSavingPayment) return;
+    setPayErrorMsg('');
+    if (!scheduleData) {
+      setPayErrorMsg('Schedule data is still initializing. Please try again.');
+      return;
+    }
+    if (!payAmount || isNaN(Number(payAmount)) || Number(payAmount) <= 0) {
+      setPayErrorMsg('Please enter a valid payment amount greater than ₹0.');
+      return;
+    }
 
     isSubmittingPaymentRef.current = true;
+    setIsSavingPayment(true);
 
     try {
       const amount = Number(payAmount);
-      const isCustomerUser = user?.role === 'CUSTOMER';
+      const isOnAdminPath = window.location.pathname.startsWith('/admin/');
+      const isCustomerUser = !isOnAdminPath && String(user?.role || '').toUpperCase() === 'CUSTOMER';
       const assignedBankResult = resolveBankForPayment(scheduleData.customerId, scheduleData.groupId, scheduleData.groupName);
       const b = assignedBankResult.bank;
 
       if (isCustomerUser) {
+        if (payMode !== 'Cash' && !payRef.trim()) {
+          setPayErrorMsg('Please enter your UPI / Bank UTR transaction reference number.');
+          return;
+        }
         const newReq = {
           id: `PAY-${Date.now().toString().slice(-6)}`,
           customerId: scheduleData.customerId,
@@ -692,8 +803,7 @@ export const CustomerChitScheduleScreen = () => {
           setPayScreenshot('');
           setScreenshotName('');
           setPaySuccessMsg('');
-          loadData();
-        }, 2000);
+        }, 1800);
         return;
       }
 
@@ -722,13 +832,59 @@ export const CustomerChitScheduleScreen = () => {
         return isTkt && isSch;
       };
 
+      const applyLocalScheduleSnapshot = () => {
+        const latestCusts: any[] = JSON.parse(localStorage.getItem('mockCustomers') || '[]');
+        const cObj = latestCusts.find((c: any) =>
+          c.id === scheduleData.customerId ||
+          c.customerCode === scheduleData.customerId ||
+          c.mongoId === scheduleData.customerId ||
+          (targetPhone10 && normalizePhone10(c.mobile || c.phone) === targetPhone10)
+        ) || {
+          id: scheduleData.customerId,
+          mongoId: scheduleData.customerMongoId,
+          name: scheduleData.customerName,
+          mobile: scheduleData.mobile,
+          chits: [],
+        };
+        const matchedGrpObj = chitGroups.find((g: any) =>
+          (scheduleData.groupId && (g.id === scheduleData.groupId || g.code === scheduleData.groupId)) ||
+          (scheduleData.groupName && g.name === scheduleData.groupName)
+        );
+        const chObj = (cObj.chits || []).find((ch: any) => isTargetSeatItem(ch, true)) || {
+          chitId: activeChitId || undefined,
+          groupId: scheduleData.groupId,
+          groupName: scheduleData.groupName,
+          ticketNumber: scheduleData.ticketNumber,
+          scheme: scheduleData.scheme,
+          chitValue: scheduleData.chitValue,
+          duration: scheduleData.totalDurationMonths,
+          joiningDate: scheduleData.joiningDate,
+          dueDayOfMonth: scheduleData.dueDayOfMonth,
+          foremanCommissionPct: scheduleData.foremanCommissionPct,
+          postDrawInterestPct: scheduleData.postDrawInterestPct,
+          isWithdrawn: scheduleData.isWithdrawn,
+          disbursedMonth: scheduleData.disbursalMonthIndex || undefined,
+          withdrawnAmount: scheduleData.withdrawnAmount,
+          withdrawnAt: scheduleData.withdrawnAt,
+        };
+        const updatedSummary = buildCustomerChitSchedule({
+          customer: cObj,
+          chit: chObj,
+          group: matchedGrpObj,
+        });
+        setScheduleData(updatedSummary);
+        setSelectedMonthForDetails((prev) =>
+          prev ? updatedSummary.schedule.find((r) => r.monthNumber === prev.monthNumber) || null : null
+        );
+      };
+
       if (isEditMode) {
         let oldAmount = 0;
         let txnFound = false;
         let editedRecId: string | null = editingTxnId || null;
 
         const updatedLedger = ledger.map((t: any) => {
-          const isTarget = (editingTxnId && t.id === editingTxnId) ||
+          const isTarget = (editingTxnId && (t.id === editingTxnId || t.receiptNo === editingTxnId)) ||
             (!editingTxnId &&
               doesTxnMatchSeat(t, {
                 chitId: activeChitId,
@@ -743,7 +899,7 @@ export const CustomerChitScheduleScreen = () => {
 
           if (isTarget && !txnFound) {
             txnFound = true;
-            editedRecId = t.id || editedRecId;
+            editedRecId = t.id || t.receiptNo || editedRecId;
             oldAmount = Number(t.amount) || 0;
             return {
               ...t,
@@ -764,7 +920,7 @@ export const CustomerChitScheduleScreen = () => {
 
         let createdFallbackTxn: any = null;
         if (!txnFound) {
-          const fallbackId = `REC-${Date.now().toString().slice(-6)}-${Math.floor(10 + Math.random() * 90)}`;
+          const fallbackId = editedRecId || `REC-${Date.now().toString().slice(-6)}-${Math.floor(10 + Math.random() * 90)}`;
           editedRecId = fallbackId;
           createdFallbackTxn = {
             id: fallbackId,
@@ -820,10 +976,11 @@ export const CustomerChitScheduleScreen = () => {
           return c;
         });
         localStorage.setItem('mockCustomers', JSON.stringify(updatedCustomers));
+        applyLocalScheduleSnapshot();
 
-        // Sync edit to MongoDB /receipts so all browsers match
+        // Sync edit to MongoDB /receipts (best-effort with timeout so UI never hangs)
         const postFallbackReceipt = async (recId: string) => {
-          await fetchClient('/receipts', {
+          const res: any = await fetchClient('/receipts', {
             method: 'POST',
             body: JSON.stringify({
               receiptNo: recId,
@@ -847,13 +1004,17 @@ export const CustomerChitScheduleScreen = () => {
             'ledgerTransactions',
             JSON.stringify(latestLedger.map((x: any) => (x.id === recId ? { ...x, syncedToMongo: true } : x)))
           );
+          if (res?.financials && Array.isArray(res.financials.schedule)) {
+            const mappedFin = mapBackendFinancialsToSummary(res.financials);
+            setScheduleData(mappedFin);
+          }
         };
 
         if (createdFallbackTxn && editedRecId) {
           await postFallbackReceipt(editedRecId).catch(() => {});
         } else if (editedRecId) {
           try {
-            await fetchClient(`/receipts/${encodeURIComponent(editedRecId)}`, {
+            const patchRes: any = await fetchClient(`/receipts/${encodeURIComponent(editedRecId)}`, {
               method: 'PATCH',
               body: JSON.stringify({
                 amount,
@@ -867,15 +1028,22 @@ export const CustomerChitScheduleScreen = () => {
                 skipCustomerUpdate: true
               })
             });
+            const latestLedger = JSON.parse(localStorage.getItem('ledgerTransactions') || '[]');
+            localStorage.setItem(
+              'ledgerTransactions',
+              JSON.stringify(latestLedger.map((x: any) => (x.id === editedRecId ? { ...x, syncedToMongo: true } : x)))
+            );
+            if (patchRes?.financials && Array.isArray(patchRes.financials.schedule)) {
+              setScheduleData(mapBackendFinancialsToSummary(patchRes.financials));
+            }
           } catch {
-            // If receipt did not exist in MongoDB yet, create it now
             await postFallbackReceipt(editedRecId).catch(() => {});
           }
         }
         const editedCustObj = updatedCustomers.find((c: any) => c.id === scheduleData.customerId || c.customerCode === scheduleData.customerId || c.mongoId === scheduleData.customerId);
-        const editedMongoId = editedCustObj?.mongoId || scheduleData.customerId;
+        const editedMongoId = editedCustObj?.mongoId || scheduleData.customerMongoId || scheduleData.customerId;
         if (editedMongoId && editedCustObj) {
-          await fetchClient(`/customers/${encodeURIComponent(editedMongoId)}`, {
+          fetchClient(`/customers/${encodeURIComponent(editedMongoId)}`, {
             method: 'PATCH',
             body: JSON.stringify({
               totalPaid: editedCustObj.totalPaid,
@@ -940,7 +1108,44 @@ export const CustomerChitScheduleScreen = () => {
         });
         localStorage.setItem('mockCustomers', JSON.stringify(updatedCustomers));
 
-        // Sync newly recorded payment to MongoDB /receipts and /customers so all browsers see it
+        // Update chitGroupMemberships & mockChitGroups cleanly before UI update
+        try {
+          const memberships = JSON.parse(localStorage.getItem('chitGroupMemberships') || '[]');
+          const updatedM = memberships.map((m: any) => {
+            const mPhone10 = normalizePhone10(m.mobile || m.phone);
+            const isCust = (m.customerId === scheduleData.customerId || (targetPhone10 && mPhone10 === targetPhone10));
+            if (isCust && isTargetSeatItem(m, true)) {
+              return { ...m, paymentStatus: 'PAID' };
+            }
+            return m;
+          });
+          localStorage.setItem('chitGroupMemberships', JSON.stringify(updatedM));
+        } catch {}
+
+        try {
+          const groups = JSON.parse(localStorage.getItem('mockChitGroups') || '[]');
+          const updatedG = groups.map((g: any) => {
+            if (g.id === scheduleData.groupId || g.code === scheduleData.groupId || g.name === scheduleData.groupName) {
+              if (Array.isArray(g.enrolledMembers)) {
+                const updatedEnrolled = g.enrolledMembers.map((em: any) => {
+                  const emPhone10 = normalizePhone10(em.mobile || em.phone);
+                  const isCust = (em.customerId === scheduleData.customerId || em.id === scheduleData.customerId || (targetPhone10 && emPhone10 === targetPhone10));
+                  if (isCust && isTargetSeatItem(em, false)) {
+                    return { ...em, paymentStatus: 'PAID' };
+                  }
+                  return em;
+                });
+                return { ...g, enrolledMembers: updatedEnrolled };
+              }
+            }
+            return g;
+          });
+          localStorage.setItem('mockChitGroups', JSON.stringify(updatedG));
+        } catch {}
+
+        applyLocalScheduleSnapshot();
+
+        // Sync newly recorded payment to MongoDB /receipts
         try {
           const res: any = await fetchClient('/receipts', {
             method: 'POST',
@@ -966,16 +1171,19 @@ export const CustomerChitScheduleScreen = () => {
             'ledgerTransactions',
             JSON.stringify(latestLedger.map((x: any) => (x.id === nextReceiptNo ? { ...x, syncedToMongo: true } : x)))
           );
-          if (res?.financials) {
+          if (res?.financials && Array.isArray(res.financials.schedule)) {
             const mappedFin = mapBackendFinancialsToSummary(res.financials);
             setScheduleData(mappedFin);
+            setSelectedMonthForDetails((prev) =>
+              prev ? mappedFin.schedule.find((r) => r.monthNumber === prev.monthNumber) || null : null
+            );
           }
         } catch {}
 
         const paidCustObj = updatedCustomers.find((c: any) => c.id === scheduleData.customerId || c.customerCode === scheduleData.customerId || c.mongoId === scheduleData.customerId);
-        const paidMongoId = paidCustObj?.mongoId || scheduleData.customerId;
+        const paidMongoId = paidCustObj?.mongoId || scheduleData.customerMongoId || scheduleData.customerId;
         if (paidMongoId && paidCustObj) {
-          await fetchClient(`/customers/${encodeURIComponent(paidMongoId)}`, {
+          fetchClient(`/customers/${encodeURIComponent(paidMongoId)}`, {
             method: 'PATCH',
             body: JSON.stringify({
               totalPaid: paidCustObj.totalPaid,
@@ -984,42 +1192,6 @@ export const CustomerChitScheduleScreen = () => {
             })
           }).catch(() => {});
         }
-
-        // Update chitGroupMemberships ONLY for this chit/ticket
-        try {
-          const memberships = JSON.parse(localStorage.getItem('chitGroupMemberships') || '[]');
-          const updatedM = memberships.map((m: any) => {
-            const mPhone10 = normalizePhone10(m.mobile || m.phone);
-            const isCust = (m.customerId === scheduleData.customerId || (targetPhone10 && mPhone10 === targetPhone10));
-            if (isCust && isTargetSeatItem(m, true)) {
-              return { ...m, paymentStatus: 'PAID' };
-            }
-            return m;
-          });
-          localStorage.setItem('chitGroupMemberships', JSON.stringify(updatedM));
-        } catch {}
-
-        // Update mockChitGroups ONLY for this chit/ticket
-        try {
-          const groups = JSON.parse(localStorage.getItem('mockChitGroups') || '[]');
-          const updatedG = groups.map((g: any) => {
-            if (g.id === scheduleData.groupId || g.code === scheduleData.groupId || g.name === scheduleData.groupName) {
-              if (Array.isArray(g.enrolledMembers)) {
-                const updatedEnrolled = g.enrolledMembers.map((em: any) => {
-                  const emPhone10 = normalizePhone10(em.mobile || em.phone);
-                  const isCust = (em.customerId === scheduleData.customerId || em.id === scheduleData.customerId || (targetPhone10 && emPhone10 === targetPhone10));
-                  if (isCust && isTargetSeatItem(em, false)) {
-                    return { ...em, paymentStatus: 'PAID' };
-                  }
-                  return em;
-                });
-                return { ...g, enrolledMembers: updatedEnrolled };
-              }
-            }
-            return g;
-          });
-          localStorage.setItem('mockChitGroups', JSON.stringify(updatedG));
-        } catch {}
       }
 
       window.dispatchEvent(new Event('storage'));
@@ -1028,11 +1200,13 @@ export const CustomerChitScheduleScreen = () => {
       setIsEditMode(false);
       setEditingTxnId(null);
       setPayRef('');
-      loadData();
+    } catch (err: any) {
+      setPayErrorMsg(err?.message || 'Could not save payment. Please try again.');
     } finally {
+      setIsSavingPayment(false);
       setTimeout(() => {
         isSubmittingPaymentRef.current = false;
-      }, 500);
+      }, 300);
     }
   };
 
@@ -1794,6 +1968,13 @@ export const CustomerChitScheduleScreen = () => {
                 className="p-5 sm:p-6 space-y-4 overflow-y-auto min-h-0 flex-1"
               >
                 {/* Due Amount Highlight Banner */}
+                {payErrorMsg && (
+                  <div className="p-3 rounded-xl border border-rose-200 bg-rose-50 text-xs font-bold text-rose-700 flex items-center gap-2">
+                    <AlertCircle className="w-4 h-4 shrink-0" />
+                    <span>{payErrorMsg}</span>
+                  </div>
+                )}
+
                 <div className="p-4 rounded-xl border border-amber-200 bg-amber-50/70 flex items-center justify-between">
                   <div>
                     <p className="text-xs font-semibold uppercase tracking-wider text-amber-800">
@@ -2156,15 +2337,17 @@ export const CustomerChitScheduleScreen = () => {
                     </button>
                     <button
                       type="submit"
-                      disabled={!payAmount || Number(payAmount) <= 0}
+                      disabled={!payAmount || Number(payAmount) <= 0 || isSavingPayment}
                       className="px-5 py-2 bg-[#9a6d25] hover:bg-[#855c1b] text-white font-bold rounded-xl text-xs shadow-xs disabled:opacity-50 transition-all flex items-center gap-1.5 cursor-pointer"
                     >
                       <CheckCircle2 className="w-4 h-4" />
                       <span>
-                        {isEditMode 
-                          ? 'Update Payment Record' 
-                          : user?.role === 'CUSTOMER' 
-                          ? 'Submit Payment Proof' 
+                        {isSavingPayment
+                          ? 'Saving...'
+                          : isEditMode
+                          ? 'Update Payment Record'
+                          : isCustomerView
+                          ? 'Submit Payment Proof'
                           : 'Save & Update Chart'}
                       </span>
                     </button>
@@ -2510,11 +2693,28 @@ export const CustomerChitScheduleScreen = () => {
                     />
                   </div>
                   <div>
-                    <label className="block text-[11px] font-bold uppercase text-slate-600 mb-1">Net Prize Amount (₹)</label>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="block text-[11px] font-bold uppercase text-slate-600">Net Prize Amount (₹)</label>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const rowMatch = scheduleData.schedule.find((r) => r.monthNumber === wDisbursedMonth);
+                          const commPctVal = wCommissionPct !== '' && !isNaN(Number(wCommissionPct)) ? Number(wCommissionPct) : 5;
+                          const calc = rowMatch && rowMatch.eligiblePayout > 0
+                            ? rowMatch.eligiblePayout
+                            : Math.round(scheduleData.chitValue * (1 - commPctVal / 100));
+                          setWAmount(String(calc));
+                        }}
+                        className="text-[10px] font-bold text-amber-800 hover:underline cursor-pointer"
+                      >
+                        Auto-fill M{wDisbursedMonth}
+                      </button>
+                    </div>
                     <input
                       type="number"
                       value={wAmount}
                       onChange={(e) => setWAmount(e.target.value)}
+                      placeholder="Enter prize amount"
                       className="w-full border border-slate-300 rounded-xl px-3 py-2 text-xs font-bold"
                     />
                   </div>

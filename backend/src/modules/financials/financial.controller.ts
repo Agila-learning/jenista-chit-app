@@ -63,6 +63,11 @@ export class FinancialController {
       const rawChitId = Array.isArray(req.params.chitId) ? req.params.chitId[0] : req.params.chitId;
       const chitId = decodeURIComponent(rawChitId || '').trim();
       const {
+        customerId,
+        groupId,
+        groupName,
+        ticketNumber,
+        scheme,
         monthNumber,
         month,
         amount,
@@ -82,6 +87,11 @@ export class FinancialController {
 
       const result = await FinancialService.recordInstallmentPayment({
         chitId,
+        customerId: customerId ? String(customerId) : undefined,
+        groupId: groupId ? String(groupId) : undefined,
+        groupName: groupName ? String(groupName) : undefined,
+        ticketNumber: ticketNumber ? String(ticketNumber) : undefined,
+        scheme: scheme ? String(scheme) : undefined,
         monthNumber: Number(monthNumber ?? month ?? 1),
         amount: Number(amount),
         paymentMode: paymentMode || paymentMethod || 'CASH',

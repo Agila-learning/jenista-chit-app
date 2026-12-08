@@ -172,11 +172,18 @@ export const CustomerScheduleScreen: React.FC<{ route: any; navigation: any }> =
   }, [liveCustomer, liveChit, matchedGroup, ledgerTransactions]);
 
   const scheduleSummary = useMemo(() => {
-    if (backendSummary && Array.isArray(backendSummary.schedule) && backendSummary.schedule.length > 0) {
+    const hasUnsyncedLocal = ledgerTransactions.some((t: any) => t.syncedToMongo === false);
+    if (
+      backendSummary &&
+      Array.isArray(backendSummary.schedule) &&
+      backendSummary.schedule.length > 0 &&
+      !hasUnsyncedLocal &&
+      backendSummary.totalPaidAmount >= localScheduleSummary.totalPaidAmount
+    ) {
       return backendSummary;
     }
     return localScheduleSummary;
-  }, [backendSummary, localScheduleSummary]);
+  }, [backendSummary, localScheduleSummary, ledgerTransactions]);
 
   const overdueRows = useMemo(
     () => scheduleSummary.schedule.filter((r) => r.status === 'OVERDUE' && r.outstandingDue > 0),
@@ -220,22 +227,26 @@ export const CustomerScheduleScreen: React.FC<{ route: any; navigation: any }> =
   };
 
   const handleSaveWithdrawalConfig = async (isWithdrawnNext: boolean) => {
-    const targetId = scheduleSummary.chitId || String((liveChit as any).chitId || (liveChit as any).id || '');
-    const dMonth = Math.max(2, Math.min(duration, Number(withdrawMonthInput) || 2));
-    const intPct = Math.max(0, Number(withdrawInterestPctInput) || 0);
-    const amt = Number(withdrawAmountInput) || scheduleSummary.kpis.netPrizeOnDisbursal;
+    const targetId = scheduleSummary.chitId || String((liveChit as any).chitId || (liveChit as any).id || '') || 'resolve';
+    const rawMonth = Number(withdrawMonthInput);
+    const dMonth = rawMonth >= 1 && rawMonth <= duration ? rawMonth : 2;
+    const intPct = withdrawInterestPctInput !== '' && !isNaN(Number(withdrawInterestPctInput)) ? Math.max(0, Number(withdrawInterestPctInput)) : 1;
+    const amt = withdrawAmountInput !== '' && !isNaN(Number(withdrawAmountInput)) ? Number(withdrawAmountInput) : scheduleSummary.kpis.netPrizeOnDisbursal;
     setSavingWithdrawal(true);
     try {
-      if (targetId) {
-        await DataSyncManager.updateChitWithdrawal(targetId, {
-          isWithdrawn: isWithdrawnNext,
-          disbursedMonth: isWithdrawnNext ? dMonth : 0,
-          withdrawnAmount: isWithdrawnNext ? amt : 0,
-          withdrawnRef: isWithdrawnNext ? withdrawRefInput.trim() : '',
-          withdrawnMode: 'Bank Transfer',
-          postDrawInterestPct: intPct,
-        });
-      }
+      await DataSyncManager.updateChitWithdrawal(targetId, {
+        customerId: scheduleSummary.customerId,
+        groupId: scheduleSummary.groupId,
+        groupName: scheduleSummary.groupName,
+        ticketNumber: scheduleSummary.ticketNumber,
+        scheme: scheduleSummary.scheme,
+        isWithdrawn: isWithdrawnNext,
+        disbursedMonth: isWithdrawnNext ? dMonth : 0,
+        withdrawnAmount: isWithdrawnNext ? amt : 0,
+        withdrawnRef: isWithdrawnNext ? withdrawRefInput.trim() : '',
+        withdrawnMode: 'Bank Transfer',
+        postDrawInterestPct: intPct,
+      });
       setLiveChit((prev: any) => ({
         ...prev,
         isWithdrawn: isWithdrawnNext,
@@ -248,7 +259,7 @@ export const CustomerScheduleScreen: React.FC<{ route: any; navigation: any }> =
       showAlert(
         'Schedule Recalculated',
         isWithdrawnNext
-          ? `Prize disbursal set for Month ${dMonth}. Post-draw +${intPct}% interest starts from Month ${dMonth + 1}.`
+          ? `Prize disbursal set for Month ${dMonth} (${formatCurrency(amt)}). Post-draw +${intPct}% interest starts from Month ${dMonth + 1}.`
           : 'Reverted to pre-draw schedule.'
       );
     } catch (e: any) {
@@ -1108,7 +1119,7 @@ export const CustomerScheduleScreen: React.FC<{ route: any; navigation: any }> =
                 </TouchableOpacity>
               </View>
               <ScrollView style={{ maxHeight: 380 }}>
-                <Text style={styles.inputLabel}>DISBURSAL MONTH (2 TO {duration})</Text>
+                <Text style={styles.inputLabel}>DISBURSAL MONTH (1 TO {duration})</Text>
                 <TextInput
                   style={styles.modalInput}
                   keyboardType="numeric"
