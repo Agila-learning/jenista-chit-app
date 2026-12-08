@@ -38,7 +38,7 @@ import {
   MessageSquare
 } from 'lucide-react';
 import { ResponsiveContainer, PieChart, Pie, Cell, Tooltip as RechartsTooltip } from 'recharts';
-import { formatCurrency, formatDate } from '../../utils/format';
+import { formatCurrency, formatDate, formatIsoToDmy, parseDmyToIso } from '../../utils/format';
 import { useAuth } from '../../store/AuthContext';
 import { StaffDashboard } from '../staff/StaffDashboard';
 import { fetchClient } from '../../api/client';
@@ -1195,7 +1195,7 @@ export const AdminDashboard = () => {
       const months = Number(customerEnrollMonths) || Number(selectedGroup.months) || 20;
       const gStartMonth = selectedGroup.startMonth || selectedGroup.startingMonth;
       const defaultFirstDue = gStartMonth ? `${gStartMonth}-15` : new Date().toISOString().split('T')[0];
-      const effectiveDueDate = dueDate || defaultFirstDue;
+      const effectiveDueDate = parseDmyToIso(dueDate) || defaultFirstDue;
       const installment = Number(customerEnrollInstallment) || (months > 0 && val > 0 ? Math.round(val / months) : 0);
       const memberScheme = customerEnrollScheme || 'Regular';
 
@@ -2286,7 +2286,7 @@ export const AdminDashboard = () => {
                 if (d.getTime() < Date.now()) {
                   d.setMonth(d.getMonth() + 1);
                 }
-                setDueDate(d.toISOString().split('T')[0]);
+                setDueDate(formatIsoToDmy(d));
                 setSearchMobile('');
                 setFoundCustomer(null);
                 setVerificationCustomer(null);
@@ -3095,12 +3095,12 @@ export const AdminDashboard = () => {
 
                   <div>
                     <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">
-                      First Due Date (Typing & Calendar) *
+                      First Due Date (DD-MM-YYYY) *
                     </label>
                     <div className="relative">
                       <input
                         type="text"
-                        placeholder="YYYY-MM-DD"
+                        placeholder="DD-MM-YYYY"
                         className="w-full border border-slate-300 rounded-xl pl-3 pr-10 py-2 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-amber-500 font-mono"
                         value={dueDate}
                         onChange={(e) => setDueDate(e.target.value)}
@@ -3108,8 +3108,8 @@ export const AdminDashboard = () => {
                       <input
                         type="date"
                         id="adminEnrollDatePicker"
-                        value={dueDate && dueDate.length === 10 ? dueDate : ''}
-                        onChange={(e) => setDueDate(e.target.value)}
+                        value={parseDmyToIso(dueDate)}
+                        onChange={(e) => setDueDate(formatIsoToDmy(e.target.value))}
                         className="sr-only"
                         tabIndex={-1}
                       />

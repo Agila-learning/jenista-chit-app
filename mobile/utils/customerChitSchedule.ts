@@ -301,7 +301,13 @@ export const buildCustomerChitSchedule = (params: {
   if (explicitDueDate) {
     const rawStr = String(explicitDueDate).trim();
     const ym = rawStr.match(/^(\d{4})-(\d{2})$/);
-    if (ym) {
+    const dmy = rawStr.match(/^(\d{2})[-/](\d{2})[-/](\d{4})$/);
+    if (dmy) {
+      firstDueYear = parseInt(dmy[3], 10);
+      firstDueMonth = parseInt(dmy[2], 10) - 1;
+      firstDueDay = Math.max(1, Math.min(28, parseInt(dmy[1], 10) || dueDayOfMonth));
+      dueDayOfMonth = firstDueDay;
+    } else if (ym) {
       firstDueYear = parseInt(ym[1], 10);
       firstDueMonth = parseInt(ym[2], 10) - 1;
       firstDueDay = dueDayOfMonth;

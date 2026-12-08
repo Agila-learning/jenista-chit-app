@@ -402,4 +402,15 @@ describe('Jenista Chits Financial Calculation, Schedule & Overdue Audit (14 Acce
     paySpy.mockRestore();
     withdrawSpy.mockRestore();
   });
+
+  test('DMY date format (DD-MM-YYYY) parses accurately for member enrollment firstDueDate', () => {
+    const finDmy = computeChitFinancials({
+      customer: baseCustomer,
+      chit: makeFixedChit({ firstDueDate: '08-12-2026', dueDayOfMonth: 8 }),
+      receipts: [],
+      asOfDate: new Date(2026, 11, 1),
+    });
+    expect(finDmy.schedule[0].dueDateIso).toBe('2026-12-08');
+    expect(finDmy.schedule[1].dueDateIso).toBe('2027-01-08');
+  });
 });

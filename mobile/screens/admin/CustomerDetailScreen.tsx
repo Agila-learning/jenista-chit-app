@@ -16,7 +16,7 @@ import { Colors } from '../../theme/colors';
 import { Button } from '../../components/common/Button';
 import { apiClient } from '../../services/api';
 import { DataSyncManager } from '../../services/dataSync';
-import { formatCurrency } from '../../utils/format';
+import { formatCurrency, formatIsoToDmy, parseDmyToIso } from '../../utils/format';
 import { Customer } from '../../types';
 import { showConfirmDialog, showAlert } from '../../utils/alert';
 
@@ -46,6 +46,12 @@ export const CustomerDetailScreen: React.FC<{ route: any; navigation: any }> = (
   const [assignScheme, setAssignScheme] = useState<'Auction' | 'Fixed' | 'Regular'>('Auction');
   const [assignChitValue, setAssignChitValue] = useState('100000');
   const [assignDuration, setAssignDuration] = useState('20');
+  const [assignDueDate, setAssignDueDate] = useState(() => {
+    const d = new Date();
+    d.setDate(15);
+    if (d.getTime() < Date.now()) d.setMonth(d.getMonth() + 1);
+    return formatIsoToDmy(d);
+  });
   const [isAssigning, setIsAssigning] = useState(false);
 
   const displayName = customer.name || customer.fullName || 'Member';
@@ -184,6 +190,8 @@ export const CustomerDetailScreen: React.FC<{ route: any; navigation: any }> = (
         chitValue: val,
         duration: dur,
         monthlyInstallment: monthly,
+        dueDate: parseDmyToIso(assignDueDate) || undefined,
+        firstDueDate: parseDmyToIso(assignDueDate) || undefined,
       });
 
       const all = await DataSyncManager.getCustomers();
@@ -522,6 +530,14 @@ export const CustomerDetailScreen: React.FC<{ route: any; navigation: any }> = (
 
               <Text style={[styles.inputLabel, { marginTop: 14 }]}>DURATION (MONTHS)</Text>
               <TextInput style={styles.textInput} keyboardType="numeric" value={assignDuration} onChangeText={setAssignDuration} />
+
+              <Text style={[styles.inputLabel, { marginTop: 14 }]}>FIRST DUE DATE (DD-MM-YYYY)</Text>
+              <TextInput
+                style={styles.textInput}
+                placeholder="DD-MM-YYYY"
+                value={assignDueDate}
+                onChangeText={setAssignDueDate}
+              />
             </ScrollView>
 
             <View style={{ flexDirection: 'row', gap: 10, marginTop: 16 }}>

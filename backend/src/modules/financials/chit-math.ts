@@ -217,6 +217,15 @@ export const parseStartYearMonthDay = (params: {
         joiningIso: validJoin.toISOString(),
       };
     }
+    const dmy = s.match(/^(\d{2})[-/](\d{2})[-/](\d{4})$/);
+    if (dmy) {
+      return {
+        year: parseInt(dmy[3], 10),
+        month0: parseInt(dmy[2], 10) - 1,
+        day: parseInt(dmy[1], 10),
+        joiningIso: validJoin.toISOString(),
+      };
+    }
     const ymd = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
     if (ymd) {
       return {

@@ -844,6 +844,8 @@ export const DataSyncManager = {
     chitValue: number;
     duration: number;
     monthlyInstallment: number;
+    dueDate?: string;
+    firstDueDate?: string;
   }): Promise<void> {
     const customers = await this.getCustomers();
     const targetCust = customers.find(
@@ -862,6 +864,15 @@ export const DataSyncManager = {
     const grpTag = String(params.groupId || params.groupName || 'GRP').replace(/[^a-zA-Z0-9-]/g, '').slice(0, 12).toUpperCase();
     const uniqueChitId = `CHIT-${grpTag}-T${nextTicket}-${Math.random().toString(36).substring(2, 6).toUpperCase()}`;
 
+    const rawDueInput = String(params.firstDueDate || params.dueDate || '').trim();
+    const dmyMatch = rawDueInput.match(/^(\d{2})[-/](\d{2})[-/](\d{4})$/);
+    const ymdMatch = rawDueInput.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    const resolvedIsoDue = dmyMatch
+      ? `${dmyMatch[3]}-${dmyMatch[2]}-${dmyMatch[1]}`
+      : ymdMatch
+      ? `${ymdMatch[1]}-${ymdMatch[2]}-${ymdMatch[3]}`
+      : new Date(Date.now() + 15 * 86400000).toISOString().split('T')[0];
+
     const newChit = {
       id: uniqueChitId,
       chitId: uniqueChitId,
@@ -875,7 +886,8 @@ export const DataSyncManager = {
       ticketNumber: nextTicket,
       paymentStatus: 'DUE',
       joinedDate: new Date().toISOString(),
-      dueDate: new Date(Date.now() + 15 * 86400000).toISOString().split('T')[0],
+      firstDueDate: resolvedIsoDue,
+      dueDate: resolvedIsoDue,
     };
 
     // 1. Sync directly to MongoDB customer record (both PATCH /customers/:id and POST /customers/:id/chits)

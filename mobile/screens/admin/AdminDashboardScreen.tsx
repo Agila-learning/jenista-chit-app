@@ -18,7 +18,7 @@ import { Colors } from '../../theme/colors';
 import { useAuth } from '../../store/AuthContext';
 import { DataSyncManager, customerBelongsToScheme } from '../../services/dataSync';
 import { buildCustomerChitSchedule } from '../../utils/customerChitSchedule';
-import { formatCurrency } from '../../utils/format';
+import { formatCurrency, formatIsoToDmy, parseDmyToIso } from '../../utils/format';
 import { MobileNotificationsManager, subscribeToNotifications } from '../../services/notificationsData';
 import { secureStorage } from '../../services/storage';
 import { JenistaStoriesTray } from '../../components/chat/InstagramStoriesTray';
@@ -57,7 +57,7 @@ export const AdminDashboardScreen: React.FC<{ navigation: any }> = ({ navigation
     const d = new Date();
     d.setDate(15);
     if (d.getTime() < Date.now()) d.setMonth(d.getMonth() + 1);
-    return d.toISOString().split('T')[0];
+    return formatIsoToDmy(d);
   });
   const [enrollingMember, setEnrollingMember] = useState(false);
 
@@ -246,6 +246,8 @@ export const AdminDashboardScreen: React.FC<{ navigation: any }> = ({ navigation
         chitValue: val,
         duration: dur,
         monthlyInstallment: installment,
+        dueDate: parseDmyToIso(dueDate) || undefined,
+        firstDueDate: parseDmyToIso(dueDate) || undefined,
       });
 
       setIsEnrollModalOpen(false);
@@ -1128,9 +1130,10 @@ export const AdminDashboardScreen: React.FC<{ navigation: any }> = ({ navigation
                   />
                 </View>
                 <View style={{ flex: 1 }}>
-                  <Text style={styles.inputLabel}>DUE DATE</Text>
+                  <Text style={styles.inputLabel}>FIRST DUE DATE (DD-MM-YYYY)</Text>
                   <TextInput
                     style={styles.textInput}
+                    placeholder="DD-MM-YYYY"
                     value={dueDate}
                     onChangeText={setDueDate}
                   />

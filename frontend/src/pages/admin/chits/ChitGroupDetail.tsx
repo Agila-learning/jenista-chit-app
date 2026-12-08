@@ -1,6 +1,6 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
 import { useParams, Link, useNavigate } from 'react-router-dom';
-import { formatCurrency } from '../../../utils/format';
+import { formatCurrency, formatIsoToDmy, parseDmyToIso } from '../../../utils/format';
 import { 
   Layers, 
   Gavel, 
@@ -55,8 +55,8 @@ export const ChitGroupDetail = () => {
   const [customChitValueInput, setCustomChitValueInput] = useState('');
   const [customInstallmentInput, setCustomInstallmentInput] = useState('');
   const [durationInput, setDurationInput] = useState('20');
-  const [firstDueDateInput, setFirstDueDateInput] = useState(() => new Date().toISOString().split('T')[0]);
-  const [joiningDateInput, setJoiningDateInput] = useState(() => new Date().toISOString().split('T')[0]);
+  const [firstDueDateInput, setFirstDueDateInput] = useState(() => formatIsoToDmy(new Date()));
+  const [joiningDateInput, setJoiningDateInput] = useState(() => formatIsoToDmy(new Date()));
 
   // Plan filtering & search in members tab
   const [memberPlanFilter, setMemberPlanFilter] = useState<'ALL' | 'REGULAR' | 'FIXED' | 'AUCTION'>('ALL');
@@ -525,7 +525,8 @@ export const ChitGroupDetail = () => {
     setCustomInstallmentInput(String(installmentPerMember || 5000));
     setDurationInput(String(group?.duration || group?.months || 20));
     const gStart = (group as any)?.startMonth || (group as any)?.startingMonth;
-    setFirstDueDateInput(gStart ? `${gStart}-15` : new Date().toISOString().split('T')[0]);
+    setFirstDueDateInput(formatIsoToDmy(gStart ? `${gStart}-15` : new Date()));
+    setJoiningDateInput(formatIsoToDmy(new Date()));
     setSelectedCustomer(null);
     setMemberSearchQuery('');
     setManageMembersModalTab(targetTab);
@@ -565,7 +566,8 @@ export const ChitGroupDetail = () => {
     const finalChitValue = cleanChitVal > 0 ? cleanChitVal : (Number(chitValue) || 100000);
     const finalDuration = Number(durationInput) || duration || 20;
     const finalInstallment = cleanInstVal > 0 ? cleanInstVal : (finalDuration > 0 ? Math.round(finalChitValue / finalDuration) : (Number(installmentPerMember) || 5000));
-    const effectiveFirstDueDate = firstDueDateInput || joiningDateInput;
+    const normalizedJoiningDate = parseDmyToIso(joiningDateInput) || new Date().toISOString().split('T')[0];
+    const effectiveFirstDueDate = parseDmyToIso(firstDueDateInput) || normalizedJoiningDate;
     const gStartMonth = (group as any)?.startMonth || (group as any)?.startingMonth || (effectiveFirstDueDate ? effectiveFirstDueDate.slice(0, 7) : undefined);
 
     const uniqueChitId = `CHIT-${String(group.id || group.code || 'GRP').replace(/[^a-zA-Z0-9-]/g, '').slice(0, 12)}-${String(ticketNo).replace(/[^a-zA-Z0-9]/g, '') || '1'}-${Math.random().toString(36).substring(2, 6).toUpperCase()}`;
@@ -586,8 +588,8 @@ export const ChitGroupDetail = () => {
       months: finalDuration,
       chitValue: finalChitValue,
       monthlyInstallment: finalInstallment,
-      joiningDate: joiningDateInput,
-      joinedAt: joiningDateInput,
+      joiningDate: normalizedJoiningDate,
+      joinedAt: normalizedJoiningDate,
       firstDueDate: effectiveFirstDueDate,
       dueDate: effectiveFirstDueDate,
       startMonth: gStartMonth,
@@ -608,7 +610,7 @@ export const ChitGroupDetail = () => {
       duration: finalDuration,
       months: finalDuration,
       scheme: schemeInput,
-      joiningDate: joiningDateInput,
+      joiningDate: normalizedJoiningDate,
       firstDueDate: effectiveFirstDueDate,
       dueDate: effectiveFirstDueDate,
       startMonth: gStartMonth,
@@ -2120,12 +2122,12 @@ export const ChitGroupDetail = () => {
 
                   <div>
                     <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
-                      First Due Date (Typing & Picker) *
+                      First Due Date (DD-MM-YYYY) *
                     </label>
                     <div className="relative">
                       <input
                         type="text"
-                        placeholder="YYYY-MM-DD"
+                        placeholder="DD-MM-YYYY"
                         value={firstDueDateInput}
                         onChange={(e) => setFirstDueDateInput(e.target.value)}
                         required
@@ -2134,8 +2136,8 @@ export const ChitGroupDetail = () => {
                       <input
                         type="date"
                         id="enrollGroupFirstDueDate"
-                        value={firstDueDateInput.length === 10 ? firstDueDateInput : ''}
-                        onChange={(e) => setFirstDueDateInput(e.target.value)}
+                        value={parseDmyToIso(firstDueDateInput)}
+                        onChange={(e) => setFirstDueDateInput(formatIsoToDmy(e.target.value))}
                         className="sr-only"
                         tabIndex={-1}
                       />
@@ -2159,12 +2161,12 @@ export const ChitGroupDetail = () => {
                 {/* Joining Date */}
                 <div>
                   <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
-                    Joining Date (Typing & Picker) *
+                    Joining Date (DD-MM-YYYY) *
                   </label>
                   <div className="relative">
                     <input
                       type="text"
-                      placeholder="YYYY-MM-DD"
+                      placeholder="DD-MM-YYYY"
                       value={joiningDateInput}
                       onChange={(e) => setJoiningDateInput(e.target.value)}
                       required
@@ -2173,8 +2175,8 @@ export const ChitGroupDetail = () => {
                     <input
                       type="date"
                       id="enrollGroupJoiningDate"
-                      value={joiningDateInput.length === 10 ? joiningDateInput : ''}
-                      onChange={(e) => setJoiningDateInput(e.target.value)}
+                      value={parseDmyToIso(joiningDateInput)}
+                      onChange={(e) => setJoiningDateInput(formatIsoToDmy(e.target.value))}
                       className="sr-only"
                       tabIndex={-1}
                     />

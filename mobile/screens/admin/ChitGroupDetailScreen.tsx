@@ -18,7 +18,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { Colors } from '../../theme/colors';
 import { DataSyncManager, normalizeGroupName } from '../../services/dataSync';
 import { secureStorage } from '../../services/storage';
-import { formatCurrency } from '../../utils/format';
+import { formatCurrency, formatIsoToDmy, parseDmyToIso } from '../../utils/format';
 import { ChitGroup } from '../../types';
 import { showConfirmDialog, showAlert } from '../../utils/alert';
 
@@ -66,7 +66,7 @@ export const ChitGroupDetailScreen: React.FC<{ route: any; navigation: any }> = 
     const d = new Date();
     d.setDate(15);
     if (d.getTime() < Date.now()) d.setMonth(d.getMonth() + 1);
-    return d.toISOString().split('T')[0];
+    return formatIsoToDmy(d);
   });
   const [enrolling, setEnrolling] = useState(false);
 
@@ -273,6 +273,8 @@ export const ChitGroupDetailScreen: React.FC<{ route: any; navigation: any }> = 
         chitValue: val,
         duration: dur,
         monthlyInstallment: installment,
+        dueDate: parseDmyToIso(dueDate) || undefined,
+        firstDueDate: parseDmyToIso(dueDate) || undefined,
       });
 
       setIsAddMemberModalOpen(false);
@@ -991,9 +993,10 @@ export const ChitGroupDetailScreen: React.FC<{ route: any; navigation: any }> = 
                   />
                 </View>
                 <View style={{ flex: 1 }}>
-                  <Text style={styles.inputLabel}>DUE DATE</Text>
+                  <Text style={styles.inputLabel}>FIRST DUE DATE (DD-MM-YYYY)</Text>
                   <TextInput
                     style={styles.textInput}
+                    placeholder="DD-MM-YYYY"
                     value={dueDate}
                     onChangeText={setDueDate}
                   />
