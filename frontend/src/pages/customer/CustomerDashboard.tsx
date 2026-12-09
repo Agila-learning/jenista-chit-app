@@ -57,6 +57,11 @@ export const CustomerDashboard = () => {
     monthName: string;
     dueDate: string;
     dueAmount: number;
+    originalDue?: number;
+    interestCharge?: number;
+    amountPaid?: number;
+    outstandingDue?: number;
+    isPostDisbursalMonth?: boolean;
   } | null>(null);
   const [isAdvancePayment, setIsAdvancePayment] = useState(false);
   const [payAmount, setPayAmount] = useState<string>('');
@@ -244,6 +249,100 @@ export const CustomerDashboard = () => {
 
           return matchesId || matchesPhone;
         });
+
+        // Merge backend /receipts so payments approved on Admin device immediately appear on Customer dashboard
+        try {
+          const rRes: any = await fetchClient(`/receipts?customerId=${encodeURIComponent(customer?.customerCode || user.id)}`);
+          if (rRes && Array.isArray(rRes.data)) {
+            rRes.data.forEach((r: any) => {
+              const rNum = String(r.receiptNumber || r._id || '').trim();
+              const alreadyIn = myTransactions.some(
+                (t: any) =>
+                  (rNum && (t.receiptNo === rNum || t.id === rNum)) ||
+                  (r.referenceNo && t.referenceNo && t.referenceNo === r.referenceNo && Number(t.amount) === Number(r.amount))
+              );
+              if (!alreadyIn) {
+                myTransactions.push({
+                  id: rNum || r._id,
+                  receiptNo: rNum || r._id,
+                  date: r.receiptDate || r.createdAt || nowIsoString(),
+                  createdAt: r.createdAt,
+                  type: 'CREDIT',
+                  category: 'INSTALLMENT',
+                  amount: Number(r.amount || 0),
+                  customerId: r.customerId || user.id,
+                  customerName: r.customerName || customer?.name,
+                  mobileNumber: customer?.mobile || customer?.phone || user.phone || '',
+                  groupId: r.chitGroupId,
+                  groupName: r.groupName || r.chitGroupId,
+                  chitGroup: r.groupName || r.chitGroupId,
+                  chitId: r.chitId,
+                  ticketNumber: r.ticketNumber,
+                  scheme: r.scheme,
+                  monthNumber: r.monthNum || r.monthNumber,
+                  monthNum: r.monthNum || Number(r.monthNumber || 0) || undefined,
+                  referenceNo: r.referenceNo,
+                  reference: `${r.customerId || user.id} / ${r.groupName || r.chitGroupId || 'Chit'}${r.ticketNumber ? ` (Ticket #${r.ticketNumber})` : ''}`,
+                  description: r.notes || `Official Receipt ${rNum} - Month ${r.monthNum || r.monthNumber || 1} (${r.paymentMethod || 'ONLINE'})`,
+                  paymentMode: r.paymentMethod || 'ONLINE',
+                  collectedBy: r.executive || 'Admin Verified',
+                  status: 'VERIFIED',
+                });
+              }
+            });
+          }
+        } catch {}
+
+        // Also merge APPROVED paymentRequests (cross-device / immediate reflection for Screenshot 5 -> 3)
+        try {
+          const allReqs = await syncPaymentRequestsWithBackend();
+          allReqs
+            .filter((req: any) => {
+              if (String(req.status || '').toUpperCase() !== 'APPROVED') return false;
+              const reqCid = String(req.customerId || '').toLowerCase();
+              const reqPhone = String(req.mobile || '').replace(/\D/g, '');
+              return (reqCid && cIds.includes(reqCid)) || (reqPhone && cPhones.some(p => reqPhone.includes(p) || p.includes(reqPhone)));
+            })
+            .forEach((req: any) => {
+              const reqRecNo = `REC-${req.id}`;
+              const alreadyIn = myTransactions.some(
+                (t: any) =>
+                  t.paymentRequestId === req.id ||
+                  t.id === reqRecNo ||
+                  t.receiptNo === reqRecNo ||
+                  (req.referenceNo && (t.referenceNo === req.referenceNo || String(t.description || '').includes(req.referenceNo)))
+              );
+              if (!alreadyIn) {
+                myTransactions.push({
+                  id: reqRecNo,
+                  receiptNo: reqRecNo,
+                  paymentRequestId: req.id,
+                  date: req.verifiedAt || req.submittedAt || req.createdAt || nowIsoString(),
+                  createdAt: req.submittedAt || req.createdAt,
+                  type: 'CREDIT',
+                  category: 'INSTALLMENT',
+                  amount: Number(req.amount || 0),
+                  customerId: req.customerId || user.id,
+                  customerName: req.customerName || customer?.name,
+                  mobileNumber: req.mobile || user.phone || '',
+                  groupId: req.groupId,
+                  groupName: req.groupName || req.groupId,
+                  chitGroup: req.groupName || req.groupId,
+                  chitId: req.chitId,
+                  ticketNumber: req.ticketNumber,
+                  scheme: req.scheme || req.planName,
+                  monthNumber: req.monthNumber || '1',
+                  monthNum: Number(req.monthNumber || 1) || 1,
+                  referenceNo: req.referenceNo,
+                  reference: `${req.customerId} / ${req.groupId}${req.ticketNumber ? ` (Ticket #${req.ticketNumber})` : ''}`,
+                  description: `Approved Payment (${req.paymentMode || 'ONLINE'} Ref: ${req.referenceNo}) [${req.planName || req.scheme || 'Regular'} Plan - Month ${req.monthNumber || 1}]`,
+                  paymentMode: req.paymentMode || 'ONLINE',
+                  collectedBy: 'Admin Verified',
+                  status: 'VERIFIED',
+                });
+              }
+            });
+        } catch {}
 
         // Also merge staffReceipts so physical cash receipts at counters are immediately visible
         const staffRecs = JSON.parse(localStorage.getItem('staffReceipts') || '[]');
@@ -439,13 +538,18 @@ export const CustomerDashboard = () => {
 
   const handlePayMonth = (chit: any, row: any) => {
     setPaymentModalChit(chit);
+    const remainingDue = Math.max(0, Number(row.revisedDue || 0) - Number(row.amountPaid || 0));
     setSelectedMonthForPay({
       monthNumber: row.monthNumber,
       monthName: row.monthName,
       dueDate: row.dueDate,
-      dueAmount: row.revisedDue
+      dueAmount: row.revisedDue,
+      originalDue: row.originalDue ?? row.grossDue,
+      interestCharge: row.interestCharge ?? 0,
+      amountPaid: row.amountPaid ?? 0,
+      outstandingDue: remainingDue > 0 ? remainingDue : row.revisedDue,
+      isPostDisbursalMonth: Boolean(row.isPostDisbursalMonth),
     });
-    const remainingDue = row.revisedDue - (row.amountPaid || 0);
     setPayAmount(String(remainingDue > 0 ? remainingDue : row.revisedDue));
     setIsAdvancePayment(row.monthNumber > 1 && row.status !== 'OVERDUE');
     setPayMode('UPI');
@@ -476,11 +580,27 @@ export const CustomerDashboard = () => {
     });
   };
 
-  const handlePayNow = (chit: any, isAdvance: boolean = false, suggestedAmount?: number) => {
+  const handlePayNow = (chit: any, isAdvance: boolean = false, suggestedAmount?: number, targetRow?: any) => {
     setPaymentModalChit(chit);
-    setSelectedMonthForPay(null);
+    if (targetRow) {
+      const remainingDue = Math.max(0, Number(targetRow.revisedDue || 0) - Number(targetRow.amountPaid || 0));
+      setSelectedMonthForPay({
+        monthNumber: targetRow.monthNumber,
+        monthName: targetRow.monthName,
+        dueDate: targetRow.dueDate,
+        dueAmount: targetRow.revisedDue,
+        originalDue: targetRow.originalDue ?? targetRow.grossDue,
+        interestCharge: targetRow.interestCharge ?? 0,
+        amountPaid: targetRow.amountPaid ?? 0,
+        outstandingDue: remainingDue > 0 ? remainingDue : targetRow.revisedDue,
+        isPostDisbursalMonth: Boolean(targetRow.isPostDisbursalMonth),
+      });
+      setPayAmount(String(remainingDue > 0 ? remainingDue : (suggestedAmount || targetRow.revisedDue)));
+    } else {
+      setSelectedMonthForPay(null);
+      setPayAmount(String(suggestedAmount || chit.monthlyInstallment || 15000));
+    }
     setIsAdvancePayment(isAdvance);
-    setPayAmount(String(suggestedAmount || chit.monthlyInstallment || 15000));
     setPayMode('UPI');
     setPayRefNo('');
     setPayScreenshot('');
@@ -802,7 +922,7 @@ export const CustomerDashboard = () => {
           </div>
         </div>
       ) : (
-      <div className="flex-1 p-4 md:p-8">
+      <div className="flex-1 p-4 md:p-8 pb-24">
         <div className="max-w-7xl mx-auto space-y-6">
           
           <div className="flex items-center justify-between">
@@ -1721,9 +1841,25 @@ export const CustomerDashboard = () => {
 
                   if (myChits.length > 0) {
                     const primaryChit = myChits[0];
+                    const primaryGroupDetails = getGroupDetails(primaryChit.groupId, primaryChit.groupName);
+                    const primaryWReq = pendingWithdrawals.find(
+                      (w: any) =>
+                        (w.groupId === primaryChit.groupId || w.groupName === primaryChit.groupName || w.groupId === primaryChit.groupName) &&
+                        (!primaryChit.ticketNumber || !w.ticketNumber || String(w.ticketNumber).replace(/^#+/, '') === String(primaryChit.ticketNumber).replace(/^#+/, ''))
+                    );
+                    const primaryChitForSchedule = primaryWReq?.status === 'DISBURSED' && !primaryChit.isWithdrawn
+                      ? {
+                          ...primaryChit,
+                          isWithdrawn: true,
+                          disbursedMonth: primaryChit.disbursedMonth || primaryWReq.disbursedMonth || primaryWReq.monthNumber,
+                          withdrawnAt: primaryChit.withdrawnAt || primaryWReq.disbursedAt || primaryWReq.requestedAt,
+                          withdrawnAmount: primaryChit.withdrawnAmount || primaryWReq.eligibleAmount,
+                        }
+                      : primaryChit;
                     const summ = buildCustomerChitSchedule({
                       customer: customerData || user,
-                      chit: primaryChit,
+                      chit: primaryChitForSchedule,
+                      group: primaryGroupDetails.group,
                       ledgerTransactions: transactions
                     });
                     const unpaid = summ.schedule.find(r => r.status !== 'PAID');
@@ -1731,7 +1867,7 @@ export const CustomerDashboard = () => {
                       allCurrentPaid = false;
                     }
                     const targetRow = unpaid || summ.schedule[summ.schedule.length - 1];
-                    nextInstallmentAmount = targetRow?.revisedDue || primaryChit.monthlyInstallment || 15000;
+                    nextInstallmentAmount = targetRow ? (Math.max(0, targetRow.revisedDue - (targetRow.amountPaid || 0)) || targetRow.revisedDue) : (primaryChit.monthlyInstallment || 15000);
                     nextInstallmentDate = targetRow?.dueDate || (primaryChit.dueDate ? new Date(primaryChit.dueDate).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) : 'N/A');
                   }
 
@@ -1861,9 +1997,27 @@ export const CustomerDashboard = () => {
                 }
 
                 return displayedChits.map((chit, index) => {
+                  const gDetails = getGroupDetails(chit.groupId, chit.groupName);
+                  const wReq = pendingWithdrawals.find(
+                    (w: any) =>
+                      (w.groupId === chit.groupId || w.groupName === chit.groupName || w.groupId === chit.groupName) &&
+                      (!chit.ticketNumber || !w.ticketNumber || String(w.ticketNumber).replace(/^#+/, '') === String(chit.ticketNumber).replace(/^#+/, ''))
+                  );
+                  const isWReqDisbursed = Boolean(wReq && wReq.status === 'DISBURSED');
+                  const chitForSchedule = isWReqDisbursed && !chit.isWithdrawn
+                    ? {
+                        ...chit,
+                        isWithdrawn: true,
+                        disbursedMonth: chit.disbursedMonth || wReq?.disbursedMonth || wReq?.monthNumber,
+                        withdrawnAt: chit.withdrawnAt || wReq?.disbursedAt || wReq?.requestedAt,
+                        withdrawnAmount: chit.withdrawnAmount || wReq?.eligibleAmount,
+                      }
+                    : chit;
+
                   const scheduleSummary = buildCustomerChitSchedule({
                     customer: customerData || user,
-                    chit,
+                    chit: chitForSchedule,
+                    group: gDetails.group,
                     ledgerTransactions: transactions
                   });
 
@@ -1873,21 +2027,25 @@ export const CustomerDashboard = () => {
                   
                   // Target next due row
                   const targetRow = firstUnpaidRow || scheduleSummary.schedule[scheduleSummary.schedule.length - 1];
-                  const amountDueForChit = targetRow ? targetRow.revisedDue : (chit.monthlyInstallment || 5000);
+                  const amountDueForChit = targetRow ? Math.max(0, targetRow.revisedDue - (targetRow.amountPaid || 0)) || targetRow.revisedDue : (chit.monthlyInstallment || 5000);
                   const dueDay = chit.dueDate ? parseInt(chit.dueDate.split('-')[2], 10) : (targetRow?.dueDate ? parseInt(targetRow.dueDate.split(' ')[0], 10) : 15);
                   const nextDueStr = targetRow ? targetRow.dueDate : (chit.dueDate 
                     ? new Date(chit.dueDate).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) 
                     : '15 Oct, 2026');
-                  const lastPaidRow = [...scheduleSummary.schedule].reverse().find(r => r.status === 'PAID' && r.paidOn);
-                  const gDetails = getGroupDetails(chit.groupId, chit.groupName);
+                  const lastPaidRow = [...scheduleSummary.schedule].reverse().find(r => r.amountPaid > 0 && r.paidOn);
+                  const latestSeatCredit = transactions.find(
+                    (t: any) =>
+                      (t.type === 'CREDIT' || t.category === 'INSTALLMENT') &&
+                      (!chit.groupId || t.groupId === chit.groupId || t.groupName === chit.groupName || String(t.reference || '').includes(chit.groupId))
+                  );
+                  const lastPaidDisplay = lastPaidRow?.paidOn || (latestSeatCredit?.date ? formatDateTime(latestSeatCredit.date) : 'N/A');
                   const chitVal = Number(chit.chitValue || chit.amount || 100000);
                   const duration = Number(chit.months || chit.duration || scheduleSummary.totalDurationMonths || 20);
                   const baseMonthlyDue = Math.round(chitVal / duration);
                   const monthlyInterest = Math.round(chitVal * 0.01); // 1% per month post-disbursal fee/interest
                   const postDrawMonthlyDue = baseMonthlyDue + monthlyInterest;
 
-                  const wReq = pendingWithdrawals.find((w: any) => w.groupId === chit.groupId);
-                  const isDisbursed = Boolean(chit.isWithdrawn || chit.status === 'Withdrawn' || (wReq && wReq.status === 'DISBURSED'));
+                  const isDisbursed = Boolean(chit.isWithdrawn || chit.status === 'Withdrawn' || isWReqDisbursed);
                   const isPendingDisbursal = Boolean(wReq && wReq.status === 'PENDING_ADMIN_DISBURSAL');
                   const disbursedAmount = Number(chit.withdrawnAmount || (wReq?.eligibleAmount) || Math.round(chitVal * 0.95));
 
@@ -1947,7 +2105,7 @@ export const CustomerDashboard = () => {
                     <div className="bg-neutral-50/80 p-4 sm:p-5 grid grid-cols-2 md:grid-cols-4 gap-4 items-center border-b border-neutral-100">
                       <div>
                         <p className="text-xs text-neutral-500 uppercase tracking-wider font-semibold mb-1">Last Paid Date</p>
-                        <p className="text-sm font-medium text-neutral-800">{lastPaidRow?.paidOn || 'N/A'}</p>
+                        <p className="text-sm font-medium text-neutral-800">{lastPaidDisplay}</p>
                       </div>
                       <div>
                         <p className="text-xs text-neutral-500 uppercase tracking-wider font-semibold mb-1">
@@ -1977,7 +2135,7 @@ export const CustomerDashboard = () => {
                           }
                           return (
                             <button 
-                              onClick={() => handlePayNow(chit, isCurrentMonthPaid, amountDueForChit)}
+                              onClick={() => handlePayNow(chitForSchedule, isCurrentMonthPaid, amountDueForChit, targetRow)}
                               className={`px-4 py-2 rounded-xl text-sm font-bold shadow-xs transition-all flex items-center justify-center w-full md:w-auto ml-auto text-white active:scale-95 ${
                                 isCurrentMonthPaid 
                                   ? 'bg-amber-600 hover:bg-amber-700' 
@@ -2570,12 +2728,15 @@ export const CustomerDashboard = () => {
                   {(() => {
                     const chitVal = Number(paymentModalChit?.chitValue || paymentModalChit?.amount || 100000);
                     const totalDur = Number(paymentModalChit?.duration || 20);
-                    const baseGross = Math.round(chitVal / totalDur);
+                    const baseGross = selectedMonthForPay?.originalDue ?? Math.round(chitVal / totalDur);
                     const matchingDisbursed = pendingWithdrawals.find(
                       w => (w.groupId === paymentModalChit?.groupId || w.groupName === paymentModalChit?.groupName) && w.status === 'DISBURSED'
                     );
                     const isPrizeDisbursed = Boolean(paymentModalChit?.isWithdrawn || matchingDisbursed);
-                    const postDrawFee = Math.round(chitVal * 0.01);
+                    const postDrawFee = selectedMonthForPay
+                      ? Number(selectedMonthForPay.interestCharge || 0)
+                      : (isPrizeDisbursed ? Math.round(chitVal * 0.01) : 0);
+                    const alreadyPaid = Number(selectedMonthForPay?.amountPaid || 0);
                     const lastRejected = pendingRequests.find(
                       r => r.status === 'REJECTED' && (r.groupId === paymentModalChit?.groupId || r.groupName === paymentModalChit?.groupName)
                     );
@@ -2597,15 +2758,21 @@ export const CustomerDashboard = () => {
                               {formatCurrency(baseGross)}
                             </span>
                           </div>
-                          {isPrizeDisbursed && (
+                          {postDrawFee > 0 && (
                             <div className="flex justify-between text-purple-900">
                               <span>Post-Draw Prize Fee (+1%):</span>
                               <span className="font-bold">+{formatCurrency(postDrawFee)}</span>
                             </div>
                           )}
+                          {alreadyPaid > 0 && (
+                            <div className="flex justify-between text-emerald-800">
+                              <span>Already Paid:</span>
+                              <span className="font-bold">-{formatCurrency(alreadyPaid)}</span>
+                            </div>
+                          )}
                           <div className="flex justify-between pt-1 border-t border-amber-200/60 font-black text-neutral-900">
                             <span>Total Payable Amount:</span>
-                            <span>{formatCurrency(Number(payAmount))}</span>
+                            <span>{formatCurrency(Number(payAmount) || Math.max(0, baseGross + postDrawFee - alreadyPaid))}</span>
                           </div>
                           <p className="text-[10px] text-slate-500 pt-1">
                             🔒 Amount is strictly fixed by the system to match your official due schedule. Partial payments cannot be submitted.

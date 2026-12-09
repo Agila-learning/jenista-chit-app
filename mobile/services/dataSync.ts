@@ -852,15 +852,36 @@ export const DataSyncManager = {
       (c) => c.id === params.customerId || c.mongoId === params.customerId
     );
     const existingChits = targetCust && Array.isArray(targetCust.chits) ? targetCust.chits : [];
-    const groupTickets: number[] = [];
+    const takenTickets = new Set<number>();
+    const addTaken = (t: any) => {
+      const n = Number(String(t || '').replace(/[^0-9]/g, ''));
+      if (Number.isInteger(n) && n > 0) takenTickets.add(n);
+    };
     customers.forEach((c) => {
       (Array.isArray(c.chits) ? c.chits : []).forEach((ch: any) => {
         if (ch.groupId === params.groupId || ch.groupName === params.groupName) {
-          groupTickets.push(Number(String(ch.ticketNumber || '').replace(/[^0-9]/g, '')) || 0);
+          addTaken(ch.ticketNumber);
         }
       });
     });
-    const nextTicket = ((groupTickets.length > 0 ? Math.max(...groupTickets) : existingChits.length) + 1).toString();
+    try {
+      const rawMem = await secureStorage.getItem('chitGroupMemberships');
+      if (rawMem) {
+        const mems = JSON.parse(rawMem);
+        if (Array.isArray(mems)) {
+          mems.forEach((m: any) => {
+            if (m.groupId === params.groupId || m.groupName === params.groupName) {
+              addTaken(m.ticketNumber);
+            }
+          });
+        }
+      }
+    } catch {}
+    let candidateTicket = 1;
+    while (takenTickets.has(candidateTicket)) {
+      candidateTicket++;
+    }
+    const nextTicket = candidateTicket.toString();
     const grpTag = String(params.groupId || params.groupName || 'GRP').replace(/[^a-zA-Z0-9-]/g, '').slice(0, 12).toUpperCase();
     const uniqueChitId = `CHIT-${grpTag}-T${nextTicket}-${Math.random().toString(36).substring(2, 6).toUpperCase()}`;
 
@@ -1734,6 +1755,8 @@ export const DataSyncManager = {
       status: m.status || 'PENDING_ADMIN_DISBURSAL',
       requestedAt: m.requestedAt || m.createdAt || new Date().toISOString(),
       disbursedAt: m.disbursedAt,
+      disbursedMonth: m.disbursedMonth ?? m.monthNumber,
+      monthNumber: m.monthNumber ?? m.disbursedMonth,
       transactionReference: m.transactionReference,
     }));
 

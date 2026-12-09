@@ -4,6 +4,84 @@ import { Customer } from '../customers/customer.model';
 import { ChitGroup } from '../chit-groups/chit-group.model';
 import { AuditService } from '../audit/audit.service';
 import { FinancialService } from '../financials/financial.service';
+import { normalizeTicket } from '../financials/chit-math';
+import { ApiError } from '../../common/ApiError';
+
+export const resolveGroupTicketNumber = async (params: {
+  groupId?: string;
+  groupName?: string;
+  requestedTicket?: any;
+  excludeChitId?: string;
+}): Promise<string> => {
+  const gId = String(params.groupId || '').trim();
+  const gName = String(params.groupName || '').trim();
+  const gOr: any[] = [];
+  if (gId && gId !== 'PENDING') {
+    gOr.push({ groupId: gId }, { groupName: gId });
+  }
+  if (gName && gName !== 'PENDING') {
+    gOr.push({ groupName: gName }, { groupId: gName });
+  }
+
+  const taken = new Set<string>();
+  const excludeId = String(params.excludeChitId || '').trim();
+
+  if (gOr.length > 0) {
+    const subs = await ChitSubscription.find(
+      { isDeleted: { $ne: true }, $or: gOr },
+      { chitId: 1, ticketNumber: 1 }
+    ).lean();
+    subs.forEach((s: any) => {
+      if (excludeId && String(s.chitId || '').trim() === excludeId) return;
+      const n = normalizeTicket(s.ticketNumber);
+      if (n) taken.add(n);
+    });
+
+    const custOr: any[] = [];
+    if (gId && gId !== 'PENDING') custOr.push({ 'chits.groupId': gId }, { 'chits.groupName': gId });
+    if (gName && gName !== 'PENDING') custOr.push({ 'chits.groupName': gName }, { 'chits.groupId': gName });
+    const custs = await Customer.find({ $or: custOr }, { chits: 1 }).lean();
+    const gIdLow = gId.toLowerCase();
+    const gNameLow = gName.toLowerCase();
+    custs.forEach((c: any) => {
+      (Array.isArray(c.chits) ? c.chits : []).forEach((ch: any) => {
+        const chCid = String(ch.chitId || ch.id || '').trim();
+        if (excludeId && chCid && chCid === excludeId) return;
+        const cg = String(ch.groupId || '').trim().toLowerCase();
+        const cn = String(ch.groupName || '').trim().toLowerCase();
+        const sameGrp =
+          (gIdLow && (cg === gIdLow || cn === gIdLow)) ||
+          (gNameLow && (cn === gNameLow || cg === gNameLow));
+        if (sameGrp && ch.ticketNumber) {
+          const n = normalizeTicket(ch.ticketNumber);
+          if (n) taken.add(n);
+        }
+      });
+    });
+  }
+
+  const rawReq = params.requestedTicket !== undefined && params.requestedTicket !== null
+    ? String(params.requestedTicket).trim()
+    : '';
+
+  if (rawReq) {
+    const reqKey = normalizeTicket(rawReq);
+    if (reqKey && taken.has(reqKey)) {
+      throw new ApiError(
+        409,
+        `Ticket #${reqKey} is already allocated in ${gName || gId || 'this group'}. Duplicate ticket numbers are not allowed.`,
+        'DUPLICATE_TICKET'
+      );
+    }
+    return rawReq;
+  }
+
+  let candidate = 1;
+  while (taken.has(String(candidate))) {
+    candidate++;
+  }
+  return String(candidate);
+};
 
 export const generateUniqueChitId = (groupNameOrCode: string, ticketNumber?: any): string => {
   const prefix = String(groupNameOrCode || 'CHIT')
@@ -88,7 +166,12 @@ export class ChitSubscriptionController {
 
       const resolvedGroupId = group?.groupCode || groupId || groupName || 'GROUP';
       const resolvedGroupName = group?.groupName || groupName || resolvedGroupId;
-      const resolvedTicket = String(ticketNumber || '1').trim();
+      const resolvedTicket = await resolveGroupTicketNumber({
+        groupId: resolvedGroupId,
+        groupName: resolvedGroupName,
+        requestedTicket: ticketNumber,
+        excludeChitId: chitId ? String(chitId).trim() : undefined,
+      });
       const assignedChitId = String(chitId || generateUniqueChitId(resolvedGroupId, resolvedTicket)).trim();
       const val = Number(chitValue || group?.chitValue || 100000);
       const dur = Number(durationMonths || duration || group?.durationMonths || 20);

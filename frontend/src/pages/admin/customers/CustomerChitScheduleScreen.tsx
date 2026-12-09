@@ -432,7 +432,17 @@ export const CustomerChitScheduleScreen = () => {
     const commPct = Number(scheduleData.foremanCommissionPct ?? 5);
     const defaultNet = Math.round(scheduleData.chitValue * (1 - commPct / 100));
     setWIsWithdrawn(scheduleData.isWithdrawn || false);
-    setWDisbursedMonth(scheduleData.disbursalMonthIndex > 0 ? scheduleData.disbursalMonthIndex : 2);
+    let computedCurrentMonth = 1;
+    if (scheduleData.schedule && scheduleData.schedule.length > 0) {
+      const now = new Date();
+      const ymNow = now.getFullYear() * 12 + now.getMonth();
+      const firstDt = scheduleData.schedule[0]?.dueDateIso ? new Date(scheduleData.schedule[0].dueDateIso) : new Date(scheduleData.joiningDate);
+      if (!isNaN(firstDt.getTime())) {
+        const ymStart = firstDt.getFullYear() * 12 + firstDt.getMonth();
+        computedCurrentMonth = Math.max(1, Math.min(scheduleData.totalDurationMonths || 20, ymNow - ymStart + 1));
+      }
+    }
+    setWDisbursedMonth(scheduleData.disbursalMonthIndex > 0 ? scheduleData.disbursalMonthIndex : computedCurrentMonth);
     setWDate(scheduleData.withdrawnAt ? String(scheduleData.withdrawnAt).slice(0, 10) : new Date().toISOString().slice(0, 10));
     setWAmount(String(scheduleData.withdrawnAmount || defaultNet));
     setWCommissionPct(String(commPct));
@@ -2073,15 +2083,25 @@ export const CustomerChitScheduleScreen = () => {
                       <div className="flex justify-between">
                         <span className="text-amber-800">Base Installment Due:</span>
                         <span className="font-bold">
-                          {formatCurrency(selectedMonthForPay?.grossDue || Math.round((scheduleData?.chitValue || 100000) / (scheduleData?.totalDurationMonths || 20)))}
+                          {formatCurrency(selectedMonthForPay?.originalDue ?? selectedMonthForPay?.grossDue ?? Math.round((scheduleData?.chitValue || 100000) / (scheduleData?.totalDurationMonths || 20)))}
                         </span>
                       </div>
-                      {selectedMonthForPay?.isPostDisbursalMonth && (
+                      {(selectedMonthForPay?.interestCharge ?? 0) > 0 && (
                         <div className="flex justify-between text-purple-900">
-                          <span>Post-Draw Prize Fee (+1%):</span>
-                          <span className="font-bold">+{formatCurrency(Math.round((scheduleData?.chitValue || 100000) * 0.01))}</span>
+                          <span>Post-Draw Prize Fee (+{scheduleData?.postDrawInterestPct ?? 1}%):</span>
+                          <span className="font-bold">+{formatCurrency(Number(selectedMonthForPay?.interestCharge || 0))}</span>
                         </div>
                       )}
+                      {(selectedMonthForPay?.amountPaid ?? 0) > 0 && (
+                        <div className="flex justify-between text-emerald-800">
+                          <span>Already Paid:</span>
+                          <span className="font-bold">-{formatCurrency(Number(selectedMonthForPay?.amountPaid || 0))}</span>
+                        </div>
+                      )}
+                      <div className="flex justify-between pt-1 border-t border-amber-200/60 font-black text-slate-900">
+                        <span>Total Payable Amount:</span>
+                        <span>{formatCurrency(Number(payAmount) || 0)}</span>
+                      </div>
                       <p className="text-[10px] text-slate-500 pt-1 border-t border-amber-200/50">
                         🔒 Note: Amount is strictly fixed by the system to match your official due schedule. Partial payments cannot be submitted.
                       </p>

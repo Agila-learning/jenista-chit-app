@@ -3,6 +3,7 @@ import { CheckCircle2, XCircle, Search, UserCheck, Gift } from 'lucide-react';
 import { fetchClient } from '../../../api/client';
 import { isMockGroup } from '../../../utils/cleanMockData';
 import { cascadeDeleteCustomer } from '../../../utils/cascadeDelete';
+import { getNextAvailableTicketForGroup } from '../../../utils/seatKey';
 
 export const AddModifyCustomerChit = () => {
   const [pendingCustomers, setPendingCustomers] = useState<any[]>([]);
@@ -17,16 +18,16 @@ export const AddModifyCustomerChit = () => {
       if (res && res.data && Array.isArray(res.data)) {
         const saved = JSON.parse(localStorage.getItem('mockCustomers') || '[]');
         const mongoCustomers = res.data.map((c: any) => {
-          const local = saved.find((lc: any) => 
-            lc.id === (c.customerCode || c._id) || 
-            lc.mongoId === c._id || 
+          const local = saved.find((lc: any) =>
+            lc.id === (c.customerCode || c._id) ||
+            lc.mongoId === c._id ||
             (lc.mobile && (lc.mobile === c.phone || lc.phone === c.phone))
           );
           const rawRef = c.referredBy || local?.referredBy;
           let resolvedRef = (rawRef && rawRef !== 'N/A') ? rawRef : null;
           if (!resolvedRef) {
-            resolvedRef = (c.registeredBy && c.registeredBy !== 'Self Registered') 
-              ? c.registeredBy 
+            resolvedRef = (c.registeredBy && c.registeredBy !== 'Self Registered')
+              ? c.registeredBy
               : 'Direct Registration';
           }
           return {
@@ -45,7 +46,7 @@ export const AddModifyCustomerChit = () => {
           };
         });
         setPendingCustomers(mongoCustomers);
-        
+
         // Also sync local storage mockCustomers without stripping fields
         const nonPendingLocal = saved.filter((s: any) => s.status !== 'PENDING_APPROVAL');
         const updatedStorage = [...nonPendingLocal, ...mongoCustomers];
@@ -64,8 +65,8 @@ export const AddModifyCustomerChit = () => {
       const rawRef = c.referredBy;
       let resolvedRef = (rawRef && rawRef !== 'N/A') ? rawRef : null;
       if (!resolvedRef) {
-        resolvedRef = (c.registeredBy && c.registeredBy !== 'Self Registered') 
-          ? c.registeredBy 
+        resolvedRef = (c.registeredBy && c.registeredBy !== 'Self Registered')
+          ? c.registeredBy
           : 'Direct Registration';
       }
       return {
@@ -88,7 +89,7 @@ export const AddModifyCustomerChit = () => {
       const storedLeads = JSON.parse(localStorage.getItem('websiteLeads') || '[]');
       const customers = JSON.parse(localStorage.getItem('mockCustomers') || '[]');
 
-      const targetCustomer = customers.find((c: any) => 
+      const targetCustomer = customers.find((c: any) =>
         c.id === id || c.mongoId === mongoId || c.customerCode === id
       );
 
@@ -137,7 +138,7 @@ export const AddModifyCustomerChit = () => {
           if (!isNaN(p.getTime())) {
             paymentStartsMonth = p.toLocaleDateString('en-IN', { month: 'short', year: 'numeric' });
           }
-        } catch {}
+        } catch { }
       }
       if (!paymentStartsMonth) {
         paymentStartsMonth = now.toLocaleDateString('en-IN', { month: 'short', year: 'numeric' });
@@ -148,12 +149,17 @@ export const AddModifyCustomerChit = () => {
       if (targetGroup) {
         const existingMembers = Array.isArray(targetGroup.enrolledMembers) ? targetGroup.enrolledMembers : [];
         const cleanPhone = (targetCustomer?.mobile || targetCustomer?.phone || '').replace(/\D/g, '');
-        const alreadyEnrolled = existingMembers.some((m: any) => 
+        const alreadyEnrolled = existingMembers.some((m: any) =>
           m.customerId === id || (cleanPhone && (m.mobile || m.phone || '').replace(/\D/g, '') === cleanPhone)
         );
 
         if (!alreadyEnrolled) {
-          assignedTicket = `#0${existingMembers.length + 1}`;
+          assignedTicket = getNextAvailableTicketForGroup(
+            targetGroup.id || targetGroup.code,
+            targetGroup.name,
+            existingMembers,
+            { padZero: true }
+          );
           const newMember = {
             customerId: id,
             customerName: targetCustomer?.name || targetCustomer?.fullName,
@@ -263,8 +269,8 @@ export const AddModifyCustomerChit = () => {
       const targetId = mongoId || id;
       await fetchClient(`/customers/${targetId}/status`, {
         method: 'PATCH',
-        body: JSON.stringify({ 
-          status: 'ACTIVE', 
+        body: JSON.stringify({
+          status: 'ACTIVE',
           kycStatus: 'VERIFIED',
           scheme: chosenScheme,
           interestedPlan: planName,
@@ -281,7 +287,7 @@ export const AddModifyCustomerChit = () => {
 
   const handleReject = async (id: string, mongoId?: string) => {
     const customers = JSON.parse(localStorage.getItem('mockCustomers') || '[]');
-    const targetCustomer = customers.find((c: any) => 
+    const targetCustomer = customers.find((c: any) =>
       c.id === id || c.mongoId === mongoId || c.customerCode === id
     );
     const cName = targetCustomer?.name || targetCustomer?.fullName || id;
@@ -307,8 +313,8 @@ export const AddModifyCustomerChit = () => {
     setTimeout(() => setToastMsg(null), 4000);
   };
 
-  const filtered = pendingCustomers.filter(c => 
-    c.name.toLowerCase().includes(searchQuery.toLowerCase()) || 
+  const filtered = pendingCustomers.filter(c =>
+    c.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
     c.mobile.includes(searchQuery)
   );
 
@@ -322,7 +328,7 @@ export const AddModifyCustomerChit = () => {
         <div className="flex items-center gap-4">
           <div className="relative">
             <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400" />
-            <input 
+            <input
               type="text"
               placeholder="Search pending..."
               className="pl-9 pr-4 py-2 bg-white border border-neutral-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-primary-500 w-64 shadow-sm"
@@ -340,7 +346,7 @@ export const AddModifyCustomerChit = () => {
             <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
             <span>{toastMsg}</span>
           </div>
-          <button 
+          <button
             onClick={() => setToastMsg(null)}
             className="text-xs text-emerald-700 hover:text-emerald-900 font-bold"
           >
@@ -401,14 +407,14 @@ export const AddModifyCustomerChit = () => {
                       )}
                     </td>
                     <td className="px-6 py-4 text-right space-x-3">
-                      <button 
+                      <button
                         onClick={() => handleReject(customer.id, customer.mongoId)}
                         className="inline-flex items-center text-sm font-medium text-danger hover:text-danger-dark transition-colors px-3 py-1.5 rounded-md hover:bg-danger-light/50 cursor-pointer"
                         title="Reject & Delete Registration"
                       >
                         <XCircle className="w-4 h-4 mr-1.5" /> Reject
                       </button>
-                      <button 
+                      <button
                         onClick={() => handleApprove(customer.id, customer.mongoId)}
                         className="inline-flex items-center text-sm font-medium text-success hover:text-success-dark transition-colors px-3 py-1.5 rounded-md bg-success-light/50 hover:bg-success-light cursor-pointer"
                         title="Approve Customer Registration"

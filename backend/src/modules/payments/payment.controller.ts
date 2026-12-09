@@ -93,8 +93,73 @@ export class PaymentController {
         { new: true }
       );
 
-      // If approved, trigger FCM background push notification to customer
+      // If approved, idempotently create official Receipt + recalculate FinancialService + notify
       if (req.body.status === 'APPROVED' && updated) {
+        try {
+          const { Receipt } = await import('../receipts/receipt.model');
+          const { FinancialService } = await import('../financials/financial.service');
+
+          const recNumber = `REC-${updated.id}`;
+          const existingRec = await Receipt.findOne({
+            status: { $ne: 'CANCELLED' },
+            $or: [
+              { receiptNumber: recNumber },
+              ...(updated.referenceNo
+                ? [{ customerId: updated.customerId, referenceNo: updated.referenceNo, amount: Number(updated.amount || 0) }]
+                : []),
+            ],
+          });
+
+          if (!existingRec) {
+            let resolvedSub: any = null;
+            try {
+              const resolved = await FinancialService.resolveSubscription({
+                chitId: updated.chitId ? String(updated.chitId) : undefined,
+                customerId: updated.customerId ? String(updated.customerId) : undefined,
+                groupId: updated.groupId ? String(updated.groupId) : undefined,
+                groupName: (updated.groupName || updated.groupId) ? String(updated.groupName || updated.groupId) : undefined,
+                ticketNumber: updated.ticketNumber ? String(updated.ticketNumber) : undefined,
+                scheme: (updated.scheme || updated.planName) ? String(updated.scheme || updated.planName) : undefined,
+              });
+              resolvedSub = resolved.subscription;
+            } catch {
+              resolvedSub = null;
+            }
+
+            const parsedMonth = Number(updated.monthNumber || 1);
+            const normalizedMonth = Number.isInteger(parsedMonth) && parsedMonth >= 1 ? parsedMonth : 1;
+            const rawDate = updated.verifiedAt || updated.submittedAt || (updated as any).createdAt;
+            const receiptDate = rawDate && !isNaN(new Date(rawDate).getTime()) ? new Date(rawDate) : new Date();
+
+            await Receipt.create({
+              receiptNumber: recNumber,
+              customerId: updated.customerId || resolvedSub?.customerCode,
+              customerName: updated.customerName || resolvedSub?.customerName,
+              chitGroupId: updated.groupId || resolvedSub?.groupId,
+              groupName: updated.groupName || updated.groupId || resolvedSub?.groupName,
+              chitId: resolvedSub?.chitId || updated.chitId || undefined,
+              chitSubscriptionId: resolvedSub?._id || undefined,
+              ticketNumber: updated.ticketNumber || resolvedSub?.ticketNumber || undefined,
+              scheme: updated.scheme || updated.planName || resolvedSub?.scheme || undefined,
+              monthNumber: String(normalizedMonth),
+              monthNum: normalizedMonth,
+              amount: Number(updated.amount || 0),
+              paymentMethod: updated.paymentMode || 'ONLINE',
+              referenceNo: updated.referenceNo || '',
+              executive: 'Online Portal / Verified by Admin',
+              notes: updated.remarks || `Approved payment request ${updated.id}`,
+              receiptDate,
+              status: 'ACTIVE',
+            });
+
+            if (resolvedSub) {
+              await FinancialService.syncAndComputeChit(resolvedSub).catch(() => {});
+            }
+          }
+        } catch (syncErr) {
+          console.warn('Payment approval receipt sync warning:', syncErr);
+        }
+
         try {
           const { Customer } = await import('../customers/customer.model');
           const targetCust = await Customer.findOne({
@@ -183,6 +248,56 @@ export class PaymentController {
         { $set: req.body },
         { new: true }
       );
+
+      // Keep ChitSubscription and FinancialService synchronized whenever prize money is disbursed
+      if (updated && updated.status === 'DISBURSED') {
+        try {
+          const { FinancialService } = await import('../financials/financial.service');
+          const { ChitSubscription } = await import('../chit-subscriptions/chit-subscription.model');
+          const resolved = await FinancialService.resolveSubscription({
+            customerId: updated.customerId ? String(updated.customerId) : undefined,
+            groupId: updated.groupId ? String(updated.groupId) : undefined,
+            groupName: updated.groupName ? String(updated.groupName) : undefined,
+            ticketNumber: updated.ticketNumber ? String(updated.ticketNumber) : undefined,
+          });
+          const sub = resolved.subscription;
+          if (sub) {
+            const disbDate = updated.disbursedAt ? new Date(updated.disbursedAt) : new Date();
+            let resolvedMonth = Number(req.body?.disbursedMonth ?? req.body?.monthNumber ?? (updated as any).disbursedMonth ?? 0);
+            if (!resolvedMonth || resolvedMonth < 1) {
+              const startD = sub.firstDueDate
+                ? new Date(sub.firstDueDate)
+                : sub.startDate
+                  ? new Date(sub.startDate)
+                  : new Date();
+              if (!isNaN(startD.getTime()) && !isNaN(disbDate.getTime())) {
+                const diff = (disbDate.getFullYear() - startD.getFullYear()) * 12 + (disbDate.getMonth() - startD.getMonth()) + 1;
+                resolvedMonth = Math.max(1, Math.min(Number(sub.durationMonths || 20), diff));
+              } else {
+                resolvedMonth = 1;
+              }
+            }
+            await ChitSubscription.findByIdAndUpdate(sub._id, {
+              $set: {
+                isWithdrawn: true,
+                disbursedMonth: resolvedMonth,
+                withdrawnAt: isNaN(disbDate.getTime()) ? new Date() : disbDate,
+                withdrawnAmount: Number(updated.eligibleAmount || sub.netPrizeAmount || 0),
+                withdrawnRef: updated.disbursedRef || (updated as any).transactionReference || sub.withdrawnRef || '',
+              },
+            });
+            if (!(updated as any).disbursedMonth) {
+              await WithdrawalRequestModel.findByIdAndUpdate(updated._id, {
+                $set: { disbursedMonth: resolvedMonth },
+              });
+            }
+            await FinancialService.syncAndComputeChit({ chitId: sub.chitId });
+          }
+        } catch (syncErr) {
+          console.warn('Withdrawal disbursal subscription sync warning:', syncErr);
+        }
+      }
+
       await AuditService.log({
         action: 'WITHDRAWAL_UPDATE',
         entityType: 'WithdrawalRequest',

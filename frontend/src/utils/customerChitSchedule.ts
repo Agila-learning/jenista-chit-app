@@ -575,12 +575,22 @@ export const buildCustomerChitSchedule = (params: {
     let paidOnIso: string | undefined;
 
     if (amountPaidForThisMonth > 0 && latestPayment) {
-      paidOnIso = latestPayment.paymentDate;
-      const txDateObj = new Date(latestPayment.paymentDate);
+      const candidatePayDate = latestPayment.paymentDate || latestPayment.createdAt || chit?.paidAt || chit?.verifiedAt;
+      paidOnIso = candidatePayDate ? String(candidatePayDate) : undefined;
+      let txDateObj = candidatePayDate ? new Date(candidatePayDate) : new Date(NaN);
+      if (isNaN(txDateObj.getTime()) && typeof candidatePayDate === 'string') {
+        const dmy = candidatePayDate.trim().match(/^(\d{2})[-/](\d{2})[-/](\d{4})/);
+        if (dmy) {
+          txDateObj = new Date(Number(dmy[3]), Number(dmy[2]) - 1, Number(dmy[1]), 12, 0, 0);
+        }
+      }
       if (!isNaN(txDateObj.getTime())) {
         paidDateOnly = txDateObj.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
         paidTimeOnly = txDateObj.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: true });
         paidOn = `${paidDateOnly} · ${paidTimeOnly}`;
+      } else if (candidatePayDate) {
+        paidDateOnly = String(candidatePayDate);
+        paidOn = String(candidatePayDate);
       }
     }
 

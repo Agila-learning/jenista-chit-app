@@ -47,6 +47,8 @@ interface WithdrawalRequest {
   ticketNumber?: string;
   chitValue?: number;
   eligibleAmount: number;
+  disbursedMonth?: number;
+  monthNumber?: number;
   payoutMethod: string;
   payoutDetails: {
     bankName?: string;
@@ -84,6 +86,7 @@ export const Payments = () => {
   const [disbursingReq, setDisbursingReq] = useState<WithdrawalRequest | null>(null);
   const [disburseRefInput, setDisburseRefInput] = useState('');
   const [disburseModeInput, setDisburseModeInput] = useState('Bank Transfer');
+  const [disburseMonthInput, setDisburseMonthInput] = useState<number>(1);
 
 
 
@@ -282,11 +285,71 @@ export const Payments = () => {
     }
   };
 
+  const resolveDefaultDisbursalMonth = (req: WithdrawalRequest): number => {
+    const explicit = Number((req as any).month || req.disbursedMonth || req.monthNumber || 0);
+    if (explicit >= 1) return explicit;
+    try {
+      const customers: any[] = JSON.parse(localStorage.getItem('mockCustomers') || '[]');
+      const groups: any[] = JSON.parse(localStorage.getItem('mockChitGroups') || '[]');
+      const cleanPhone = (req.mobile || '').replace(/\D/g, '');
+      const cust = customers.find(
+        (c: any) =>
+          c.id === req.customerId ||
+          c.customerCode === req.customerId ||
+          (cleanPhone && (c.mobile || c.phone || '').replace(/\D/g, '') === cleanPhone)
+      );
+      const chit = cust?.chits?.find(
+        (ch: any) =>
+          (ch.groupId === req.groupId || ch.groupName === req.groupName || ch.groupId === req.groupName) &&
+          (!req.ticketNumber || isSameTicket(ch.ticketNumber, req.ticketNumber))
+      );
+      const grp = groups.find(
+        (g: any) => g.id === req.groupId || g.code === req.groupId || g.name === req.groupName || g.name === req.groupId
+      );
+      const rawStart =
+        chit?.firstDueDate ||
+        chit?.dueDate ||
+        chit?.startMonth ||
+        grp?.startMonth ||
+        grp?.firstDueDate ||
+        grp?.startDate ||
+        chit?.joiningDate;
+      const dur = Number(chit?.durationMonths || chit?.duration || grp?.duration || 20);
+      if (rawStart) {
+        const s = String(rawStart).trim();
+        let startYear: number | null = null;
+        let startMonth0: number | null = null;
+        const dmy = s.match(/^(\d{2})[-/](\d{2})[-/](\d{4})$/);
+        const ym = s.match(/^(\d{4})-(\d{2})/);
+        if (dmy) {
+          startYear = Number(dmy[3]);
+          startMonth0 = Number(dmy[2]) - 1;
+        } else if (ym) {
+          startYear = Number(ym[1]);
+          startMonth0 = Number(ym[2]) - 1;
+        } else {
+          const dt = new Date(s);
+          if (!isNaN(dt.getTime())) {
+            startYear = dt.getFullYear();
+            startMonth0 = dt.getMonth();
+          }
+        }
+        if (startYear !== null && startMonth0 !== null) {
+          const now = new Date();
+          const diff = (now.getFullYear() - startYear) * 12 + (now.getMonth() - startMonth0) + 1;
+          return Math.max(1, Math.min(dur, diff));
+        }
+      }
+    } catch {}
+    return 1;
+  };
+
   // Open Disbursal Modal for Withdrawal Request
   const openDisburseModal = (req: WithdrawalRequest) => {
     setDisbursingReq(req);
     setDisburseModeInput(req.payoutMethod || 'Bank Transfer');
     setDisburseRefInput(`DISB-${Date.now().toString().slice(-6)}`);
+    setDisburseMonthInput(resolveDefaultDisbursalMonth(req));
   };
 
   // Confirm Prize Money Disbursal
@@ -295,15 +358,18 @@ export const Payments = () => {
     const req = disbursingReq;
     setActionInProgress(req.id);
     const payoutRefNo = disburseRefInput.trim() || `DISB-${Date.now().toString().slice(-6)}`;
+    const reqDisbursedMonth = Math.max(1, Number(disburseMonthInput || resolveDefaultDisbursalMonth(req) || 1));
+    const disbursedIso = new Date().toISOString();
 
     try {
       // 1. Update withdrawalRequests
       const allWReqs = JSON.parse(localStorage.getItem('withdrawalRequests') || '[]');
-      const updatedWReqs = allWReqs.map((r: any) => 
-        r.id === req.id ? { 
-          ...r, 
-          status: 'DISBURSED', 
-          disbursedAt: new Date().toISOString(),
+      const updatedWReqs = allWReqs.map((r: any) =>
+        r.id === req.id ? {
+          ...r,
+          status: 'DISBURSED',
+          disbursedMonth: reqDisbursedMonth,
+          disbursedAt: disbursedIso,
           disbursedRef: payoutRefNo,
           payoutMethod: disburseModeInput
         } : r
@@ -315,16 +381,18 @@ export const Payments = () => {
         method: 'PATCH',
         body: JSON.stringify({
           status: 'DISBURSED',
+          disbursedMonth: reqDisbursedMonth,
+          disbursedAt: disbursedIso,
           disbursedRef: payoutRefNo,
           payoutMethod: disburseModeInput,
-          remarks: `Disbursed by Admin via ${disburseModeInput}`
+          remarks: `Disbursed by Admin in Month ${reqDisbursedMonth} via ${disburseModeInput}`
         })
       }).catch(err => console.warn('Could not sync disbursal to MongoDB backend:', err));
 
       // 1b. Dispatch System Notification to Customer & Admin / Staff
       try {
         const chitVal = Number(req.chitValue || 100000);
-        const reqMonth = (req as any).month || (req as any).disbursedMonth || 2;
+        const reqMonth = reqDisbursedMonth;
         const fixedSchedule = calculateFixedPlanSchedule(chitVal, 20);
         const nextMonthRow = fixedSchedule.schedule.find(r => r.month === reqMonth + 1);
         const baseInstallment = nextMonthRow?.due || Math.round(chitVal / 20);
@@ -391,7 +459,6 @@ export const Payments = () => {
       const customers = JSON.parse(localStorage.getItem('mockCustomers') || '[]');
       const cleanPhone = (req.mobile || '').replace(/\D/g, '');
       const reqChitId = String((req as any).chitId || '').trim();
-      const reqDisbursedMonth = Number((req as any).month || (req as any).disbursedMonth || 2);
       let matchedChitIdForBackend = isRealChitId(reqChitId) ? reqChitId : '';
       let patchedCust: any = null;
       const updatedCustomers = customers.map((c: any) => {
@@ -408,8 +475,9 @@ export const Payments = () => {
                 ...ch, 
                 isWithdrawn: true, 
                 disbursedMonth: reqDisbursedMonth,
+                withdrawnMonth: reqDisbursedMonth,
                 withdrawnAmount: Number(req.eligibleAmount),
-                withdrawnAt: new Date().toISOString(),
+                withdrawnAt: disbursedIso,
                 withdrawnMode: disburseModeInput,
                 withdrawnRef: payoutRefNo,
                 status: 'Withdrawn'
@@ -1218,6 +1286,23 @@ export const Payments = () => {
                     className="w-full bg-white border border-neutral-300 rounded-lg px-3 py-2 text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-primary-500"
                   />
                 </div>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold text-neutral-700 uppercase tracking-wider mb-1">
+                  Disbursal Month (Extra 1% applies from next month)
+                </label>
+                <select
+                  value={disburseMonthInput}
+                  onChange={e => setDisburseMonthInput(Number(e.target.value))}
+                  className="w-full bg-white border border-neutral-300 rounded-lg px-3 py-2 text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-primary-500"
+                >
+                  {Array.from({ length: 20 }, (_, i) => i + 1).map(m => (
+                    <option key={m} value={m}>
+                      Month {m} (1% extra starts from Month {Math.min(20, m + 1)})
+                    </option>
+                  ))}
+                </select>
               </div>
 
               <div className="flex justify-end gap-2 pt-3 border-t border-neutral-100">

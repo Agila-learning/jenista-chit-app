@@ -562,15 +562,32 @@ export const buildCustomerChitSchedule = (params: {
     let referenceNo: string | undefined;
     let transactionId: string | undefined;
 
+    const parseFlexiblePaidDate = (rawVal: any): Date | null => {
+      if (!rawVal) return null;
+      const str = String(rawVal).trim();
+      const dmMatch = str.match(/^(\d{2})-(\d{2})-(\d{4})$/);
+      if (dmMatch) {
+        return new Date(Number(dmMatch[3]), Number(dmMatch[2]) - 1, Number(dmMatch[1]));
+      }
+      const d = new Date(str);
+      return isNaN(d.getTime()) ? null : d;
+    };
+
     if (amountPaid > 0 && latestTx) {
-      paidOnIso = latestTx.date || latestTx.receiptDate;
+      paidOnIso = latestTx.paymentDate || latestTx.date || latestTx.receiptDate || latestTx.createdAt || chit?.paidAt || chit?.verifiedAt;
       transactionId = latestTx.id || latestTx._id;
-      receiptNo = latestTx.receiptNo || latestTx.id;
+      receiptNo = latestTx.receiptNo || latestTx.receiptNumber || latestTx.id;
       paymentMode = latestTx.paymentMode || latestTx.paymentMethod;
-      referenceNo = latestTx.referenceNo || latestTx.reference;
-      const txD = new Date(paidOnIso || '');
-      if (!isNaN(txD.getTime())) {
+      referenceNo = latestTx.referenceNo || latestTx.referenceNumber || latestTx.reference;
+      const txD = parseFlexiblePaidDate(paidOnIso);
+      if (txD) {
         paidOn = txD.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
+      }
+    } else if (amountPaid > 0 && (chit?.paidAt || chit?.verifiedAt || chit?.lastPaidDate)) {
+      paidOnIso = chit?.paidAt || chit?.verifiedAt || chit?.lastPaidDate;
+      const fbD = parseFlexiblePaidDate(paidOnIso);
+      if (fbD) {
+        paidOn = fbD.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
       }
     }
 

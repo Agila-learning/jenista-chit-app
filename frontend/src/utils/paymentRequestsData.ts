@@ -370,12 +370,13 @@ export const approvePaymentRequestAction = async (req: PaymentRequest) => {
   }
 
   // 2. Update Payment Request status
+  const approvedAtIso = new Date().toISOString();
   const allReqs = getStoredPaymentRequests();
   const updatedReqs = allReqs.map((r: any) =>
     r.id === req.id ? {
       ...r,
       status: 'APPROVED',
-      verifiedAt: new Date().toISOString(),
+      verifiedAt: approvedAtIso,
       bankAccountId: assignedBank?.id,
       bankName: assignedBank?.bankName
     } : r
@@ -386,17 +387,22 @@ export const approvePaymentRequestAction = async (req: PaymentRequest) => {
   const details = resolvePaymentRequestDetails(req);
   const reqTicket = String((req as any).ticketNumber || (req as any).ticketNo || '').trim();
   const reqChitId = String((req as any).chitId || '').trim();
+  const recNumber = `REC-${req.id || Date.now().toString().slice(-6)}`;
   const ledger = JSON.parse(localStorage.getItem('ledgerTransactions') || '[]');
   const newLedgerEntry = {
-    id: `REC-${Date.now().toString().slice(-6)}`,
-    date: new Date().toISOString(),
+    id: recNumber,
+    receiptNo: recNumber,
+    paymentRequestId: req.id,
+    date: approvedAtIso,
     type: 'CREDIT',
     category: 'INSTALLMENT',
     amount: Number(req.amount),
     reference: `${req.customerId} / ${req.groupId}${reqTicket ? ` (Ticket #${reqTicket})` : ''}`,
+    referenceNo: req.referenceNo,
     description: `Customer Online Payment (${req.paymentMode} Ref: ${req.referenceNo}) [${details.planName} Plan - Month ${details.monthNumber}${reqTicket ? ` Ticket #${reqTicket}` : ''}] - Deposited to ${assignedBank?.bankName || 'Bank'}`,
     customerName: req.customerName,
     customerId: req.customerId,
+    mobileNumber: req.mobile,
     groupId: req.groupId,
     groupName: req.groupName || req.groupId,
     chitId: reqChitId || undefined,
@@ -411,19 +417,20 @@ export const approvePaymentRequestAction = async (req: PaymentRequest) => {
     screenshotUrl: req.paymentScreenshot || req.screenshotUrl,
     status: 'VERIFIED'
   };
-  localStorage.setItem('ledgerTransactions', JSON.stringify([newLedgerEntry, ...ledger]));
+  localStorage.setItem('ledgerTransactions', JSON.stringify([newLedgerEntry, ...ledger.filter((t: any) => t.id !== recNumber && t.paymentRequestId !== req.id)]));
 
   // 3b. Add to staffReceipts so staff collections & customer dues update immediately
   try {
     const staffRecs = JSON.parse(localStorage.getItem('staffReceipts') || '[]');
     const onlineStaffReceipt = {
-      receiptNo: newLedgerEntry.id,
-      date: new Date().toISOString().split('T')[0],
-      timestamp: new Date().toISOString(),
+      receiptNo: recNumber,
+      date: approvedAtIso.split('T')[0],
+      timestamp: approvedAtIso,
       customerId: req.customerId,
       customerName: req.customerName,
       mobileNumber: req.mobile,
       chitGroup: req.groupName || req.groupId,
+      chitId: reqChitId || undefined,
       ticketNumber: reqTicket,
       scheme: details.planName,
       monthNumber: String(req.monthNumber || details.monthNumber || '1'),
@@ -437,7 +444,7 @@ export const approvePaymentRequestAction = async (req: PaymentRequest) => {
       status: 'COLLECTED',
       type: 'COLLECTION'
     };
-    localStorage.setItem('staffReceipts', JSON.stringify([onlineStaffReceipt, ...staffRecs]));
+    localStorage.setItem('staffReceipts', JSON.stringify([onlineStaffReceipt, ...staffRecs.filter((r: any) => r.receiptNo !== recNumber)]));
   } catch (err) {
     console.warn('Could not add to staffReceipts:', err);
   }
@@ -517,13 +524,13 @@ export const approvePaymentRequestAction = async (req: PaymentRequest) => {
   });
   localStorage.setItem('mockChitGroups', JSON.stringify(updatedGroups));
 
-  // 7. Sync to API backend if online
+  // 7. Sync to API backend if online (backend controller also creates the official Receipt + recalculates Financials)
   try {
     await fetchClient(`/payments/requests/${req.id}`, {
       method: 'PATCH',
       body: JSON.stringify({
         status: 'APPROVED',
-        verifiedAt: new Date().toISOString(),
+        verifiedAt: approvedAtIso,
         bankAccountId: assignedBank?.id,
         bankName: assignedBank?.bankName
       })
@@ -531,6 +538,33 @@ export const approvePaymentRequestAction = async (req: PaymentRequest) => {
   } catch (err) {
     console.warn('Could not sync approved payment status to backend:', err);
   }
+
+  // Also ensure official /receipts endpoint receives the record as idempotent backup
+  try {
+    await fetchClient('/receipts', {
+      method: 'POST',
+      body: JSON.stringify({
+        receiptNo: recNumber,
+        receiptNumber: recNumber,
+        customerId: req.customerId,
+        customerName: req.customerName,
+        chitGroup: req.groupId,
+        groupName: req.groupName || req.groupId,
+        chitId: reqChitId || undefined,
+        ticketNumber: reqTicket || undefined,
+        scheme: details.planName,
+        monthNumber: String(req.monthNumber || details.monthNumber || '1'),
+        amount: Number(req.amount),
+        paymentMode: req.paymentMode || 'ONLINE',
+        referenceNo: req.referenceNo || '',
+        executive: 'Online Portal / Verified by Admin',
+        receiptDate: approvedAtIso,
+        date: approvedAtIso,
+        notes: req.remarks || `Approved customer payment ${req.id}`,
+        skipCustomerUpdate: true
+      })
+    });
+  } catch {}
 
   try {
     const targetCust = updatedCustomers.find((c: any) =>

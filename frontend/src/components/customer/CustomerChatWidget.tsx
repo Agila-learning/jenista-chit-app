@@ -1,10 +1,12 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { 
-  MessageSquare, 
-  Send, 
-  X, 
-  Headphones, 
-  ShieldCheck 
+import {
+  MessageSquare,
+  Send,
+  X,
+  Headphones,
+  ShieldCheck,
+  ChevronRight,
+  Minimize2
 } from 'lucide-react';
 import { fetchClient } from '../../api/client';
 import { useAuth } from '../../store/useAuth';
@@ -37,6 +39,13 @@ const nowIsoString = () => new Date().toISOString();
 export const CustomerChatWidget: React.FC = () => {
   const { user } = useAuth();
   const [isOpen, setIsOpen] = useState(false);
+  const [isCollapsed, setIsCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('jenista_chat_collapsed') === 'true';
+    } catch {
+      return false;
+    }
+  });
   const [messages, setMessages] = useState<Message[]>([]);
   const [inputText, setInputText] = useState('');
   const [loading, setLoading] = useState(false);
@@ -151,31 +160,70 @@ export const CustomerChatWidget: React.FC = () => {
 
   return (
     <>
-      {/* Floating Chat Trigger Button */}
-      {!isOpen && (
-        <button
-          onClick={() => setIsOpen(true)}
-          className="fixed bottom-6 right-6 z-40 bg-gradient-to-r from-[#102B63] via-[#1E3A8A] to-[#102B63] hover:from-[#0B1E48] hover:to-[#17306D] text-white px-4 py-3.5 rounded-2xl shadow-xl shadow-blue-950/25 border-2 border-amber-400/30 flex items-center gap-3 transition-all transform hover:scale-105 active:scale-95 group"
-          aria-label="Open Customer Support Chat"
-        >
-          <div className="relative">
-            <div className="w-10 h-10 rounded-xl bg-amber-400/20 flex items-center justify-center text-amber-300">
-              <MessageSquare className="w-5 h-5 group-hover:rotate-6 transition-transform" />
-            </div>
+      {/* Collapsible Floating Chat Launcher */}
+      {!isOpen && isCollapsed && (
+        <div className="fixed bottom-4 right-3 z-40 flex items-center gap-1 bg-white/95 backdrop-blur-xs border border-slate-200 rounded-full shadow-lg p-1">
+          <button
+            type="button"
+            onClick={() => {
+              setIsCollapsed(false);
+              try { localStorage.setItem('jenista_chat_collapsed', 'false'); } catch {}
+              setIsOpen(true);
+            }}
+            className="w-9 h-9 rounded-full bg-[#102B63] hover:bg-[#1E3A8A] text-amber-300 flex items-center justify-center relative cursor-pointer transition-colors"
+            title="Open Support Chat"
+            aria-label="Open Customer Support Chat"
+          >
+            <MessageSquare className="w-4 h-4" />
             {unreadCount > 0 && (
-              <span className="absolute -top-1.5 -right-1.5 w-5 h-5 bg-rose-500 text-white text-[10px] font-black rounded-full flex items-center justify-center border-2 border-white animate-pulse">
+              <span className="absolute -top-1 -right-1 w-4 h-4 bg-rose-500 text-white text-[9px] font-black rounded-full flex items-center justify-center border border-white">
                 {unreadCount}
               </span>
             )}
-          </div>
-          <div className="text-left hidden sm:block">
-            <p className="text-xs font-bold leading-tight flex items-center gap-1.5">
-              <span>Chat with Support</span>
-              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
-            </p>
-            <p className="text-[11px] text-blue-200">Staff & Admin Online</p>
-          </div>
-        </button>
+          </button>
+        </div>
+      )}
+
+      {!isOpen && !isCollapsed && (
+        <div className="fixed bottom-4 right-4 z-40 flex items-center bg-gradient-to-r from-[#102B63] via-[#1E3A8A] to-[#102B63] text-white rounded-2xl shadow-xl shadow-blue-950/25 border-2 border-amber-400/30 transition-all group">
+          <button
+            type="button"
+            onClick={() => setIsOpen(true)}
+            className="pl-3.5 pr-2 py-2.5 flex items-center gap-2.5 hover:bg-white/5 rounded-l-2xl cursor-pointer"
+            aria-label="Open Customer Support Chat"
+          >
+            <div className="relative">
+              <div className="w-8 h-8 rounded-xl bg-amber-400/20 flex items-center justify-center text-amber-300">
+                <MessageSquare className="w-4 h-4 group-hover:rotate-6 transition-transform" />
+              </div>
+              {unreadCount > 0 && (
+                <span className="absolute -top-1.5 -right-1.5 w-4 h-4 bg-rose-500 text-white text-[9px] font-black rounded-full flex items-center justify-center border border-white animate-pulse">
+                  {unreadCount}
+                </span>
+              )}
+            </div>
+            <div className="text-left hidden sm:block">
+              <p className="text-xs font-bold leading-tight flex items-center gap-1.5">
+                <span>Chat with Support</span>
+                <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
+              </p>
+              <p className="text-[10px] text-blue-200">Staff & Admin Online</p>
+            </div>
+          </button>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setIsCollapsed(true);
+              try { localStorage.setItem('jenista_chat_collapsed', 'true'); } catch {}
+            }}
+            className="px-2 py-3 text-blue-200 hover:text-white hover:bg-white/10 rounded-r-2xl border-l border-white/15 cursor-pointer"
+            title="Minimize chat button"
+            aria-label="Collapse support chat button"
+          >
+            <ChevronRight className="w-4 h-4" />
+          </button>
+        </div>
       )}
 
       {/* Floating Chat Window Modal / Drawer */}
@@ -197,6 +245,17 @@ export const CustomerChatWidget: React.FC = () => {
             </div>
 
             <div className="flex items-center gap-1">
+              <button
+                onClick={() => {
+                  setIsOpen(false);
+                  setIsCollapsed(true);
+                  try { localStorage.setItem('jenista_chat_collapsed', 'true'); } catch {}
+                }}
+                className="p-1.5 text-blue-200 hover:text-white rounded-lg hover:bg-white/10 transition"
+                title="Minimize chat"
+              >
+                <Minimize2 className="w-4 h-4" />
+              </button>
               <button
                 onClick={() => setIsOpen(false)}
                 className="p-1.5 text-blue-200 hover:text-white rounded-lg hover:bg-white/10 transition"

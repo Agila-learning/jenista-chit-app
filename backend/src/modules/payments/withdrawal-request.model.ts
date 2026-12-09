@@ -10,6 +10,8 @@ export interface IWithdrawalRequest extends Document {
   ticketNumber?: string;
   chitValue?: number;
   eligibleAmount: number;
+  disbursedMonth?: number;
+  monthNumber?: number;
   payoutMethod: string;
   payoutDetails: {
     bankName?: string;
@@ -42,6 +44,8 @@ const WithdrawalRequestSchema: Schema = new Schema(
     ticketNumber: { type: String },
     chitValue: { type: Number, default: 100000 },
     eligibleAmount: { type: Number, required: true },
+    disbursedMonth: { type: Number },
+    monthNumber: { type: Number },
     payoutMethod: { type: String, default: 'Bank Transfer' },
     payoutDetails: {
       bankName: { type: String },

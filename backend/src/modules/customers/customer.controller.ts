@@ -5,7 +5,7 @@ import { AuthRequest } from '../../middleware/authenticate';
 import bcrypt from 'bcryptjs';
 import { AuditService } from '../audit/audit.service';
 import { ChitSubscription } from '../chit-subscriptions/chit-subscription.model';
-import { generateUniqueChitId } from '../chit-subscriptions/chit-subscription.controller';
+import { generateUniqueChitId, resolveGroupTicketNumber } from '../chit-subscriptions/chit-subscription.controller';
 import { FinancialService } from '../financials/financial.service';
 
 export class CustomerController {
@@ -817,8 +817,18 @@ export class CustomerController {
         existingChits[foundIndex] = { ...existingChits[foundIndex], ...incomingChitWithSync, id: preservedId, chitId: preservedId };
         customer.chits = existingChits;
       } else {
+        const safeTicket = await resolveGroupTicketNumber({
+          groupId: chit.groupId,
+          groupName: chit.groupName,
+          requestedTicket: chit.ticketNumber,
+          excludeChitId: assignedChitId,
+        });
+        const newChitEntry = {
+          ...incomingChitWithSync,
+          ticketNumber: safeTicket,
+        };
         // Keep all existing chits and add the new plan/ticket for this customer
-        customer.chits = [...existingChits, incomingChitWithSync];
+        customer.chits = [...existingChits, newChitEntry];
       }
 
       if (chit.monthlyInstallment && (!existingChits.length || foundIndex === -1)) {
@@ -829,7 +839,7 @@ export class CustomerController {
       await customer.save();
 
       // Mirror in independent ChitSubscription collection
-      const activeChitObj = foundIndex >= 0 ? customer.chits[foundIndex] : incomingChitWithSync;
+      const activeChitObj = foundIndex >= 0 ? customer.chits[foundIndex] : customer.chits[customer.chits.length - 1];
       const syncedSub = await ChitSubscription.findOneAndUpdate(
         { chitId: activeChitObj.chitId || assignedChitId },
         {

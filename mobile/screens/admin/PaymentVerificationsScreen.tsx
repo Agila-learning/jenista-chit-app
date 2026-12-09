@@ -77,7 +77,7 @@ export const PaymentVerificationsScreen: React.FC<{ navigation?: any }> = ({ nav
 
               // Credit ledger and MongoDB receipts
               await DataSyncManager.recordReceipt({
-                receiptNo: `REC-${Date.now().toString().slice(-6)}`,
+                receiptNo: `REC-${item.id}`,
                 customerId: item.customerId,
                 customerName: item.customerName,
                 chitGroup: item.groupName || item.groupId || 'Chit Group',
@@ -198,9 +198,34 @@ export const PaymentVerificationsScreen: React.FC<{ navigation?: any }> = ({ nav
 
     setIsSubmitting(true);
     try {
+      const nowIso = new Date().toISOString();
+      let resolvedMonth = Number(disburseModalItem?.disbursedMonth ?? disburseModalItem?.monthNumber ?? 0);
+      if (!resolvedMonth || resolvedMonth < 1) {
+        try {
+          const groups = await DataSyncManager.getChitGroups();
+          const matchedGroup = groups.find(
+            (g: any) =>
+              g.id === disburseModalItem.groupId ||
+              g.name === disburseModalItem.groupName ||
+              g.name === disburseModalItem.groupId
+          );
+          const startRaw = (matchedGroup as any)?.firstDueDate || (matchedGroup as any)?.startDate;
+          if (startRaw) {
+            const sd = new Date(startRaw);
+            const now = new Date();
+            if (!isNaN(sd.getTime())) {
+              const diff = (now.getFullYear() - sd.getFullYear()) * 12 + (now.getMonth() - sd.getMonth()) + 1;
+              resolvedMonth = Math.max(1, Math.min(Number((matchedGroup as any)?.duration || (matchedGroup as any)?.totalMembers || 20), diff));
+            }
+          }
+        } catch {}
+      }
+      if (!resolvedMonth || resolvedMonth < 1) resolvedMonth = 1;
+
       await DataSyncManager.updateWithdrawalRequest(disburseModalItem.id, {
         status: 'DISBURSED',
-        disbursedAt: new Date().toISOString(),
+        disbursedAt: nowIso,
+        disbursedMonth: resolvedMonth,
         transactionReference: disburseRefNo.trim(),
         payoutMethod: disburseMode,
       });

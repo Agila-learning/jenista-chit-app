@@ -31,6 +31,96 @@ export const normalizeTicketKey = (ticket: any): string => {
   return digitsOnly || raw.toLowerCase() || '1';
 };
 
+export const collectTakenTicketKeysForGroup = (
+  groupId?: string,
+  groupName?: string,
+  extraEntries: any[] = []
+): Set<string> => {
+  const gId = String(groupId || '').trim().toLowerCase();
+  const gName = String(groupName || '').trim().toLowerCase();
+  const matchesGroup = (itemGrpId?: any, itemGrpName?: any) => {
+    const a = String(itemGrpId || '').trim().toLowerCase();
+    const b = String(itemGrpName || '').trim().toLowerCase();
+    return Boolean(
+      (gId && (a === gId || b === gId)) ||
+      (gName && (b === gName || a === gName))
+    );
+  };
+
+  const taken = new Set<string>();
+  const recordTicket = (rawTicket: any) => {
+    if (rawTicket === undefined || rawTicket === null || String(rawTicket).trim() === '') return;
+    taken.add(normalizeTicketKey(rawTicket));
+  };
+
+  extraEntries.forEach((entry: any) => recordTicket(entry?.ticketNumber ?? entry));
+
+  try {
+    const groups = JSON.parse(localStorage.getItem('mockChitGroups') || '[]');
+    if (Array.isArray(groups)) {
+      groups.forEach((g: any) => {
+        if (matchesGroup(g.id || g.code, g.name || g.groupName) && Array.isArray(g.enrolledMembers)) {
+          g.enrolledMembers.forEach((m: any) => recordTicket(m?.ticketNumber));
+        }
+      });
+    }
+  } catch {}
+
+  try {
+    const memberships = JSON.parse(localStorage.getItem('chitGroupMemberships') || '[]');
+    if (Array.isArray(memberships)) {
+      memberships.forEach((m: any) => {
+        if (matchesGroup(m.groupId, m.groupName)) {
+          recordTicket(m.ticketNumber);
+        }
+      });
+    }
+  } catch {}
+
+  try {
+    const customers = JSON.parse(localStorage.getItem('mockCustomers') || '[]');
+    if (Array.isArray(customers)) {
+      customers.forEach((c: any) => {
+        if (Array.isArray(c.chits)) {
+          c.chits.forEach((ch: any) => {
+            if (matchesGroup(ch.groupId, ch.groupName)) {
+              recordTicket(ch.ticketNumber);
+            }
+          });
+        }
+      });
+    }
+  } catch {}
+
+  return taken;
+};
+
+export const isTicketAllocatedInGroup = (
+  ticketNumber: any,
+  groupId?: string,
+  groupName?: string,
+  extraEntries: any[] = []
+): boolean => {
+  const key = normalizeTicketKey(ticketNumber);
+  if (!key) return false;
+  const taken = collectTakenTicketKeysForGroup(groupId, groupName, extraEntries);
+  return taken.has(key);
+};
+
+export const getNextAvailableTicketForGroup = (
+  groupId?: string,
+  groupName?: string,
+  extraEntries: any[] = [],
+  options?: { padZero?: boolean }
+): string => {
+  const taken = collectTakenTicketKeysForGroup(groupId, groupName, extraEntries);
+  let candidate = 1;
+  while (taken.has(String(candidate))) {
+    candidate++;
+  }
+  return options?.padZero ? `#${String(candidate).padStart(2, '0')}` : String(candidate);
+};
+
 export const buildSeatCompositeKey = (
   customerIdOrPhone: any,
   ticketNumber: any,

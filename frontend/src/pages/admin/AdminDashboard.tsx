@@ -55,7 +55,7 @@ import { CurrencyInput } from '../../components/common/CurrencyInput';
 import { addSystemNotification } from '../../utils/notificationsData';
 import { cascadeDeleteGroup, isGroupDeleted, isCustomerOrLeadDeleted, isSameTicket, isWithdrawalDeleted, cascadeDeleteWithdrawalRequest } from '../../utils/cascadeDelete';
 import { mergeCustomerChitsSafely, syncGroupsWithBackend, syncLocalCustomersToBackend, syncDeletedTombstonesFromBackend, syncReceiptsWithBackend } from '../../utils/serverSync';
-import { isRealChitId, buildSeatCompositeKey, normalizePhone10, doesTxnMatchSeat, purgePaymentsForSeat } from '../../utils/seatKey';
+import { isRealChitId, buildSeatCompositeKey, normalizePhone10, doesTxnMatchSeat, purgePaymentsForSeat, getNextAvailableTicketForGroup } from '../../utils/seatKey';
 import { buildCustomerChitSchedule, extractStrictMonthNumber } from '../../utils/customerChitSchedule';
 import {
   getStoredBankAccounts,
@@ -293,7 +293,12 @@ export const AdminDashboard = () => {
       );
 
       if (!alreadyEnrolled) {
-        assignedTicket = `#0${existingMembers.length + 1}`;
+        assignedTicket = getNextAvailableTicketForGroup(
+          targetGroup.id || targetGroup.code,
+          targetGroup.name,
+          existingMembers,
+          { padZero: true }
+        );
         const newMember = {
           customerId: cust.id || cust.customerCode,
           customerName: cust.name || cust.fullName,

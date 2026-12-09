@@ -21,7 +21,7 @@ import {
 import { resolveBankForPayment } from '../../../utils/bankAccountsData';
 import { isMockGroup, isDeletedGroup, isMockCustomer } from '../../../utils/cleanMockData';
 import { isSameTicket, cleanDigits } from '../../../utils/cascadeDelete';
-import { isRealChitId, buildSeatCompositeKey, normalizePhone10, doesTxnMatchSeat, purgePaymentsForSeat } from '../../../utils/seatKey';
+import { isRealChitId, buildSeatCompositeKey, normalizePhone10, doesTxnMatchSeat, purgePaymentsForSeat, normalizeTicketKey, getNextAvailableTicketForGroup, isTicketAllocatedInGroup } from '../../../utils/seatKey';
 import { mergeCustomerChitsSafely, normalizeBackendGroup, syncDeletedTombstonesFromBackend, syncReceiptsWithBackend } from '../../../utils/serverSync';
 import { notifyPaymentSync } from '../../../utils/paymentRequestsData';
 import { useAuth } from '../../../store/useAuth';
@@ -523,15 +523,10 @@ export const ChitGroupDetail = () => {
     });
   }, [groupMembers, memberPlanFilter, memberSearchTerm]);
 
-  // Auto calculate next suggested ticket number (unlimited capacity)
+  // Auto calculate next suggested ticket number (checking groupMembers & storage across all seats)
   const nextTicketNumber = useMemo(() => {
-    const taken = new Set(groupMembers.map(m => Number(m.ticketNumber)).filter(Boolean));
-    let candidate = 1;
-    while (taken.has(candidate)) {
-      candidate++;
-    }
-    return String(candidate);
-  }, [groupMembers]);
+    return getNextAvailableTicketForGroup(group?.id || group?.code || id, group?.name, groupMembers);
+  }, [groupMembers, group, id]);
 
   // Open Manage Members flow (can specify 'enrolled' list or 'enroll' form)
   const handleOpenManageMembers = (tab?: 'enrolled' | 'enroll' | React.MouseEvent) => {
@@ -571,8 +566,11 @@ export const ChitGroupDetail = () => {
     }
 
     const ticketNo = ticketNumberInput.trim() || nextTicketNumber;
-    if (groupMembers.some(m => String(m.ticketNumber) === ticketNo)) {
-      alert(`Ticket #${ticketNo} is already allocated in this group. Please choose another ticket number.`);
+    const normIncomingTicket = normalizeTicketKey(ticketNo);
+    const dupInView = groupMembers.some(m => normalizeTicketKey(m.ticketNumber) === normIncomingTicket);
+    const dupInStorage = isTicketAllocatedInGroup(ticketNo, group?.id || group?.code || id, group?.name, groupMembers);
+    if (dupInView || dupInStorage) {
+      alert(`Ticket #${normIncomingTicket || ticketNo} is already allocated in this group. Duplicate ticket numbers are not allowed. Please choose another ticket number.`);
       return;
     }
 

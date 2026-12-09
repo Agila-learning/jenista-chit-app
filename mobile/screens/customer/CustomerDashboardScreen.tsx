@@ -122,10 +122,10 @@ export const CustomerDashboardScreen: React.FC<{ navigation: any }> = ({ navigat
   const fetchCustomerProfile = async () => {
     try {
       if (!user) return;
-      const [allCustomers, banks, ledgerRaw, reqsList, wReqsList, notifs, anns, groups] = await Promise.all([
+      const [allCustomers, banks, allLedger, reqsList, wReqsList, notifs, anns, groups] = await Promise.all([
         DataSyncManager.getCustomers(),
         DataSyncManager.getBankAccounts(),
-        secureStorage.getItem('synced_ledger'),
+        DataSyncManager.getLedgerTransactions().catch(() => []),
         DataSyncManager.getPaymentRequests().catch(() => []),
         DataSyncManager.getWithdrawalRequests().catch(() => []),
         MobileNotificationsManager.getNotificationsForUser(user?.id, 'CUSTOMER'),
@@ -155,32 +155,77 @@ export const CustomerDashboardScreen: React.FC<{ navigation: any }> = ({ navigat
         );
       });
 
-      // Parse Ledger Transactions
-      let userTrx: any[] = [];
-      if (ledgerRaw) {
-        try {
-          const parsedLedger = JSON.parse(ledgerRaw);
-          if (Array.isArray(parsedLedger)) {
-            userTrx = parsedLedger.filter(
-              (t: any) =>
-                t.customerId === user.id ||
-                t.reference?.includes(user.id) ||
-                t.description?.includes(user.id) ||
-                (found && (t.customerId === found.id || t.reference?.includes(found.name)))
-            );
-          }
-        } catch { }
-      }
-      setTransactions(userTrx);
+      // Filter Ledger Transactions from backend receipts + local cache
+      const foundId = found?.id;
+      const foundCode = found?.customerCode;
+      const foundName = found?.name;
+      let userTrx: any[] = (Array.isArray(allLedger) ? allLedger : []).filter(
+        (t: any) => {
+          const tCust = String(t.customerId || '').trim();
+          const tPhone = String(t.customerMobile || t.mobileNumber || t.mobile || '').replace(/\D/g, '');
+          return (
+            tCust === user.id ||
+            (foundId && tCust === foundId) ||
+            (foundCode && tCust === foundCode) ||
+            (cleanUserPhone && tPhone && (tPhone.endsWith(cleanUserPhone.slice(-10)) || cleanUserPhone.endsWith(tPhone.slice(-10)))) ||
+            t.reference?.includes(user.id) ||
+            t.description?.includes(user.id) ||
+            (foundName && t.reference?.includes(foundName))
+          );
+        }
+      );
 
       // Filter Payment Requests for user
       const userReqs = (reqsList || []).filter(
         (r: any) =>
           r.customerId === user.id ||
+          (foundId && r.customerId === foundId) ||
           (user.phone && r.customerMobile?.replace(/\D/g, '') === cleanUserPhone) ||
           (user.phone && r.mobile?.replace(/\D/g, '') === cleanUserPhone)
       );
       setPendingRequests(userReqs);
+
+      // Ensure every APPROVED payment request also appears as a verified CREDIT in schedule calculations
+      const existingRefs = new Set<string>(
+        userTrx.flatMap((t: any) =>
+          [t.id, t.receiptNo, t.referenceNo, t.paymentRequestId].filter(Boolean).map((v: any) => String(v).toLowerCase().trim())
+        )
+      );
+      userReqs
+        .filter((r: any) => r.status === 'APPROVED')
+        .forEach((r: any) => {
+          const synId = `REC-${r.id}`;
+          const rRef = String(r.referenceNumber || '').toLowerCase().trim();
+          const alreadyHas =
+            existingRefs.has(synId.toLowerCase()) ||
+            existingRefs.has(String(r.id || '').toLowerCase()) ||
+            (rRef && existingRefs.has(rRef));
+          if (!alreadyHas) {
+            userTrx.push({
+              id: synId,
+              receiptNo: synId,
+              paymentRequestId: r.id,
+              customerId: r.customerId || foundId || user.id,
+              customerName: r.customerName || foundName || user.name,
+              groupId: r.groupId || '',
+              groupName: r.groupName || r.groupId || '',
+              chitGroup: r.groupName || r.groupId || '',
+              chitId: r.chitId || r.groupId || '',
+              ticketNumber: r.ticketNumber || '',
+              scheme: r.scheme || r.planName || '',
+              monthNumber: Number(r.monthNumber || 1),
+              amount: Number(r.amount || 0),
+              paymentMode: r.paymentMode || 'UPI',
+              referenceNo: r.referenceNumber || r.id,
+              date: r.paymentDate || r.approvedAt || r.verifiedAt || r.submittedAt || new Date().toISOString(),
+              paymentDate: r.paymentDate,
+              type: 'CREDIT',
+              category: 'INSTALLMENT',
+              status: 'VERIFIED',
+            });
+          }
+        });
+      setTransactions(userTrx);
 
       // Filter Withdrawal Requests for user
       const userWReqs = (wReqsList || []).filter(
@@ -758,14 +803,28 @@ export const CustomerDashboardScreen: React.FC<{ navigation: any }> = ({ navigat
                 chits.map((item, idx) => {
                   const chitVal = item.chitValue || 100000;
                   const prizeVal = chitVal * 0.95;
-                  const wReq = pendingWithdrawals.find((w) => w.groupId === item.groupId);
+                  const wReq = pendingWithdrawals.find(
+                    (w) =>
+                      (w.groupId === item.groupId || w.groupName === item.groupName || w.groupId === item.groupName) &&
+                      (!item.ticketNumber || !w.ticketNumber || String(w.ticketNumber).replace(/^#+/, '') === String(item.ticketNumber).replace(/^#+/, ''))
+                  );
                   const isDisbursed = item.isWithdrawn || (wReq && wReq.status === 'DISBURSED');
                   const isPending = wReq && wReq.status === 'PENDING_ADMIN_DISBURSAL';
+
+                  const chitForSchedule = isDisbursed && wReq && !item.isWithdrawn
+                    ? {
+                        ...item,
+                        isWithdrawn: true,
+                        disbursedMonth: (item as any).disbursedMonth || wReq.disbursedMonth || wReq.monthNumber,
+                        withdrawnAt: (item as any).withdrawnAt || wReq.disbursedAt || wReq.requestedAt,
+                        withdrawnAmount: (item as any).withdrawnAmount || wReq.eligibleAmount,
+                      }
+                    : item;
 
                   const gDetails = getGroupDetails(item.groupId, item.groupName);
                   const scheduleSummary = buildCustomerChitSchedule({
                     customer: customerRecord || user,
-                    chit: item,
+                    chit: chitForSchedule,
                     group: gDetails.group,
                     ledgerTransactions: transactions,
                   });

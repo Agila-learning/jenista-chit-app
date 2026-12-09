@@ -19,7 +19,7 @@ import { isMockCustomer, isMockGroup, isDeletedGroup } from '../../../utils/clea
 import { addSystemNotification } from '../../../utils/notificationsData';
 import { cascadeDeleteCustomer, isCustomerOrLeadDeleted, isSameTicket } from '../../../utils/cascadeDelete';
 import { mergeCustomerChitsSafely, syncLocalCustomersToBackend, syncDeletedTombstonesFromBackend } from '../../../utils/serverSync';
-import { isRealChitId, normalizePhone10, purgePaymentsForSeat } from '../../../utils/seatKey';
+import { isRealChitId, normalizePhone10, purgePaymentsForSeat, getNextAvailableTicketForGroup, isTicketAllocatedInGroup, normalizeTicketKey } from '../../../utils/seatKey';
 
 const nowIsoString = () => new Date().toISOString();
 
@@ -303,8 +303,9 @@ export const CustomerList = () => {
         else if (s.includes('auc')) setAssignScheme('Auction');
         else setAssignScheme('Regular');
       }
-      const existingCount = Array.isArray(g.enrolledMembers) ? g.enrolledMembers.length : 0;
-      setAssignTicketNumber(`#0${existingCount + 1}`);
+      setAssignTicketNumber(
+        getNextAvailableTicketForGroup(g.id || g.code, g.name, g.enrolledMembers || [], { padZero: true })
+      );
     } else {
       const existingChit = customer.chits?.[0];
       setAssignGroup(existingChit?.groupName || existingChit?.groupId || '');
@@ -330,8 +331,9 @@ export const CustomerList = () => {
         else if (s.includes('auc')) setAssignScheme('Auction');
         else setAssignScheme('Regular');
       }
-      const existingCount = Array.isArray(matched.enrolledMembers) ? matched.enrolledMembers.length : 0;
-      setAssignTicketNumber(`#0${existingCount + 1}`);
+      setAssignTicketNumber(
+        getNextAvailableTicketForGroup(matched.id || matched.code, matched.name, matched.enrolledMembers || [], { padZero: true })
+      );
     }
   };
 
@@ -347,19 +349,19 @@ export const CustomerList = () => {
     const installmentNum = Number(assignInstallment) || (monthsNum > 0 ? Math.round(chitValNum / monthsNum) : 5000);
     const groupNameStr = assignGroup.trim();
     const finalCustName = editCustomerName.trim() || editingCustomer.name || editingCustomer.fullName;
-    const ticketNo = assignTicketNumber.trim() || `#0${(editingCustomer.chits?.length || 0) + 1}`;
-    const now = new Date();
-
     const matchedGroup = availableGroups.find((g: any) => g.id === groupNameStr || g.name === groupNameStr);
     const effectiveGroupId = matchedGroup?.id || groupNameStr.replace(/\s+/g, '-').toUpperCase();
     const effectiveGroupName = matchedGroup?.name || groupNameStr;
+    const ticketNo = assignTicketNumber.trim() || getNextAvailableTicketForGroup(effectiveGroupId, effectiveGroupName, matchedGroup?.enrolledMembers || [], { padZero: true });
+    const now = new Date();
 
-    // Check if customer is already enrolled with this ticket in this group
-    const alreadyEnrolled = Array.isArray(editingCustomer.chits) && editingCustomer.chits.some(
-      (ch: any) => (ch.groupId === effectiveGroupId || ch.groupName === effectiveGroupName) && String(ch.ticketNumber) === String(ticketNo)
+    // Prevent duplicate ticket number across ANY member in this group (or on same customer)
+    const dupOnSelf = Array.isArray(editingCustomer.chits) && editingCustomer.chits.some(
+      (ch: any) => (ch.groupId === effectiveGroupId || ch.groupName === effectiveGroupName) && normalizeTicketKey(ch.ticketNumber) === normalizeTicketKey(ticketNo)
     );
-    if (alreadyEnrolled) {
-      alert(`Customer is already enrolled in ${effectiveGroupName} with Ticket ${ticketNo}.`);
+    const dupInGroup = isTicketAllocatedInGroup(ticketNo, effectiveGroupId, effectiveGroupName, matchedGroup?.enrolledMembers || []);
+    if (dupOnSelf || dupInGroup) {
+      alert(`Ticket #${normalizeTicketKey(ticketNo)} is already allocated in ${effectiveGroupName}. Duplicate ticket numbers are not allowed.`);
       return;
     }
 
@@ -632,8 +634,12 @@ export const CustomerList = () => {
       );
 
       if (!alreadyEnrolled) {
-        const allTktNums = existingMembers.map((m: any) => Number(String(m.ticketNumber || '').replace(/[^0-9]/g, '')) || 0);
-        assignedTicket = `#0${(allTktNums.length > 0 ? Math.max(...allTktNums) : 0) + 1}`;
+        assignedTicket = getNextAvailableTicketForGroup(
+          targetGroup.id || targetGroup.code,
+          targetGroup.name,
+          existingMembers,
+          { padZero: true }
+        );
         approvedChitId = approvedChitId || `CHIT-${String(targetGroup.code || targetGroup.id || 'GRP').replace(/[^a-zA-Z0-9-]/g, '').slice(0, 12).toUpperCase()}-T${assignedTicket.replace(/^#+/, '')}-${Math.random().toString(36).substring(2, 6).toUpperCase()}`;
         const newMember = {
           id: approvedChitId,
