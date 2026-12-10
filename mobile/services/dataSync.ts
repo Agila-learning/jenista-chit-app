@@ -26,13 +26,13 @@ import {
 import { Platform } from 'react-native';
 
 const envPort = process.env.PORT || process.env.EXPO_PUBLIC_BACKEND_PORT || '3000';
-const PROD_API_URL = 'https://jenista-chits.onrender.com/api/v1';
+const PROD_API_URL = 'https://jenista-chit-app.onrender.com/api/v1';
 const customEnvUrl = process.env.EXPO_PUBLIC_API_URL;
 const LOCAL_DEV_IP = '192.168.1.39';
 
 let cachedBaseUrl: string | null = null;
 
-const fetchWithTimeout = async (url: string, options: RequestInit = {}, timeoutMs = 10000): Promise<Response> => {
+const fetchWithTimeout = async (url: string, options: RequestInit = {}, timeoutMs = 20000): Promise<Response> => {
   const controller = new AbortController();
   const id = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -119,47 +119,55 @@ export const customerBelongsToScheme = (
 };
 
 export const getActiveBaseUrl = async (): Promise<string> => {
-  // 1. User manual override
+  const isPrivateUrl = (u?: string) => Boolean(u && /^(https?:\/\/)?(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.|127\.0\.|localhost)/i.test(u));
+
+  // 1. User manual override (migrate away from deprecated jenista-chits.onrender.com host)
   try {
     const custom = await secureStorage.getItem('custom_api_base_url');
-    if (custom && custom.trim().startsWith('http')) {
+    if (custom && custom.trim().startsWith('http') && !custom.includes('jenista-chits.onrender.com')) {
       cachedBaseUrl = custom.trim();
       return cachedBaseUrl;
     }
   } catch {}
 
-  // 2. If running on Web, use localhost:3000 directly matching web app
+  // 2. If running on Web preview, match web client endpoint rules
   if (Platform.OS === 'web') {
-    return customEnvUrl || `http://localhost:${envPort}/api/v1`;
+    const isLocalHost = typeof window !== 'undefined' && window.location?.hostname === 'localhost';
+    if (isLocalHost) {
+      return `http://localhost:${envPort}/api/v1`;
+    }
+    return (!isPrivateUrl(customEnvUrl) && customEnvUrl ? customEnvUrl : PROD_API_URL).replace('jenista-chits.onrender.com', 'jenista-chit-app.onrender.com');
   }
 
   if (cachedBaseUrl) {
     return cachedBaseUrl;
   }
 
-  // 3. For native devices (Android APK, Standalone, Emulator), test candidate endpoints
+  // 3. In standalone release APKs, use the authoritative production cloud backend directly
   const isReleaseApk = typeof __DEV__ !== 'undefined' ? !__DEV__ : false;
-  const isPrivateUrl = (u?: string) => Boolean(u && /^(https?:\/\/)?(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.|127\.0\.|localhost)/i.test(u));
-  const candidates = (isReleaseApk
-    ? [
-        PROD_API_URL,
-        !isPrivateUrl(customEnvUrl) ? customEnvUrl : undefined,
-      ]
-    : [
-        `http://${LOCAL_DEV_IP}:${envPort}/api/v1`,
-        `http://10.0.2.2:${envPort}/api/v1`,
-        customEnvUrl,
-        `http://localhost:${envPort}/api/v1`,
-        PROD_API_URL,
-      ]
-  ).filter(Boolean) as string[];
+  if (isReleaseApk) {
+    const resolvedProd = !isPrivateUrl(customEnvUrl) && customEnvUrl && !customEnvUrl.includes('jenista-chits.onrender.com')
+      ? customEnvUrl
+      : PROD_API_URL;
+    cachedBaseUrl = resolvedProd;
+    return resolvedProd;
+  }
+
+  // 4. For Expo Go / development devices, prefer live production/configured URL so mobile & web share exact DB
+  const candidates = [
+    !isPrivateUrl(customEnvUrl) && customEnvUrl && !customEnvUrl.includes('jenista-chits.onrender.com') ? customEnvUrl : undefined,
+    PROD_API_URL,
+    `http://${LOCAL_DEV_IP}:${envPort}/api/v1`,
+    `http://10.0.2.2:${envPort}/api/v1`,
+    `http://localhost:${envPort}/api/v1`,
+  ].filter(Boolean) as string[];
 
   const uniqueCandidates = Array.from(new Set(candidates));
 
   for (const candidate of uniqueCandidates) {
     try {
       const controller = new AbortController();
-      const waitMs = candidate === PROD_API_URL ? (isReleaseApk ? 6000 : 4000) : 1500;
+      const waitMs = candidate.includes('jenista-chit-app.onrender.com') ? 15000 : 1500;
       const timeout = setTimeout(() => controller.abort(), waitMs);
       const healthUrl = `${candidate.replace(/\/api\/v1\/?$/, '')}/health`;
       const res = await fetch(healthUrl, {
@@ -173,7 +181,6 @@ export const getActiveBaseUrl = async (): Promise<string> => {
     } catch {}
   }
 
-  // Fallback safely to production cloud API for standalone APK reliability
   cachedBaseUrl = PROD_API_URL;
   return cachedBaseUrl;
 };
@@ -236,7 +243,7 @@ export const DataSyncManager = {
       const res = await fetchWithTimeout(
         `${baseUrl}/customers`,
         { headers: { 'Cache-Control': 'no-cache', Pragma: 'no-cache' } },
-        8000
+        20000
       );
       if (res.ok) {
         const json = await res.json();
@@ -279,17 +286,21 @@ export const DataSyncManager = {
         return l.id === (c.customerCode || c._id) || l.mongoId === c._id || (cPhone && lPhone && cPhone === lPhone);
       });
       const mongoChits = Array.isArray(c.chits) ? c.chits.map((ch: any) => ({ ...ch, syncedToMongo: true })) : [];
-      const localChits = Array.isArray(existing?.chits) ? existing.chits : [];
-      const mergedChits = [...mongoChits];
-      localChits.forEach((lCh: any) => {
-        if (lCh.syncedToMongo) return;
-        const dup = mergedChits.some((mCh: any) =>
-          (lCh.id && mCh.id && String(lCh.id) === String(mCh.id)) ||
-          (lCh.groupId && mCh.groupId === lCh.groupId && String(lCh.ticketNumber || '') === String(mCh.ticketNumber || ''))
-        );
-        if (!dup) mergedChits.push(lCh);
-      });
-      const chits = mergedChits;
+      const chits = mongoFetchOk
+        ? mongoChits
+        : (() => {
+            const localChits = Array.isArray(existing?.chits) ? existing.chits : [];
+            const merged = [...mongoChits];
+            localChits.forEach((lCh: any) => {
+              if (lCh.syncedToMongo) return;
+              const dup = merged.some((mCh: any) =>
+                (lCh.id && mCh.id && String(lCh.id) === String(mCh.id)) ||
+                (lCh.groupId && mCh.groupId === lCh.groupId && String(lCh.ticketNumber || '') === String(mCh.ticketNumber || ''))
+              );
+              if (!dup) merged.push(lCh);
+            });
+            return merged;
+          })();
 
       // Calculate total paid & pending from actual chits
       const chitPendingTotal = chits.reduce((acc: number, ch: any) => {
@@ -338,19 +349,17 @@ export const DataSyncManager = {
         };
     });
 
-    // Merge any locally added customers that haven't reached mongo yet
-    const unmergedLocal = localSaved.filter((loc) => {
-      // If customer has a mongoId or syncedToMongo and we got live MongoDB data, but mongoId is missing, it was deleted!
-      if ((loc.mongoId || loc.syncedToMongo) && mongoFetchOk && (!loc.mongoId || !mongoCustomers.some((m) => m._id === loc.mongoId))) {
-        return false;
-      }
-      const locPhone = String(loc.phone || loc.mobile || '').replace(/\D/g, '');
-      return !mappedMongo.some((m) =>
-        m.id === loc.id ||
-        (loc.mongoId && m.mongoId === loc.mongoId) ||
-        (locPhone && String(m.phone || m.mobile || '').replace(/\D/g, '') === locPhone)
-      );
-    });
+    // When backend MongoDB responds cleanly, treat it as the authoritative customer list (mirroring web app 1:1)
+    const unmergedLocal = mongoFetchOk
+      ? []
+      : localSaved.filter((loc) => {
+          const locPhone = String(loc.phone || loc.mobile || '').replace(/\D/g, '');
+          return !mappedMongo.some((m) =>
+            m.id === loc.id ||
+            (loc.mongoId && m.mongoId === loc.mongoId) ||
+            (locPhone && String(m.phone || m.mobile || '').replace(/\D/g, '') === locPhone)
+          );
+        });
 
     const deletedCustomerIds = await getDeletedCustomerIds();
     const cleanDigits = (p?: string) => (p || '').replace(/\D/g, '');
@@ -569,7 +578,7 @@ export const DataSyncManager = {
       const res = await fetchWithTimeout(
         `${baseUrl}/chit-groups`,
         { headers: { 'Cache-Control': 'no-cache', Pragma: 'no-cache' } },
-        8000
+        20000
       );
       if (res.ok) {
         const json = await res.json();
@@ -606,30 +615,25 @@ export const DataSyncManager = {
       console.warn('Backend fetch chit-groups error:', e);
     }
 
-    // 3. Add saved custom groups from local storage (prune groups deleted on MongoDB)
-    const groupSources = [
-      await secureStorage.getItem('mockChitGroups'),
-      await secureStorage.getItem('custom_chit_groups'),
-    ];
-    for (const src of groupSources) {
-      if (src) {
-        try {
-          const customGroups: any[] = JSON.parse(src);
-          if (Array.isArray(customGroups)) {
-            customGroups.forEach((cg) => {
-              if (backendGroupsFetched && (cg.mongoId || cg.syncedToMongo)) {
-                const nId = normalizeGroupName(cg.id);
-                const nName = normalizeGroupName(cg.name);
-                if (!mongoGroupKeySet.has(nId) && !mongoGroupKeySet.has(nName)) return;
-              }
-              registerOrMergeGroup(cg);
-            });
-          }
-        } catch {}
+    // 3. Add saved custom groups from local storage ONLY when backend is unreachable
+    if (!backendGroupsFetched) {
+      const groupSources = [
+        await secureStorage.getItem('mockChitGroups'),
+        await secureStorage.getItem('custom_chit_groups'),
+      ];
+      for (const src of groupSources) {
+        if (src) {
+          try {
+            const customGroups: any[] = JSON.parse(src);
+            if (Array.isArray(customGroups)) {
+              customGroups.forEach((cg) => registerOrMergeGroup(cg));
+            }
+          } catch {}
+        }
       }
     }
 
-    // 3b. Add groups discovered from chitGroupMemberships
+    // 3b. Add groups discovered from chitGroupMemberships (offline fallback only)
     let storedMemberships: any[] = [];
     try {
       const rawMem = await secureStorage.getItem('chitGroupMemberships');
@@ -637,19 +641,21 @@ export const DataSyncManager = {
         const mems = JSON.parse(rawMem);
         if (Array.isArray(mems)) {
           storedMemberships = mems;
-          mems.forEach((m: any) => {
-            const gId = String(m.groupId || m.groupName || '').trim();
-            const gName = String(m.groupName || m.groupId || gId).trim();
-            if (gId && !isMockGroup({ id: gId, name: gName })) {
-              registerOrMergeGroup({
-                id: gId,
-                name: gName,
-                type: m.scheme,
-                value: Number(m.chitValue || 100000),
-                duration: Number(m.duration || m.months || 20),
-              });
-            }
-          });
+          if (!backendGroupsFetched) {
+            mems.forEach((m: any) => {
+              const gId = String(m.groupId || m.groupName || '').trim();
+              const gName = String(m.groupName || m.groupId || gId).trim();
+              if (gId && !isMockGroup({ id: gId, name: gName })) {
+                registerOrMergeGroup({
+                  id: gId,
+                  name: gName,
+                  type: m.scheme,
+                  value: Number(m.chitValue || 100000),
+                  duration: Number(m.duration || m.months || 20),
+                });
+              }
+            });
+          }
         }
       }
     } catch {}
@@ -1092,13 +1098,15 @@ export const DataSyncManager = {
    */
   async getLedgerTransactions(): Promise<LedgerTransaction[]> {
     let mongoReceipts: any[] = [];
+    let mongoReceiptsOk = false;
     try {
       const baseUrl = await getActiveBaseUrl();
-      const res = await fetchWithTimeout(`${baseUrl}/receipts`, {}, 8000);
+      const res = await fetchWithTimeout(`${baseUrl}/receipts`, {}, 20000);
       if (res.ok) {
         const json = await res.json();
         if (json && Array.isArray(json.data)) {
           mongoReceipts = json.data;
+          mongoReceiptsOk = true;
         }
       }
     } catch (e) {
@@ -1166,7 +1174,7 @@ export const DataSyncManager = {
     const deletedGroupIds = await getDeletedGroupIds();
     const cleanDigits = (p?: string) => (p || '').replace(/\D/g, '');
 
-    const combined = [...mappedMongo, ...localLedger.filter((l) => !seenIds.has(l.id))]
+    const combined = [...mappedMongo, ...localLedger.filter((l: any) => !seenIds.has(l.id) && (!mongoReceiptsOk || l.syncedToMongo === false))]
       .filter((t) => {
         const tId = String(t.id || '').toLowerCase().trim();
         if (voidedSet.has(tId)) return false;
@@ -1539,7 +1547,7 @@ export const DataSyncManager = {
     try {
       const baseUrl = await getActiveBaseUrl();
       const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 3000);
+      const timeout = setTimeout(() => controller.abort(), 15000);
       const res = await fetch(`${baseUrl.replace('/api/v1', '')}/health`, {
         signal: controller.signal,
       });
@@ -1559,13 +1567,15 @@ export const DataSyncManager = {
    */
   async getPaymentRequests(): Promise<PaymentRequest[]> {
     let mongoReqs: any[] = [];
+    let mongoReqsOk = false;
     try {
       const baseUrl = await getActiveBaseUrl();
-      const res = await fetch(`${baseUrl}/payments/requests`);
+      const res = await fetchWithTimeout(`${baseUrl}/payments/requests`, {}, 20000);
       if (res.ok) {
         const json = await res.json();
         if (json && Array.isArray(json.data)) {
           mongoReqs = json.data;
+          mongoReqsOk = true;
         }
       }
     } catch (e) {
@@ -1624,7 +1634,7 @@ export const DataSyncManager = {
     const deletedIds = await getDeletedCustomerIds();
     const cleanDigits = (p?: string) => (p || '').replace(/\D/g, '');
     const seenIds = new Set(mappedMongo.map((m) => m.id));
-    const merged = [...mappedMongo, ...localReqs.filter((l) => !seenIds.has(l.id))].filter((r) => {
+    const merged = [...mappedMongo, ...localReqs.filter((l: any) => !seenIds.has(l.id) && (!mongoReqsOk || l.syncedToMongo === false))].filter((r) => {
       const rId = String(r.id || '').toLowerCase();
       const rCustId = String(r.customerId || '').toLowerCase();
       const rPhone = cleanDigits(r.customerMobile);
@@ -1752,13 +1762,15 @@ export const DataSyncManager = {
    */
   async getWithdrawalRequests(): Promise<any[]> {
     let mongoClaims: any[] = [];
+    let mongoClaimsOk = false;
     try {
       const baseUrl = await getActiveBaseUrl();
-      const res = await fetch(`${baseUrl}/payments/withdrawals`);
+      const res = await fetchWithTimeout(`${baseUrl}/payments/withdrawals`, {}, 20000);
       if (res.ok) {
         const json = await res.json();
         if (json && Array.isArray(json.data)) {
           mongoClaims = json.data;
+          mongoClaimsOk = true;
         }
       }
     } catch (e) {
@@ -1795,7 +1807,7 @@ export const DataSyncManager = {
 
     const deletedIds = await getDeletedCustomerIds();
     const seenIds = new Set(mappedMongo.map((m) => m.id));
-    const merged = [...mappedMongo, ...localClaims.filter((l) => !seenIds.has(l.id))];
+    const merged = [...mappedMongo, ...localClaims.filter((l: any) => !seenIds.has(l.id) && (!mongoClaimsOk || l.syncedToMongo === false))];
     const filtered = merged.filter((claim) => {
       const cId = String(claim.id || '').toLowerCase().trim();
       const custId = String(claim.customerId || '').toLowerCase().trim();

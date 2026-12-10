@@ -65,6 +65,36 @@ export const sendPushNotification = async (
   body: string,
   data?: Record<string, string>
 ) => {
+  const cleanToken = String(token || '').trim();
+  if (!cleanToken) return null;
+
+  // Support Expo Push tokens directly (works out-of-the-box for Expo/APK builds without FCM server key issues)
+  if (cleanToken.startsWith('ExponentPushToken[') || cleanToken.startsWith('ExpoPushToken[')) {
+    try {
+      const expoRes = await fetch('https://exp.host/--/api/v2/push/send', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: JSON.stringify({
+          to: cleanToken,
+          sound: 'default',
+          title,
+          body,
+          data: data || {},
+          priority: 'high',
+          channelId: 'default',
+        }),
+      });
+      const json = await expoRes.json().catch(() => null);
+      return json;
+    } catch (expoErr) {
+      console.warn('Expo push dispatch failed:', expoErr);
+      return null;
+    }
+  }
+
   const app = initFirebase();
   if (!app) {
     console.warn('Firebase not initialized; skipping push notification');
@@ -74,7 +104,7 @@ export const sendPushNotification = async (
   try {
     const messaging = getMessaging(app);
     const message: Message = {
-      token,
+      token: cleanToken,
       notification: {
         title,
         body,

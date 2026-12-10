@@ -72,6 +72,33 @@ export class NotificationController {
         publishedAt: new Date(),
       });
 
+      // Dispatch background push alerts to subscribed customer devices
+      Promise.resolve()
+        .then(async () => {
+          const tRole = String(targetRole || 'ALL').toUpperCase();
+          if (tRole === 'ALL' || tRole === 'CUSTOMERS' || tRole === 'CUSTOMER') {
+            const { Customer } = await import('../customers/customer.model');
+            const recipients = await Customer.find({
+              fcmToken: { $exists: true, $nin: ['', null] },
+            })
+              .select('fcmToken')
+              .limit(200)
+              .lean();
+            await Promise.allSettled(
+              recipients
+                .map((c: any) => c.fcmToken)
+                .filter(Boolean)
+                .map((tok: string) =>
+                  sendPushNotification(tok, title.trim(), content.trim(), {
+                    type: 'ANNOUNCEMENT',
+                    announcementId: announcement._id.toString(),
+                  })
+                )
+            );
+          }
+        })
+        .catch(() => {});
+
       res.status(201).json({
         success: true,
         data: {
@@ -186,6 +213,54 @@ export class NotificationController {
         },
         { upsert: true, new: true }
       );
+
+      // Dispatch remote push notifications so recipients are alerted even when app is closed
+      Promise.resolve()
+        .then(async () => {
+          const { Customer } = await import('../customers/customer.model');
+          const tRole = String(targetRole || 'ALL').toUpperCase();
+          const tUser = String(targetUserId || metadata?.customerId || '').trim();
+          const pushData = {
+            type: String(type || 'SYSTEM'),
+            notifId,
+          };
+
+          if (tUser) {
+            const isObj = /^[0-9a-fA-F]{24}$/.test(tUser);
+            const digits = tUser.replace(/\D/g, '').slice(-10);
+            const targetCustomers = await Customer.find({
+              fcmToken: { $exists: true, $nin: ['', null] },
+              $or: [
+                { customerCode: tUser },
+                { phone: tUser },
+                ...(digits.length === 10 ? [{ phone: { $regex: `${digits}$` } }] : []),
+                ...(isObj ? [{ _id: tUser }] : []),
+              ],
+            })
+              .select('fcmToken')
+              .lean();
+            await Promise.allSettled(
+              targetCustomers
+                .map((c: any) => c.fcmToken)
+                .filter(Boolean)
+                .map((tok: string) => sendPushNotification(tok, title.trim(), message.trim(), pushData))
+            );
+          } else if (tRole === 'ALL' || tRole === 'CUSTOMER') {
+            const recipients = await Customer.find({
+              fcmToken: { $exists: true, $nin: ['', null] },
+            })
+              .select('fcmToken')
+              .limit(200)
+              .lean();
+            await Promise.allSettled(
+              recipients
+                .map((c: any) => c.fcmToken)
+                .filter(Boolean)
+                .map((tok: string) => sendPushNotification(tok, title.trim(), message.trim(), pushData))
+            );
+          }
+        })
+        .catch(() => {});
 
       res.status(201).json({ success: true, data: created });
     } catch (error) {

@@ -26,56 +26,7 @@ export interface ChitStory {
   gradient: string[];
 }
 
-const DEFAULT_STORIES: ChitStory[] = [
-  {
-    id: 'STORY-001',
-    title: 'JJ F 2 T Auction Results',
-    caption: 'November Auction successfully conducted! Winning prized payout ₹1,82,500 disbursed to member ticket #14 with ₹425 dividend per subscriber.',
-    category: 'AUCTION_RESULT',
-    authorRole: 'ADMIN',
-    authorName: 'Admin Foreman',
-    createdAt: new Date(Date.now() - 3600000 * 2).toISOString(),
-    expiresAt: new Date(Date.now() + 3600000 * 22).toISOString(),
-    viewCount: 42,
-    gradient: ['#7952D6', '#2563EB'],
-  },
-  {
-    id: 'STORY-002',
-    title: 'New Fixed Plan Launch',
-    caption: 'Registration is now open for ₹5 Lakh Fixed Scheme (25 Months). Guaranteed milestone payouts starting month 2!',
-    category: 'NEW_SCHEME',
-    authorRole: 'ADMIN',
-    authorName: 'Jenista Chit Funds',
-    createdAt: new Date(Date.now() - 3600000 * 5).toISOString(),
-    expiresAt: new Date(Date.now() + 3600000 * 19).toISOString(),
-    viewCount: 68,
-    gradient: ['#D7A928', '#102B63'],
-  },
-  {
-    id: 'STORY-003',
-    title: 'Festival Dividend Credit',
-    caption: 'Special 1% festive bonus dividend credited to all subscribers who cleared their monthly installments before the 10th.',
-    category: 'DIVIDEND',
-    authorRole: 'ADMIN',
-    authorName: 'Accounts Desk',
-    createdAt: new Date(Date.now() - 3600000 * 8).toISOString(),
-    expiresAt: new Date(Date.now() + 3600000 * 16).toISOString(),
-    viewCount: 95,
-    gradient: ['#18A875', '#059669'],
-  },
-  {
-    id: 'STORY-004',
-    title: 'Important Due Date Reminder',
-    caption: 'Installment due date is the 15th of every month. Pay via UPI, NetBanking or Field Executive to avoid late fee penalties.',
-    category: 'NOTICE',
-    authorRole: 'ADMIN',
-    authorName: 'Jenista Official',
-    createdAt: new Date(Date.now() - 3600000 * 12).toISOString(),
-    expiresAt: new Date(Date.now() + 3600000 * 12).toISOString(),
-    viewCount: 114,
-    gradient: ['#DC2626', '#EA580C'],
-  },
-];
+const LEGACY_DUMMY_STORY_IDS = new Set(['STORY-001', 'STORY-002', 'STORY-003', 'STORY-004']);
 
 type StoryListener = () => void;
 const storyListeners = new Set<StoryListener>();
@@ -100,6 +51,32 @@ export const StoriesManager = {
    * Get all active stories (from backend or local storage)
    */
   async getStories(): Promise<ChitStory[]> {
+    const sanitizeStories = (list: any[]): ChitStory[] => {
+      const nowMs = Date.now();
+      return list
+        .filter((s: any) => {
+          if (!s || !s.id) return false;
+          if (LEGACY_DUMMY_STORY_IDS.has(String(s.id))) return false;
+          if (s.expiresAt && new Date(s.expiresAt).getTime() <= nowMs) return false;
+          return true;
+        })
+        .map((s: any) => {
+          const viewersList: StoryViewer[] = Array.isArray(s.viewersList) ? s.viewersList : [];
+          const viewedBy: string[] = Array.isArray(s.viewedBy)
+            ? s.viewedBy
+            : Array.isArray(s.viewers)
+              ? s.viewers
+              : [];
+          const realViewCount = viewersList.length > 0 ? viewersList.length : viewedBy.length;
+          return {
+            ...s,
+            viewersList,
+            viewedBy,
+            viewCount: realViewCount,
+          };
+        });
+    };
+
     try {
       const baseUrl = await getActiveBaseUrl();
       let res = await fetch(`${baseUrl}/stories`).catch(() => null);
@@ -108,9 +85,10 @@ export const StoriesManager = {
       }
       if (res && res.ok) {
         const json = await res.json();
-        if (json && Array.isArray(json.data) && json.data.length > 0) {
-          await secureStorage.setItem('chit_stories', JSON.stringify(json.data));
-          return json.data;
+        if (json && Array.isArray(json.data)) {
+          const cleaned = sanitizeStories(json.data);
+          await secureStorage.setItem('chit_stories', JSON.stringify(cleaned));
+          return cleaned;
         }
       }
     } catch {}
@@ -119,14 +97,17 @@ export const StoriesManager = {
       const cached = await secureStorage.getItem('chit_stories');
       if (cached) {
         const parsed: ChitStory[] = JSON.parse(cached);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          return parsed;
+        if (Array.isArray(parsed)) {
+          const cleaned = sanitizeStories(parsed);
+          if (cleaned.length !== parsed.length) {
+            await secureStorage.setItem('chit_stories', JSON.stringify(cleaned));
+          }
+          return cleaned;
         }
       }
-      await secureStorage.setItem('chit_stories', JSON.stringify(DEFAULT_STORIES));
-      return DEFAULT_STORIES;
+      return [];
     } catch {
-      return DEFAULT_STORIES;
+      return [];
     }
   },
 

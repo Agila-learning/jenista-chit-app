@@ -2,6 +2,8 @@ import React, { createContext, useContext, useState, useEffect } from 'react';
 import { AuthUser, UserRole } from '../types';
 import { secureStorage } from '../services/storage';
 import { apiClient } from '../services/api';
+import { PushNotificationService } from '../services/pushNotifications';
+import { MobileNotificationsManager } from '../services/notificationsData';
 
 interface AuthContextType {
   user: AuthUser | null;
@@ -41,6 +43,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     bootstrapAsync();
   }, []);
+
+  useEffect(() => {
+    if (!user?.id) return;
+    PushNotificationService.registerForPushNotifications(
+      user.id,
+      user.phone || user.mobile,
+      user.role
+    ).catch(() => {});
+    MobileNotificationsManager.startRealtimeSync();
+  }, [user?.id, user?.phone, user?.mobile, user?.role]);
 
   const loginAsAdminOrStaff = async (identifier: string, pass: string): Promise<void> => {
     const cleanId = identifier.trim().toLowerCase();

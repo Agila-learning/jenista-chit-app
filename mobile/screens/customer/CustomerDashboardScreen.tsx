@@ -93,6 +93,7 @@ export const CustomerDashboardScreen: React.FC<{ navigation: any }> = ({ navigat
   const [selectedRegularCat, setSelectedRegularCat] = useState<number>(100000);
   const [selectedFixedCat, setSelectedFixedCat] = useState<number>(100000);
   const [selectedAuctionCat, setSelectedAuctionCat] = useState<number>(100000);
+  const [storiesCount, setStoriesCount] = useState<number>(0);
 
   const getGroupDetails = (groupId?: string, groupName?: string) => {
     const cleanId = String(groupId || '').toLowerCase().trim();
@@ -597,19 +598,21 @@ export const CustomerDashboardScreen: React.FC<{ navigation: any }> = ({ navigat
           </View>
         </View>
 
-        {/* 1.1 Jenista Chits Stories Tray (Where customer sees admin posted stories) */}
-        <View style={styles.storiesContainerSection}>
-          <View style={styles.storiesSectionHeader}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-              <Ionicons name="sparkles" size={14} color="#D7A928" />
-              <Text style={styles.storiesSectionTitle}>JENISTA CHITS STORIES</Text>
+        {/* 1.1 Jenista Chits Stories Tray (Only visible when real stories exist) */}
+        <View style={storiesCount > 0 ? styles.storiesContainerSection : { height: 0, overflow: 'hidden', opacity: 0 }}>
+          {storiesCount > 0 && (
+            <View style={styles.storiesSectionHeader}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                <Ionicons name="sparkles" size={14} color="#D7A928" />
+                <Text style={styles.storiesSectionTitle}>JENISTA CHITS STORIES</Text>
+              </View>
+              <View style={styles.storiesLiveBadge}>
+                <View style={styles.storiesLiveDot} />
+                <Text style={styles.storiesLiveText}>UPDATES</Text>
+              </View>
             </View>
-            <View style={styles.storiesLiveBadge}>
-              <View style={styles.storiesLiveDot} />
-              <Text style={styles.storiesLiveText}>UPDATES</Text>
-            </View>
-          </View>
-          <JenistaStoriesTray navigation={navigation} />
+          )}
+          <JenistaStoriesTray navigation={navigation} onStoriesCountChange={setStoriesCount} />
         </View>
 
         {/* 4-Stat Metric Cards Grid (Screenshot 2 Match) */}

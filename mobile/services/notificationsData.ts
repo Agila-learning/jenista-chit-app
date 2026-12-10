@@ -2,6 +2,7 @@ import { Platform, Vibration } from 'react-native';
 import { secureStorage } from './storage';
 import { getActiveBaseUrl } from './dataSync';
 import { isCustomerOrLeadDeleted, cascadeDeleteLeadMobile } from './cascadeDeleteMobile';
+import { PushNotificationService } from './pushNotifications';
 
 export interface SystemNotification {
   id: string;
@@ -119,101 +120,66 @@ export const playNotificationChime = (): void => {
   }
 };
 
-const DEFAULT_ANNOUNCEMENTS: Announcement[] = [
-  {
-    id: 'ANN-001',
-    title: 'Diwali Festival 1% Dividend Bonus 2026',
-    category: 'FESTIVAL_OFFER',
-    content: 'All active chit subscribers paying their October/November installments before the 10th will receive a 1% additional festive dividend credit.',
-    publishedAt: new Date(Date.now() - 3600000 * 24).toISOString(),
-    author: 'Jenista Admin Desk',
-    targetRole: 'ALL',
-    pinned: true,
-    priority: 'HIGH'
-  },
-  {
-    id: 'ANN-002',
-    title: 'New ₹25 Lakh High-Value Chit Group Launching',
-    category: 'GENERAL',
-    content: 'Registration is now open for our new 50-month business growth chit group (HV-50M-25L). Contact your branch manager for enrollment.',
-    publishedAt: new Date(Date.now() - 3600000 * 48).toISOString(),
-    author: 'Chief Foreman',
-    targetRole: 'ALL',
-    pinned: false,
-    priority: 'NORMAL'
-  },
-  {
-    id: 'ANN-003',
-    title: 'Monthly Auction Draw Schedule Announced',
-    category: 'AUCTION_RESULT',
-    content: 'Monthly auctions for all active groups will be conducted at 11:00 AM on the 10th of this month at Head Office and broadcast live.',
-    publishedAt: new Date(Date.now() - 3600000 * 72).toISOString(),
-    author: 'Auction Supervisory Board',
-    targetRole: 'ALL',
-    pinned: false,
-    priority: 'NORMAL'
-  }
-];
+const DEFAULT_ANNOUNCEMENTS: Announcement[] = [];
 
-const DEFAULT_NOTIFICATIONS: SystemNotification[] = [
-  {
-    id: 'NOTIF-INIT-1',
-    type: 'ANNOUNCEMENT',
-    title: 'Diwali Festival Dividend Bonus 2026',
-    message: 'Special 1% festive dividend credit for all active subscribers paying on or before the 10th.',
-    timestamp: new Date().toISOString(),
-    isRead: false,
-    targetRole: 'ALL'
-  },
-  {
-    id: 'NOTIF-INIT-2',
-    type: 'PAYMENT_APPROVED',
-    title: 'Welcome to Jenista Chit Funds',
-    message: 'Your chit account is active and verified under the Chit Funds Act, 1982.',
-    timestamp: new Date(Date.now() - 3600000 * 12).toISOString(),
-    isRead: false,
-    targetRole: 'ALL'
-  }
-];
+const DEFAULT_NOTIFICATIONS: SystemNotification[] = [];
 
+const DUMMY_NOTIFICATION_IDS = new Set(['NOTIF-INIT-1', 'NOTIF-INIT-2', 'NOTIF-101', 'NOTIF-102']);
 let lastKnownNotificationIds = new Set<string>();
 let isPollerActive = false;
+let hasCompletedInitialNotifSync = false;
 
 export const MobileNotificationsManager = {
   async syncNotificationsFromBackend(): Promise<SystemNotification[]> {
     try {
       const baseUrl = await getActiveBaseUrl();
-      const res = await fetch(`${baseUrl}/notifications`);
+      const controller = new AbortController();
+      const t = setTimeout(() => controller.abort(), 15000);
+      const res = await fetch(`${baseUrl}/notifications`, { signal: controller.signal });
+      clearTimeout(t);
       if (res.ok) {
         const json = await res.json();
         if (json && Array.isArray(json.data)) {
-          const backendList: SystemNotification[] = json.data;
-          const local = await this.getLocalNotifications();
+          const backendList: SystemNotification[] = json.data.filter(
+            (n: any) => n && n.id && !DUMMY_NOTIFICATION_IDS.has(String(n.id))
+          );
 
-          // Merge by ID keeping newest timestamp
-          const map = new Map<string, SystemNotification>();
-          local.forEach((n) => map.set(n.id, n));
+          let storedUser: { id?: string; role?: string } | null = null;
+          try {
+            const rawUser = await secureStorage.getItem('auth_user');
+            if (rawUser) storedUser = JSON.parse(rawUser);
+          } catch {}
 
-          let hasNewIncoming = false;
+          const newlyIncoming: SystemNotification[] = [];
           backendList.forEach((bn) => {
-            if (!lastKnownNotificationIds.has(bn.id) && !bn.isRead) {
-              hasNewIncoming = true;
+            if (hasCompletedInitialNotifSync && !lastKnownNotificationIds.has(bn.id) && !bn.isRead) {
+              const matchesUser =
+                bn.targetRole === 'ALL' ||
+                (storedUser?.role && bn.targetRole === storedUser.role) ||
+                (storedUser?.id && (bn.targetUserId === storedUser.id || bn.metadata?.customerId === storedUser.id));
+              if (matchesUser) newlyIncoming.push(bn);
             }
             lastKnownNotificationIds.add(bn.id);
-            map.set(bn.id, bn);
           });
+          hasCompletedInitialNotifSync = true;
 
-          const merged = Array.from(map.values()).sort(
+          const sorted = [...backendList].sort(
             (a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
           );
 
-          await secureStorage.setItem('mobile_system_notifications', JSON.stringify(merged));
+          await secureStorage.setItem('mobile_system_notifications', JSON.stringify(sorted));
 
-          if (hasNewIncoming) {
+          if (newlyIncoming.length > 0) {
             playNotificationChime();
+            newlyIncoming.slice(0, 3).forEach((bn) => {
+              PushNotificationService.triggerLocalNotification(bn.title, bn.message, {
+                notifId: bn.id,
+                type: bn.type,
+              }).catch(() => {});
+            });
           }
           notifyNotificationSubscribers();
-          return merged;
+          return sorted;
         }
       }
     } catch {}
@@ -224,9 +190,11 @@ export const MobileNotificationsManager = {
     try {
       const raw = await secureStorage.getItem('mobile_system_notifications');
       if (raw) {
-        return JSON.parse(raw);
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          return parsed.filter((n: any) => n && n.id && !DUMMY_NOTIFICATION_IDS.has(String(n.id)));
+        }
       }
-      await secureStorage.setItem('mobile_system_notifications', JSON.stringify(DEFAULT_NOTIFICATIONS));
       return DEFAULT_NOTIFICATIONS;
     } catch {
       return DEFAULT_NOTIFICATIONS;
@@ -343,10 +311,13 @@ export const MobileNotificationsManager = {
   async getAnnouncements(): Promise<Announcement[]> {
     try {
       const baseUrl = await getActiveBaseUrl();
-      const res = await fetch(`${baseUrl}/notifications/announcements`);
+      const controller = new AbortController();
+      const t = setTimeout(() => controller.abort(), 15000);
+      const res = await fetch(`${baseUrl}/notifications/announcements`, { signal: controller.signal });
+      clearTimeout(t);
       if (res.ok) {
         const json = await res.json();
-        if (json && Array.isArray(json.data) && json.data.length > 0) {
+        if (json && Array.isArray(json.data)) {
           await secureStorage.setItem('mobile_announcements', JSON.stringify(json.data));
           return json.data;
         }
@@ -356,9 +327,9 @@ export const MobileNotificationsManager = {
     try {
       const raw = await secureStorage.getItem('mobile_announcements');
       if (raw) {
-        return JSON.parse(raw);
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed;
       }
-      await secureStorage.setItem('mobile_announcements', JSON.stringify(DEFAULT_ANNOUNCEMENTS));
       return DEFAULT_ANNOUNCEMENTS;
     } catch {
       return DEFAULT_ANNOUNCEMENTS;
@@ -374,6 +345,16 @@ export const MobileNotificationsManager = {
     };
     const updated = [newAnn, ...current];
     await secureStorage.setItem('mobile_announcements', JSON.stringify(updated));
+
+    // Persist announcement on backend (which also dispatches background push alerts)
+    try {
+      const baseUrl = await getActiveBaseUrl();
+      fetch(`${baseUrl}/notifications/announcements`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(newAnn),
+      }).catch(() => {});
+    } catch {}
     
     // Also dispatch notification to everyone
     await this.addNotification({

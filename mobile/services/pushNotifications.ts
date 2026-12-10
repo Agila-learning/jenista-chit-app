@@ -21,7 +21,7 @@ export class PushNotificationService {
   /**
    * Initialize push notification channel, request permissions, and register token
    */
-  static async registerForPushNotifications(userId?: string): Promise<string | null> {
+  static async registerForPushNotifications(userId?: string, phone?: string, role?: string): Promise<string | null> {
     try {
       // 1. Android notification channel configuration
       if (Platform.OS === 'android') {
@@ -51,32 +51,51 @@ export class PushNotificationService {
         return null;
       }
 
-      // 3. Get device push token (FCM token on Android)
+      // 3. Get native FCM device push token, plus Expo push token fallback with EAS projectId
       let token: string | null = null;
+      let expoToken: string | null = null;
       try {
         const deviceTokenResult = await Notifications.getDevicePushTokenAsync();
-        token = deviceTokenResult.data;
-      } catch (err) {
-        // Fallback to Expo push token
-        try {
-          const expoTokenResult = await Notifications.getExpoPushTokenAsync();
-          token = expoTokenResult.data;
-        } catch {}
-      }
+        if (deviceTokenResult?.data) {
+          token = String(deviceTokenResult.data);
+        }
+      } catch {}
 
-      if (!token) return null;
+      try {
+        const expoTokenResult = await Notifications.getExpoPushTokenAsync({
+          projectId: '2991a034-1521-4a60-8e01-b2e84dfd791d',
+        });
+        if (expoTokenResult?.data) {
+          expoToken = String(expoTokenResult.data);
+        }
+      } catch {}
+
+      const effectiveToken = token || expoToken;
+      if (!effectiveToken) return null;
 
       // 4. Save token in local storage
-      await secureStorage.setItem('fcm_push_token', token);
+      await secureStorage.setItem('fcm_push_token', effectiveToken);
+      if (expoToken) {
+        await secureStorage.setItem('expo_push_token', expoToken);
+      }
 
-      // 5. Register with backend if user ID is known
-      if (userId) {
+      // 5. Register with backend whenever user identity is known
+      const cleanId = userId ? String(userId).trim() : '';
+      const cleanPhone = phone ? String(phone).replace(/\D/g, '').slice(-10) : '';
+      if (cleanId || cleanPhone) {
         try {
           const baseUrl = await getActiveBaseUrl();
           await fetch(`${baseUrl}/customers/fcm-token`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ userId, fcmToken: token, platform: Platform.OS }),
+            body: JSON.stringify({
+              userId: cleanId || undefined,
+              phone: cleanPhone || undefined,
+              role: role || undefined,
+              fcmToken: effectiveToken,
+              expoPushToken: expoToken || undefined,
+              platform: Platform.OS,
+            }),
           });
         } catch (e) {
           console.warn('Failed to upload FCM token to backend:', e);
@@ -84,7 +103,7 @@ export class PushNotificationService {
       }
 
       this.isInitialized = true;
-      return token;
+      return effectiveToken;
     } catch (error) {
       console.warn('PushNotificationService registration error:', error);
       return null;

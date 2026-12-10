@@ -3,63 +3,6 @@ import mongoose from 'mongoose';
 import { ChatMessage, StoryModel } from './chat.model';
 import { Customer } from '../customers/customer.model';
 
-const DEFAULT_SEED_STORIES: Array<{
-  customId: string;
-  authorId: string;
-  authorName: string;
-  authorRole: 'ADMIN' | 'SUPER_ADMIN';
-  category: 'AUCTION_RESULT' | 'NEW_SCHEME' | 'DIVIDEND' | 'NOTICE' | 'CELEBRATION';
-  title: string;
-  caption: string;
-  gradient: string[];
-  viewCount: number;
-}> = [
-  {
-    customId: 'STORY-001',
-    authorId: 'admin',
-    authorName: 'Admin Foreman',
-    authorRole: 'ADMIN',
-    category: 'AUCTION_RESULT',
-    title: 'JJ F 2 T Auction Results',
-    caption: 'November Auction successfully conducted! Winning prized payout ₹1,82,500 disbursed to member ticket #14 with ₹425 dividend per subscriber.',
-    gradient: ['#7952D6', '#2563EB'],
-    viewCount: 42,
-  },
-  {
-    customId: 'STORY-002',
-    authorId: 'admin',
-    authorName: 'Jenista Chit Funds',
-    authorRole: 'ADMIN',
-    category: 'NEW_SCHEME',
-    title: 'New Fixed Plan Launch',
-    caption: 'Registration is now open for ₹5 Lakh Fixed Scheme (25 Months). Guaranteed milestone payouts starting month 2!',
-    gradient: ['#D7A928', '#102B63'],
-    viewCount: 68,
-  },
-  {
-    customId: 'STORY-003',
-    authorId: 'admin',
-    authorName: 'Accounts Desk',
-    authorRole: 'ADMIN',
-    category: 'DIVIDEND',
-    title: 'Festival Dividend Credit',
-    caption: 'Special 1% festive bonus dividend credited to all subscribers who cleared their monthly installments before the 10th.',
-    gradient: ['#18A875', '#059669'],
-    viewCount: 95,
-  },
-  {
-    customId: 'STORY-004',
-    authorId: 'admin',
-    authorName: 'Jenista Official',
-    authorRole: 'ADMIN',
-    category: 'NOTICE',
-    title: 'Important Due Date Reminder',
-    caption: 'Installment due date is the 15th of every month. Pay via UPI, NetBanking or Field Executive to avoid late fee penalties.',
-    gradient: ['#DC2626', '#EA580C'],
-    viewCount: 114,
-  },
-];
-
 async function findStorySafe(id: string) {
   if (!id) return null;
   try {
@@ -72,17 +15,6 @@ async function findStorySafe(id: string) {
     // 2. Try finding by customId
     const byCustom = await StoryModel.findOne({ customId: id });
     if (byCustom) return byCustom;
-
-    // 3. If seed story, create it in MongoDB on demand
-    const seed = DEFAULT_SEED_STORIES.find((s) => s.customId === id);
-    if (seed) {
-      return await StoryModel.create({
-        ...seed,
-        expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
-        viewers: [],
-        viewersList: [],
-      });
-    }
   } catch (err) {
     console.warn('findStorySafe error for id:', id, err);
   }
@@ -324,43 +256,36 @@ export class ChatController {
    */
   static async getStories(req: Request, res: Response, next: NextFunction) {
     try {
-      // Auto-seed default official stories if database has no stories yet
-      const count = await StoryModel.countDocuments();
-      if (count === 0) {
-        await Promise.all(
-          DEFAULT_SEED_STORIES.map((s) =>
-            StoryModel.create({
-              ...s,
-              expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
-              viewers: [],
-              viewersList: [],
-            }).catch(() => null)
-          )
-        );
-      }
-
       const now = new Date();
-      const stories = await StoryModel.find({ expiresAt: { $gt: now } })
+      const stories = await StoryModel.find({
+        expiresAt: { $gt: now },
+        customId: { $nin: ['STORY-001', 'STORY-002', 'STORY-003', 'STORY-004'] },
+      })
         .sort({ createdAt: -1 })
         .lean();
 
-      const mapped = stories.map((s: any) => ({
-        id: s.customId || s._id.toString(),
-        mongoId: s._id.toString(),
-        authorId: s.authorId,
-        authorName: s.authorName,
-        authorRole: s.authorRole,
-        category: s.category,
-        title: s.title,
-        caption: s.caption,
-        mediaUrl: s.mediaUrl,
-        viewCount: s.viewCount || (s.viewersList ? s.viewersList.length : s.viewers ? s.viewers.length : 0),
-        viewers: s.viewers || [],
-        viewersList: s.viewersList || [],
-        gradient: s.gradient && s.gradient.length > 0 ? s.gradient : ['#7952D6', '#2563EB'],
-        createdAt: s.createdAt,
-        expiresAt: s.expiresAt,
-      }));
+      const mapped = stories.map((s: any) => {
+        const viewersList = Array.isArray(s.viewersList) ? s.viewersList : [];
+        const viewers = Array.isArray(s.viewers) ? s.viewers : [];
+        const realViewCount = viewersList.length > 0 ? viewersList.length : viewers.length;
+        return {
+          id: s.customId || s._id.toString(),
+          mongoId: s._id.toString(),
+          authorId: s.authorId,
+          authorName: s.authorName,
+          authorRole: s.authorRole,
+          category: s.category,
+          title: s.title,
+          caption: s.caption,
+          mediaUrl: s.mediaUrl,
+          viewCount: realViewCount,
+          viewers,
+          viewersList,
+          gradient: s.gradient && s.gradient.length > 0 ? s.gradient : ['#7952D6', '#2563EB'],
+          createdAt: s.createdAt,
+          expiresAt: s.expiresAt,
+        };
+      });
 
       res.status(200).json({ success: true, data: mapped });
     } catch (error) {

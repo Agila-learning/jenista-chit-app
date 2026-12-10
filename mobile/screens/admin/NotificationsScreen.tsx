@@ -20,6 +20,7 @@ import {
   MobileNotificationsManager,
   SystemNotification,
   Announcement,
+  subscribeToNotifications,
 } from '../../services/notificationsData';
 
 export const NotificationsScreen: React.FC<{ navigation: any }> = ({ navigation }) => {
@@ -39,8 +40,11 @@ export const NotificationsScreen: React.FC<{ navigation: any }> = ({ navigation 
 
   const isAdmin = user?.role === 'ADMIN' || user?.role === 'SUPER_ADMIN';
 
-  const loadData = async () => {
+  const loadData = async (forceBackendSync = false) => {
     try {
+      if (forceBackendSync) {
+        await MobileNotificationsManager.syncNotificationsFromBackend().catch(() => {});
+      }
       const [notifs, anns] = await Promise.all([
         MobileNotificationsManager.getNotificationsForUser(user?.id, user?.role),
         MobileNotificationsManager.getAnnouncements(),
@@ -55,12 +59,16 @@ export const NotificationsScreen: React.FC<{ navigation: any }> = ({ navigation 
   };
 
   useEffect(() => {
-    loadData();
-  }, []);
+    loadData(true);
+    const unsub = subscribeToNotifications(() => {
+      loadData(false);
+    });
+    return () => unsub();
+  }, [user?.id, user?.role]);
 
   const onRefresh = () => {
     setRefreshing(true);
-    loadData();
+    loadData(true);
   };
 
   const handleMarkAllRead = async () => {

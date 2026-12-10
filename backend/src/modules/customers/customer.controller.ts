@@ -400,8 +400,9 @@ export class CustomerController {
 
   static async registerFcmToken(req: Request, res: Response, next: NextFunction) {
     try {
-      const { userId, phone, fcmToken } = req.body;
-      if (!fcmToken) {
+      const { userId, phone, fcmToken, expoPushToken } = req.body;
+      const effectiveToken = String(fcmToken || expoPushToken || '').trim();
+      if (!effectiveToken) {
         res.status(400).json({ success: false, message: 'fcmToken is required' });
         return;
       }
@@ -412,10 +413,16 @@ export class CustomerController {
         orConditions.push({ customerCode: userId });
         orConditions.push({ phone: userId });
       }
-      if (phone) orConditions.push({ phone });
+      const cleanPhone = String(phone || '').replace(/\D/g, '').slice(-10);
+      if (cleanPhone.length === 10) {
+        orConditions.push({ phone: cleanPhone });
+        orConditions.push({ phone: { $regex: `${cleanPhone}$` } });
+      } else if (phone) {
+        orConditions.push({ phone });
+      }
 
       if (orConditions.length > 0) {
-        await Customer.updateMany({ $or: orConditions }, { $set: { fcmToken } });
+        await Customer.updateMany({ $or: orConditions }, { $set: { fcmToken: effectiveToken } });
       }
       res.status(200).json({ success: true, message: 'FCM token registered successfully' });
     } catch (error) {

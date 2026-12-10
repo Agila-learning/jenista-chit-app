@@ -19,7 +19,10 @@ import { ChitStory, StoryViewer, StoriesManager, subscribeToStories } from '../.
 
 const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = Dimensions.get('window');
 
-export const InstagramStoriesTray: React.FC<{ navigation?: any }> = ({ navigation }) => {
+export const InstagramStoriesTray: React.FC<{
+  navigation?: any;
+  onStoriesCountChange?: (count: number) => void;
+}> = ({ navigation, onStoriesCountChange }) => {
   const { user } = useAuth();
   const isAdmin = user?.role === 'SUPER_ADMIN' || user?.role === 'ADMIN';
 
@@ -46,6 +49,7 @@ export const InstagramStoriesTray: React.FC<{ navigation?: any }> = ({ navigatio
     try {
       const data = await StoriesManager.getStories();
       setStories(data);
+      if (onStoriesCountChange) onStoriesCountChange(data.length);
     } catch {}
   };
 
@@ -183,6 +187,10 @@ export const InstagramStoriesTray: React.FC<{ navigation?: any }> = ({ navigatio
         return 'ANNOUNCEMENT';
     }
   };
+
+  if (!isAdmin && stories.length === 0) {
+    return null;
+  }
 
   return (
     <View style={styles.container}>
@@ -344,7 +352,7 @@ export const InstagramStoriesTray: React.FC<{ navigation?: any }> = ({ navigatio
                   >
                     <Ionicons name="eye" size={13} color="#FFFFFF" />
                     <Text style={styles.viewersPillText}>
-                      {stories[selectedStoryIndex].viewCount || 1} Views
+                      {stories[selectedStoryIndex].viewCount ?? 0} {(stories[selectedStoryIndex].viewCount ?? 0) === 1 ? 'View' : 'Views'}
                     </Text>
                     <Ionicons name="chevron-forward" size={11} color="rgba(255,255,255,0.7)" style={{ marginLeft: 2 }} />
                   </TouchableOpacity>
