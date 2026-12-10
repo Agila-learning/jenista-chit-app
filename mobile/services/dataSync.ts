@@ -231,11 +231,50 @@ const DEFAULT_COMPANY_BANKS = [
   },
 ];
 
+const SYNC_CACHE_TTL_MS = 30000;
+const syncMemoryCache: Record<string, { data: any; ts: number }> = {};
+const syncInFlight: Record<string, Promise<any> | undefined> = {};
+
+const clearDataSyncCaches = (keys?: string[]) => {
+  if (!keys) {
+    Object.keys(syncMemoryCache).forEach((k) => delete syncMemoryCache[k]);
+    return;
+  }
+  keys.forEach((k) => delete syncMemoryCache[k]);
+};
+
+const withSyncCache = <T>(key: string, forceRefresh: boolean, loader: () => Promise<T>): Promise<T> => {
+  const now = Date.now();
+  if (!forceRefresh) {
+    const cached = syncMemoryCache[key];
+    if (cached && now - cached.ts < SYNC_CACHE_TTL_MS) {
+      return Promise.resolve(cached.data as T);
+    }
+    const pending = syncInFlight[key];
+    if (pending) return pending as Promise<T>;
+  }
+  const req = loader()
+    .then((res) => {
+      syncMemoryCache[key] = { data: res, ts: Date.now() };
+      return res;
+    })
+    .finally(() => {
+      delete syncInFlight[key];
+    });
+  syncInFlight[key] = req;
+  return req;
+};
+
 export const DataSyncManager = {
+  clearCache(keys?: string[]) {
+    clearDataSyncCaches(keys);
+  },
+
   /**
    * Sync all customers from MongoDB + local persistent cache
    */
-  async getCustomers(): Promise<Customer[]> {
+  async getCustomers(forceRefresh = false): Promise<Customer[]> {
+    return withSyncCache('customers', forceRefresh, async () => {
     let mongoCustomers: any[] = [];
     let mongoFetchOk = false;
     try {
@@ -388,12 +427,14 @@ export const DataSyncManager = {
     await secureStorage.setItem('synced_customers', JSON.stringify(merged));
     await secureStorage.setItem('mockCustomers', JSON.stringify(merged));
     return merged;
+    });
   },
 
   /**
    * Save or register new customer across backend and persistent mobile cache
    */
   async saveCustomer(customerData: Partial<Customer>): Promise<Customer> {
+    clearDataSyncCaches(['customers', 'groups']);
     // Un-blacklist this customer if previously deleted
     await unblacklistCustomer(
       customerData.id,
@@ -447,7 +488,8 @@ export const DataSyncManager = {
    * Update existing customer details across backend and local storage
    */
   async updateCustomer(customerId: string, patchData: Partial<Customer>): Promise<Customer | null> {
-    const customers = await this.getCustomers();
+    clearDataSyncCaches(['customers', 'groups']);
+    const customers = await this.getCustomers(true);
     const target = customers.find((c) => c.id === customerId || c.mongoId === customerId);
     if (!target) return null;
 
@@ -498,121 +540,160 @@ export const DataSyncManager = {
    * Permanently delete customer with full cascade across all chits, receipts, and ledger
    */
   async deleteCustomer(target: { id: string; mongoId?: string; phone?: string; name?: string }): Promise<void> {
+    clearDataSyncCaches();
     await cascadeDeleteCustomerMobile(target);
   },
 
   /**
-   * Sync and discover Chit Groups from all sources, merged cleanly by normalized name
+   * Sync and discover Chit Groups from MongoDB (authoritative, matching Web) or offline cache
    */
-  async getChitGroups(): Promise<ChitGroup[]> {
-    const customers = await this.getCustomers();
+  async getChitGroups(forceRefresh = false): Promise<ChitGroup[]> {
+    return withSyncCache('groups', forceRefresh, async () => {
     const groupMap = new Map<string, ChitGroup>();
+    const aliasToCanonical = new Map<string, string>();
+    const isInvalidGroupToken = (val?: string) => {
+      const s = String(val || '').trim().toLowerCase();
+      return !s || s === 'pending' || s === 'chitgroup' || s === 'chit-group' || s === 'default' || s.includes('ticket #');
+    };
 
-    // Helper to register or merge into groupMap
-    const registerOrMergeGroup = (g: Partial<ChitGroup>) => {
-      const gId = String(g.id || g.name || '').trim();
-      const gName = String(g.name || g.id || gId).trim();
-      if (!gId && !gName) return;
+    // Helper to register or merge into groupMap while preserving backend MongoDB truth
+    const registerOrMergeGroup = (g: Partial<ChitGroup> & Record<string, any>) => {
+      const gId = String(g.id || g.groupCode || g.name || '').trim();
+      const gName = String(g.name || g.groupName || g.id || gId).trim();
+      if (isInvalidGroupToken(gId) && isInvalidGroupToken(gName)) return;
 
-      const normKey = normalizeGroupName(gName) || normalizeGroupName(gId);
-      if (!normKey) return;
+      const normId = normalizeGroupName(gId);
+      const normName = normalizeGroupName(gName);
+      const normMongo = g.mongoId ? normalizeGroupName(String(g.mongoId)) : '';
+      const canonicalKey =
+        (normName && aliasToCanonical.get(normName)) ||
+        (normId && aliasToCanonical.get(normId)) ||
+        (normMongo && aliasToCanonical.get(normMongo)) ||
+        normName ||
+        normId;
+      if (!canonicalKey) return;
+
+      if (normId) aliasToCanonical.set(normId, canonicalKey);
+      if (normName) aliasToCanonical.set(normName, canonicalKey);
+      if (normMongo) aliasToCanonical.set(normMongo, canonicalKey);
 
       const pType = getGroupSchemeType({ type: g.type, name: gName, id: gId });
       const val = Number(g.value || 100000);
       const dur = Number(g.duration || 20);
+      const membersCap = Number(g.members || 20);
 
-      const existing = groupMap.get(normKey);
+      const existing = groupMap.get(canonicalKey);
       if (!existing) {
-        groupMap.set(normKey, {
+        groupMap.set(canonicalKey, {
           id: gId,
           name: gName,
           type: pType,
           value: val,
           duration: dur,
-          currentMonth: Number(g.currentMonth || 1),
-          members: Number(g.members || 20),
-          filled: 0,
+          currentMonth: Number(g.currentMonth ?? 0),
+          members: membersCap,
+          filled: Number(g.filled || 0),
+          remaining: g.remaining !== undefined ? Number(g.remaining) : Math.max(0, membersCap - Number(g.filled || 0)),
           status: g.status || 'ACTIVE',
-          ...((g as any).startMonth ? { startMonth: (g as any).startMonth } : {}),
-          ...((g as any).firstDueDate ? { firstDueDate: (g as any).firstDueDate } : {}),
-          ...((g as any).startDate ? { startDate: (g as any).startDate } : {}),
+          ...(g.groupCode ? { groupCode: g.groupCode } : {}),
+          ...(Array.isArray(g.enrolledMembers) ? { enrolledMembers: g.enrolledMembers } : {}),
+          ...(g.mongoId ? { mongoId: g.mongoId } : {}),
+          ...(g.syncedToMongo ? { syncedToMongo: true } : {}),
+          ...(g.startMonth ? { startMonth: g.startMonth } : {}),
+          ...(g.firstDueDate ? { firstDueDate: g.firstDueDate } : {}),
+          ...(g.startDate ? { startDate: g.startDate } : {}),
         } as any);
       } else {
-        // Upgrade type if previously Regular and now specific
         if (existing.type === 'Regular' && pType !== 'Regular') {
           existing.type = pType;
         }
         if (val > 0) existing.value = val;
         if (dur > 0) existing.duration = dur;
-        if ((g as any).startMonth && !(existing as any).startMonth) (existing as any).startMonth = (g as any).startMonth;
-        if ((g as any).firstDueDate && !(existing as any).firstDueDate) (existing as any).firstDueDate = (g as any).firstDueDate;
-        if ((g as any).startDate && !(existing as any).startDate) (existing as any).startDate = (g as any).startDate;
+        if (membersCap > 0) existing.members = membersCap;
+        if (g.syncedToMongo) (existing as any).syncedToMongo = true;
+        if (g.mongoId) (existing as any).mongoId = g.mongoId;
+        if (g.groupCode) (existing as any).groupCode = g.groupCode;
+        if (Array.isArray(g.enrolledMembers)) (existing as any).enrolledMembers = g.enrolledMembers;
+        if (typeof g.filled === 'number') existing.filled = g.filled;
+        if (g.remaining !== undefined) (existing as any).remaining = Number(g.remaining);
+        if (g.startMonth && !(existing as any).startMonth) (existing as any).startMonth = g.startMonth;
+        if (g.firstDueDate && !(existing as any).firstDueDate) (existing as any).firstDueDate = g.firstDueDate;
+        if (g.startDate && !(existing as any).startDate) (existing as any).startDate = g.startDate;
       }
     };
 
-    // 1. Discover all active groups populated by enrolled members
-    customers.forEach((c) => {
-      if (Array.isArray(c.chits)) {
-        c.chits.forEach((ch: any) => {
-          const gId = String(ch.groupId || ch.groupName || '').trim();
-          const gName = String(ch.groupName || ch.groupId || gId).trim();
-          const monthly = Number(ch.monthlyInstallment || 0);
-          const val = Number(ch.chitValue || (monthly > 0 ? monthly * 20 : 100000));
-          const dur = Number(ch.duration || 20);
+    // Fetch customers and live MongoDB chit-groups in parallel for fast loading
+    const [customers, backendJson] = await Promise.all([
+      this.getCustomers(forceRefresh),
+      (async () => {
+        try {
+          const baseUrl = await getActiveBaseUrl();
+          const res = await fetchWithTimeout(
+            `${baseUrl}/chit-groups`,
+            { headers: { 'Cache-Control': 'no-cache', Pragma: 'no-cache' } },
+            20000
+          );
+          if (res.ok) {
+            return await res.json();
+          }
+        } catch (e) {
+          console.warn('Backend fetch chit-groups error:', e);
+        }
+        return null;
+      })(),
+    ]);
+
+    // 1. Register live MongoDB groups FIRST as authoritative source of truth (matching Web 1:1)
+    let backendGroupsFetched = false;
+    if (backendJson && Array.isArray(backendJson.data)) {
+      backendGroupsFetched = true;
+      backendJson.data.forEach((bg: any) => {
+        const gId = String(bg.groupCode || bg._id || '').trim();
+        const gName = String(bg.groupName || gId).trim();
+        if (gId && !isMockGroup({ id: gId, name: gName })) {
           registerOrMergeGroup({
             id: gId,
+            groupCode: bg.groupCode || gId,
             name: gName,
-            type: ch.scheme,
-            value: val,
-            duration: dur,
-          });
-        });
-      }
-    });
+            type: bg.planType,
+            value: Number(bg.value ?? bg.chitValue ?? 100000),
+            duration: Number(bg.duration ?? bg.durationMonths ?? 20),
+            currentMonth: Number(bg.currentMonth ?? bg.currentCycle ?? 0),
+            members: Number(bg.members ?? bg.memberCount ?? 20),
+            filled: Number(bg.filled ?? bg.enrolledCount ?? (Array.isArray(bg.enrolledMembers) ? bg.enrolledMembers.length : 0)),
+            remaining: bg.remaining !== undefined ? Number(bg.remaining) : Math.max(0, Number(bg.members ?? bg.memberCount ?? 20) - Number(bg.filled ?? bg.enrolledCount ?? 0)),
+            enrolledMembers: Array.isArray(bg.enrolledMembers) ? bg.enrolledMembers : [],
+            status: bg.status || 'ACTIVE',
+            ...(bg.startMonth ? { startMonth: bg.startMonth } : {}),
+            ...(bg.firstDueDate ? { firstDueDate: bg.firstDueDate } : {}),
+            ...(bg.startDate ? { startDate: bg.startDate } : {}),
+            ...(bg._id ? { mongoId: bg._id, syncedToMongo: true } : {}),
+          } as any);
+        }
+      });
+    }
 
-    // 2. Fetch live groups from MongoDB backend if available
-    const mongoGroupKeySet = new Set<string>();
-    let backendGroupsFetched = false;
-    try {
-      const baseUrl = await getActiveBaseUrl();
-      const res = await fetchWithTimeout(
-        `${baseUrl}/chit-groups`,
-        { headers: { 'Cache-Control': 'no-cache', Pragma: 'no-cache' } },
-        20000
-      );
-      if (res.ok) {
-        const json = await res.json();
-        if (json && Array.isArray(json.data)) {
-          backendGroupsFetched = true;
-          json.data.forEach((bg: any) => {
-            const gId = String(bg.groupCode || bg._id || '').trim();
-            const gName = String(bg.groupName || gId).trim();
-            if (gId) mongoGroupKeySet.add(normalizeGroupName(gId));
-            if (gName) mongoGroupKeySet.add(normalizeGroupName(gName));
-            if (gId && !isMockGroup({ id: gId, name: gName })) {
-              registerOrMergeGroup({
-                id: gId,
-                name: gName,
-                type: bg.planType,
-                value: Number(bg.value ?? bg.chitValue ?? 100000),
-                duration: Number(bg.duration ?? bg.durationMonths ?? 20),
-                currentMonth: Number(bg.currentMonth ?? bg.currentCycle ?? 0),
-                members: Number(bg.members ?? bg.memberCount ?? 20),
-                filled: Number(bg.filled ?? bg.enrolledCount ?? (Array.isArray(bg.enrolledMembers) ? bg.enrolledMembers.length : 0)),
-                remaining: bg.remaining !== undefined ? Number(bg.remaining) : Math.max(0, Number(bg.members ?? bg.memberCount ?? 20) - Number(bg.filled ?? bg.enrolledCount ?? 0)),
-                enrolledMembers: Array.isArray(bg.enrolledMembers) ? bg.enrolledMembers : [],
-                status: bg.status || 'ACTIVE',
-                ...(bg.startMonth ? { startMonth: bg.startMonth } : {}),
-                ...(bg.firstDueDate ? { firstDueDate: bg.firstDueDate } : {}),
-                ...(bg.startDate ? { startDate: bg.startDate } : {}),
-                ...(bg._id ? { mongoId: bg._id, syncedToMongo: true } : {}),
-              } as any);
-            }
+    // 2. Discover groups from customers/local storage ONLY when backend is unreachable (offline fallback)
+    if (!backendGroupsFetched) {
+      customers.forEach((c) => {
+        if (Array.isArray(c.chits)) {
+          c.chits.forEach((ch: any) => {
+            const gId = String(ch.groupId || ch.groupName || '').trim();
+            const gName = String(ch.groupName || ch.groupId || gId).trim();
+            if (isInvalidGroupToken(gId) && isInvalidGroupToken(gName)) return;
+            const monthly = Number(ch.monthlyInstallment || 0);
+            const val = Number(ch.chitValue || (monthly > 0 ? monthly * 20 : 100000));
+            const dur = Number(ch.duration || 20);
+            registerOrMergeGroup({
+              id: gId,
+              name: gName,
+              type: ch.scheme,
+              value: val,
+              duration: dur,
+            });
           });
         }
-      }
-    } catch (e) {
-      console.warn('Backend fetch chit-groups error:', e);
+      });
     }
 
     // 3. Add saved custom groups from local storage ONLY when backend is unreachable
@@ -735,12 +816,14 @@ export const DataSyncManager = {
     });
 
     return finalGroups;
+    });
   },
 
   /**
    * Create and persist a new Chit Group
    */
   async createChitGroup(groupData: Partial<ChitGroup>): Promise<ChitGroup> {
+    clearDataSyncCaches(['groups']);
     const gCode = (groupData.id || groupData.name || `CG-${Date.now().toString().slice(-4)}`).trim();
     const gName = (groupData.name || gCode).trim();
     const val = Number(groupData.value || 100000);
@@ -802,7 +885,8 @@ export const DataSyncManager = {
    * Update existing Chit Group details
    */
   async updateChitGroup(groupId: string, patchData: Partial<ChitGroup>): Promise<ChitGroup | null> {
-    const groups = await this.getChitGroups();
+    clearDataSyncCaches(['groups']);
+    const groups = await this.getChitGroups(true);
     const target = groups.find((g) => g.id === groupId);
     if (!target) return null;
 
@@ -836,6 +920,7 @@ export const DataSyncManager = {
    * Permanently delete Chit Group with full cascading cleanup
    */
   async deleteChitGroup(target: { id: string; name?: string }): Promise<void> {
+    clearDataSyncCaches();
     await cascadeDeleteGroupMobile(target);
   },
 
@@ -853,7 +938,8 @@ export const DataSyncManager = {
     dueDate?: string;
     firstDueDate?: string;
   }): Promise<void> {
-    const customers = await this.getCustomers();
+    clearDataSyncCaches(['customers', 'groups']);
+    const customers = await this.getCustomers(true);
     const targetCust = customers.find(
       (c) => c.id === params.customerId || c.mongoId === params.customerId
     );
@@ -997,6 +1083,7 @@ export const DataSyncManager = {
     scheme?: string;
     knownPaidAmount?: number;
   }): Promise<void> {
+    clearDataSyncCaches(['customers', 'groups', 'ledger']);
     const cleanChit = String(params.chitId || '').trim();
     const isRealChit = Boolean(cleanChit && !cleanChit.startsWith('MEM-') && cleanChit !== params.customerId && !/^\+?\d{10,13}$/.test(cleanChit));
     const normTkt = (t: any) => String(t || '').replace(/^#+/, '').replace(/[^0-9]/g, '').replace(/^0+/, '') || String(t || '').trim().toLowerCase();
@@ -1096,7 +1183,8 @@ export const DataSyncManager = {
   /**
    * Get and persist Ledger Transactions
    */
-  async getLedgerTransactions(): Promise<LedgerTransaction[]> {
+  async getLedgerTransactions(forceRefresh = false): Promise<LedgerTransaction[]> {
+    return withSyncCache('ledger', forceRefresh, async () => {
     let mongoReceipts: any[] = [];
     let mongoReceiptsOk = false;
     try {
@@ -1196,6 +1284,7 @@ export const DataSyncManager = {
     // Sort by date descending
     combined.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
     return combined;
+    });
   },
 
   /**
@@ -1216,6 +1305,7 @@ export const DataSyncManager = {
     executive?: string;
     paymentDate?: string;
   }): Promise<void> {
+    clearDataSyncCaches(['customers', 'groups', 'ledger']);
     const entryDate = receiptData.paymentDate || new Date().toISOString();
     const resolvedMonthNum = Number(receiptData.monthNumber) || 1;
     const resolvedMonthStr = String(resolvedMonthNum);
@@ -1407,6 +1497,7 @@ export const DataSyncManager = {
     referenceNo?: string;
     paymentDate: string;
   }): Promise<void> {
+    clearDataSyncCaches(['customers', 'groups', 'ledger']);
     const resolvedMonthNum = Number(params.monthNumber) || 1;
     const ledger = await this.getLedgerTransactions();
     const existing = ledger.find((l) => l.id === params.receiptNo);
@@ -1565,7 +1656,8 @@ export const DataSyncManager = {
   /**
    * Payment Requests Sync (Installment Verification Proofs)
    */
-  async getPaymentRequests(): Promise<PaymentRequest[]> {
+  async getPaymentRequests(forceRefresh = false): Promise<PaymentRequest[]> {
+    return withSyncCache('paymentRequests', forceRefresh, async () => {
     let mongoReqs: any[] = [];
     let mongoReqsOk = false;
     try {
@@ -1655,9 +1747,11 @@ export const DataSyncManager = {
     await secureStorage.setItem('paymentVerifications', JSON.stringify(merged));
     await secureStorage.setItem('mockPaymentRequests', JSON.stringify(merged));
     return merged;
+    });
   },
 
   async submitPaymentRequest(reqData: Partial<PaymentRequest>): Promise<PaymentRequest> {
+    clearDataSyncCaches(['paymentRequests']);
     const id = reqData.id || `PAY-${Date.now().toString().slice(-6)}`;
     const planName = reqData.planName || reqData.scheme || 'Regular';
     const monthNumber = reqData.monthNumber || '1';
@@ -1732,6 +1826,7 @@ export const DataSyncManager = {
   },
 
   async updatePaymentRequest(id: string, updateData: Partial<PaymentRequest>): Promise<void> {
+    clearDataSyncCaches(['paymentRequests', 'customers', 'groups', 'ledger']);
     try {
       const baseUrl = await getActiveBaseUrl();
       await fetch(`${baseUrl}/payments/requests/${encodeURIComponent(id)}`, {
@@ -1760,7 +1855,8 @@ export const DataSyncManager = {
   /**
    * Prize Money Withdrawal Claims Sync
    */
-  async getWithdrawalRequests(): Promise<any[]> {
+  async getWithdrawalRequests(forceRefresh = false): Promise<any[]> {
+    return withSyncCache('withdrawalRequests', forceRefresh, async () => {
     let mongoClaims: any[] = [];
     let mongoClaimsOk = false;
     try {
@@ -1822,9 +1918,11 @@ export const DataSyncManager = {
     filtered.sort((a, b) => new Date(b.requestedAt).getTime() - new Date(a.requestedAt).getTime());
     await secureStorage.setItem('withdrawal_requests', JSON.stringify(filtered));
     return filtered;
+    });
   },
 
   async submitWithdrawalRequest(claimData: any): Promise<any> {
+    clearDataSyncCaches(['withdrawalRequests']);
     const id = claimData.id || `WDR-${Date.now().toString().slice(-6)}`;
     const newClaim = {
       ...claimData,
@@ -1851,6 +1949,7 @@ export const DataSyncManager = {
   },
 
   async updateWithdrawalRequest(id: string, updateData: any): Promise<void> {
+    clearDataSyncCaches(['withdrawalRequests', 'customers', 'groups']);
     try {
       const baseUrl = await getActiveBaseUrl();
       await fetch(`${baseUrl}/payments/withdrawals/${encodeURIComponent(id)}`, {
@@ -1874,6 +1973,7 @@ export const DataSyncManager = {
     target: { id: string; customerId?: string; customerMobile?: string; referenceNo?: string } | string,
     referenceNo?: string
   ): Promise<void> {
+    clearDataSyncCaches(['paymentRequests', 'customers', 'groups', 'ledger']);
     if (typeof target === 'string') {
       await cascadeDeletePaymentRequestMobile({ id: target, referenceNo });
     } else {
@@ -1885,6 +1985,7 @@ export const DataSyncManager = {
    * Delete Prize Withdrawal Claim
    */
   async deleteWithdrawalRequest(id: string): Promise<void> {
+    clearDataSyncCaches(['withdrawalRequests']);
     await cascadeDeleteWithdrawalRequestMobile(id);
   },
 
@@ -1936,6 +2037,7 @@ export const DataSyncManager = {
     };
 
     const ledger = await this.getLedgerTransactions();
+    clearDataSyncCaches(['ledger']);
     const updatedLedger = [newTxn, ...ledger];
     await secureStorage.setItem('synced_ledger', JSON.stringify(updatedLedger));
     try {
@@ -1950,6 +2052,7 @@ export const DataSyncManager = {
    * Void / Delete Receipt from Ledger
    */
   async voidReceipt(receiptNo: string): Promise<void> {
+    clearDataSyncCaches(['customers', 'groups', 'ledger']);
     const lowReceipt = (receiptNo || '').toLowerCase().trim();
     if (lowReceipt) {
       inMemoryDeletedCustomerIds.add(lowReceipt);
@@ -2068,6 +2171,7 @@ export const DataSyncManager = {
       postDrawInterestPct?: number;
     }
   ): Promise<any | null> {
+    clearDataSyncCaches(['customers', 'groups']);
     // Update local persisted customers first so offline & UI stay accurate
     try {
       const customers = await this.getCustomers();
@@ -2143,6 +2247,7 @@ export const DataSyncManager = {
   },
 
   async deleteReceipt(receiptId: string): Promise<any | null> {
+    clearDataSyncCaches(['customers', 'groups', 'ledger']);
     await this.voidReceipt(receiptId);
     try {
       const baseUrl = await getActiveBaseUrl();

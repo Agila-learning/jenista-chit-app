@@ -13,6 +13,7 @@ import {
   ActivityIndicator,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Colors } from '../../theme/colors';
 import { Input } from '../../components/common/Input';
 import { useAuth } from '../../store/AuthContext';
@@ -27,6 +28,7 @@ export const ReceiptEntryScreen: React.FC<{ route: any; navigation: any }> = ({
   route,
   navigation,
 }) => {
+  const insets = useSafeAreaInsets();
   const { user } = useAuth();
   const preCustomer = route.params?.customerName;
   const preId = route.params?.customerId;
@@ -308,7 +310,7 @@ export const ReceiptEntryScreen: React.FC<{ route: any; navigation: any }> = ({
       <StatusBar barStyle="dark-content" />
 
       {/* Top Header with Back Button */}
-      <View style={styles.topHeader}>
+      <View style={[styles.topHeader, { paddingTop: Math.max(insets.top + 8, 16) }]}>
         <TouchableOpacity
           style={styles.backButton}
           onPress={() => (navigation.canGoBack() ? navigation.goBack() : navigation.navigate('AdminDashboard'))}

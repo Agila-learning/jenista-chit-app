@@ -73,12 +73,13 @@ export const LeadsScreen: React.FC = () => {
       else if (rawPlan.toLowerCase().includes('reg')) detectedScheme = 'Regular';
       else if (rawPlan.toLowerCase().includes('auc')) detectedScheme = 'Auction';
 
-      // 2. Add to synced_customers with scheme and enrollment chit
-      const customers = await DataSyncManager.getCustomers();
-      const newCustomer = {
+      // 2. Persist converted customer to MongoDB backend & mobile storage
+      await DataSyncManager.saveCustomer({
         id: newCustomerId,
         customerCode: newCustomerId,
         name: lead.fullName,
+        fullName: lead.fullName,
+        phone: lead.phone,
         mobile: lead.phone,
         email: lead.email || '',
         status: 'ACTIVE',
@@ -100,10 +101,7 @@ export const LeadsScreen: React.FC = () => {
             joiningDate: new Date().toISOString(),
           }
         ],
-        createdAt: new Date().toISOString(),
-      };
-      const updatedCustomers = [newCustomer, ...customers.filter((c: any) => c.id !== newCustomerId)];
-      await secureStorage.setItem('synced_customers', JSON.stringify(updatedCustomers));
+      } as any);
 
       // 2. Mark Lead as CONVERTED
       await MobileNotificationsManager.updateLeadStatus(lead.id, 'CONVERTED', newCustomerId);

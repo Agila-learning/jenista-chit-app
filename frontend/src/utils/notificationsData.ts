@@ -298,6 +298,62 @@ export const syncNotificationsFromBackend = async (): Promise<void> => {
 
       localStorage.setItem('systemNotifications', JSON.stringify(merged));
     }
+    await syncLeadsFromBackend();
+  } catch {}
+};
+
+export const syncLeadsFromBackend = async (): Promise<void> => {
+  try {
+    const { fetchClient } = await import('../api/client');
+    const res: any = await fetchClient('/leads');
+    if (!res || !Array.isArray(res.data)) return;
+
+    const deletedSet = new Set<string>(JSON.parse(localStorage.getItem('deletedCustomerIds') || '[]'));
+    const serverLeads: WebsiteLead[] = res.data.map((bl: any) => ({
+      id: String(bl.id || bl.leadId || bl._id),
+      fullName: String(bl.fullName || `${bl.firstName || ''} ${bl.lastName || ''}`.trim() || 'Website Lead'),
+      firstName: bl.firstName || '',
+      lastName: bl.lastName || '',
+      phone: String(bl.phone || ''),
+      email: bl.email || '',
+      interestedPlan: bl.interestedPlan || 'Auction Chit Plan',
+      message: bl.message || '',
+      submittedAt: bl.submittedAt || bl.createdAt || new Date().toISOString(),
+      status: bl.status || 'NEW',
+      convertedCustomerId: bl.convertedCustomerId,
+    }));
+
+    const localRaw = localStorage.getItem('websiteLeads');
+    const localLeads: WebsiteLead[] = localRaw ? JSON.parse(localRaw) : [];
+
+    const byKey = new Map<string, WebsiteLead>();
+    const keyOf = (l: WebsiteLead) => {
+      const p10 = normPhone10(l.phone);
+      return p10.length >= 10 ? `p_${p10}` : `id_${l.id}`;
+    };
+
+    serverLeads.forEach((sl) => {
+      if (!deletedSet.has(sl.id)) byKey.set(keyOf(sl), sl);
+    });
+
+    for (const ll of localLeads) {
+      if (!ll || !ll.id || deletedSet.has(ll.id) || ll.id === 'LEAD-901' || ll.id === 'LEAD-902') continue;
+      const k = keyOf(ll);
+      if (!byKey.has(k)) {
+        byKey.set(k, ll);
+        // Push local unsynced enquiry up to backend cleanly
+        fetchClient('/leads', {
+          method: 'POST',
+          body: JSON.stringify(ll),
+        }).catch(() => {});
+      }
+    }
+
+    const merged = Array.from(byKey.values()).sort(
+      (a, b) => new Date(b.submittedAt).getTime() - new Date(a.submittedAt).getTime()
+    );
+    localStorage.setItem('websiteLeads', JSON.stringify(merged));
+    window.dispatchEvent(new Event('storage'));
   } catch {}
 };
 
@@ -652,6 +708,14 @@ export const saveWebsiteLead = (lead: Omit<WebsiteLead, 'id' | 'submittedAt' | '
   const updated = [newLead, ...current];
   localStorage.setItem('websiteLeads', JSON.stringify(updated));
 
+  // Sync to backend MongoDB /leads
+  import('../api/client').then(({ fetchClient }) => {
+    fetchClient('/leads', {
+      method: 'POST',
+      body: JSON.stringify(newLead),
+    }).catch(() => {});
+  }).catch(() => {});
+
   // Notify Admin & Staff once for genuinely new lead
   addSystemNotification({
     type: 'NEW_LEAD',
@@ -676,6 +740,14 @@ export const updateLeadStatus = (leadId: string, status: 'CONVERTED' | 'REJECTED
     convertedCustomerId: convertedCustomerId || l.convertedCustomerId
   } : l);
   localStorage.setItem('websiteLeads', JSON.stringify(updated));
+
+  import('../api/client').then(({ fetchClient }) => {
+    fetchClient(`/leads/${encodeURIComponent(leadId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status, convertedCustomerId }),
+    }).catch(() => {});
+  }).catch(() => {});
+
   window.dispatchEvent(new Event('storage'));
   return updated;
 };
@@ -685,6 +757,12 @@ export const deleteWebsiteLead = (leadId: string): WebsiteLead[] => {
   const targetLead = current.find(l => l.id === leadId);
   const updated = current.filter(l => l.id !== leadId);
   localStorage.setItem('websiteLeads', JSON.stringify(updated));
+
+  import('../api/client').then(({ fetchClient }) => {
+    fetchClient(`/leads/${encodeURIComponent(leadId)}`, {
+      method: 'DELETE',
+    }).catch(() => {});
+  }).catch(() => {});
 
   try {
     const deletedList: string[] = JSON.parse(localStorage.getItem('deletedCustomerIds') || '[]');

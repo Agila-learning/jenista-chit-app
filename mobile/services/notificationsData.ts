@@ -129,6 +129,22 @@ let lastKnownNotificationIds = new Set<string>();
 let isPollerActive = false;
 let hasCompletedInitialNotifSync = false;
 
+const matchesNotificationTarget = (
+  n: SystemNotification,
+  userId?: string,
+  role?: string
+): boolean => {
+  const nRole = String(n.targetRole || 'ALL').toUpperCase();
+  const uRole = String(role || '').toUpperCase();
+  if (nRole === 'ALL') return true;
+  if (uRole === 'SUPER_ADMIN' || uRole === 'ADMIN' || uRole === 'STAFF') {
+    if (nRole === 'ADMIN' || nRole === 'STAFF' || nRole === 'SUPER_ADMIN') return true;
+  }
+  if (uRole && nRole === uRole) return true;
+  if (userId && (n.targetUserId === userId || n.metadata?.customerId === userId)) return true;
+  return false;
+};
+
 export const MobileNotificationsManager = {
   async syncNotificationsFromBackend(): Promise<SystemNotification[]> {
     try {
@@ -153,11 +169,9 @@ export const MobileNotificationsManager = {
           const newlyIncoming: SystemNotification[] = [];
           backendList.forEach((bn) => {
             if (hasCompletedInitialNotifSync && !lastKnownNotificationIds.has(bn.id) && !bn.isRead) {
-              const matchesUser =
-                bn.targetRole === 'ALL' ||
-                (storedUser?.role && bn.targetRole === storedUser.role) ||
-                (storedUser?.id && (bn.targetUserId === storedUser.id || bn.metadata?.customerId === storedUser.id));
-              if (matchesUser) newlyIncoming.push(bn);
+              if (matchesNotificationTarget(bn, storedUser?.id, storedUser?.role)) {
+                newlyIncoming.push(bn);
+              }
             }
             lastKnownNotificationIds.add(bn.id);
           });
@@ -202,12 +216,13 @@ export const MobileNotificationsManager = {
   },
 
   async getNotifications(): Promise<SystemNotification[]> {
-    // Start background sync if not already running
     if (!isPollerActive) {
       this.startRealtimeSync();
     }
-    // Return cached immediately, trigger background refresh
     const cached = await this.getLocalNotifications();
+    if (cached.length === 0 || !hasCompletedInitialNotifSync) {
+      return await this.syncNotificationsFromBackend();
+    }
     this.syncNotificationsFromBackend().catch(() => {});
     return cached;
   },
@@ -225,12 +240,7 @@ export const MobileNotificationsManager = {
 
   async getNotificationsForUser(userId?: string, role?: string): Promise<SystemNotification[]> {
     const all = await this.getNotifications();
-    return all.filter(n => {
-      if (n.targetRole === 'ALL') return true;
-      if (role && n.targetRole === role) return true;
-      if (userId && (n.targetUserId === userId || n.metadata?.customerId === userId)) return true;
-      return false;
-    });
+    return all.filter((n) => matchesNotificationTarget(n, userId, role));
   },
 
   async getUnreadCount(userId?: string, role?: string): Promise<number> {
@@ -378,33 +388,123 @@ export const MobileNotificationsManager = {
     } catch {}
   },
 
-  // Website Leads CRM
+  // Website Leads CRM (synced across Backend /leads + NEW_LEAD notifications + local storage)
   async getLeads(): Promise<WebsiteLead[]> {
-    try {
-      const raw = await secureStorage.getItem('mobile_website_leads');
-      if (!raw) {
-        return [];
-      }
-      const parsed: WebsiteLead[] = JSON.parse(raw);
-      if (!Array.isArray(parsed)) return [];
+    const mergedMap = new Map<string, WebsiteLead>();
+    const normPhone10 = (p?: string) => {
+      const d = String(p || '').replace(/\D/g, '');
+      return d.length >= 10 ? d.slice(-10) : d;
+    };
+    const keyFor = (l: Partial<WebsiteLead>) => {
+      const p10 = normPhone10(l.phone);
+      if (p10.length >= 10) return `p_${p10}`;
+      const nm = String(l.fullName || '').trim().toLowerCase();
+      if (nm) return `n_${nm}`;
+      return `id_${l.id || ''}`;
+    };
 
-      // Filter out dummy leads and any blacklisted/deleted leads
-      const cleanLeads: WebsiteLead[] = [];
-      for (const lead of parsed) {
-        if (lead.id === 'LEAD-101' || lead.id === 'LEAD-102') continue;
-        const deleted = await isCustomerOrLeadDeleted(lead.id, lead.phone, lead.fullName);
-        if (!deleted) {
-          cleanLeads.push(lead);
+    const upsertLead = (lead: WebsiteLead) => {
+      if (!lead || lead.id === 'LEAD-101' || lead.id === 'LEAD-102' || lead.id === 'LEAD-901' || lead.id === 'LEAD-902') {
+        return;
+      }
+      const k = keyFor(lead);
+      const prev = mergedMap.get(k);
+      if (!prev) {
+        mergedMap.set(k, lead);
+      } else {
+        const statusRank: Record<string, number> = { NEW: 1, REJECTED: 2, CONVERTED: 3 };
+        const winner = (statusRank[lead.status] || 0) >= (statusRank[prev.status] || 0) ? lead : prev;
+        mergedMap.set(k, {
+          ...prev,
+          ...lead,
+          status: winner.status,
+          convertedCustomerId: lead.convertedCustomerId || prev.convertedCustomerId,
+        });
+      }
+    };
+
+    // 1. Fetch authoritative leads from MongoDB /leads
+    try {
+      const baseUrl = await getActiveBaseUrl();
+      const res = await fetch(`${baseUrl}/leads`);
+      if (res.ok) {
+        const json = await res.json();
+        if (json && Array.isArray(json.data)) {
+          json.data.forEach((bl: any) => {
+            upsertLead({
+              id: String(bl.id || bl.leadId || bl._id),
+              fullName: String(bl.fullName || `${bl.firstName || ''} ${bl.lastName || ''}`.trim() || 'Website Lead'),
+              firstName: bl.firstName || '',
+              lastName: bl.lastName || '',
+              phone: String(bl.phone || ''),
+              email: bl.email || '',
+              interestedPlan: bl.interestedPlan || 'Auction Chit Plan',
+              message: bl.message || '',
+              submittedAt: bl.submittedAt || bl.createdAt || new Date().toISOString(),
+              status: bl.status || 'NEW',
+              convertedCustomerId: bl.convertedCustomerId,
+            });
+          });
         }
       }
+    } catch {}
 
-      if (cleanLeads.length !== parsed.length) {
-        await secureStorage.setItem('mobile_website_leads', JSON.stringify(cleanLeads));
-      }
-      return cleanLeads;
-    } catch {
-      return [];
+    // 2. Fallback/enrich from live NEW_LEAD notifications if any exist
+    try {
+      const notifs = await this.getNotifications();
+      notifs
+        .filter((n) => n.type === 'NEW_LEAD')
+        .forEach((n) => {
+          const msg = String(n.message || '');
+          const phoneMatch = msg.match(/\(([+\d\s-]{8,15})\)/);
+          const phone = phoneMatch ? phoneMatch[1].replace(/\D/g, '').slice(-10) : '';
+          const nameFromMeta = n.metadata?.customerName;
+          const nameBeforeParen = phoneMatch ? msg.slice(0, msg.indexOf('(')).trim() : '';
+          const fullName = String(nameFromMeta || nameBeforeParen || 'Website Lead').trim();
+          const planMatch = msg.match(/(?:interested in|enquiry for)\s+([^.]+)/i);
+          const leadId = String(n.metadata?.leadId || `LEAD-N-${n.id}`);
+          const nameParts = fullName.split(/\s+/);
+          if (phone || fullName !== 'Website Lead') {
+            upsertLead({
+              id: leadId,
+              fullName,
+              firstName: nameParts[0] || fullName,
+              lastName: nameParts.slice(1).join(' '),
+              phone,
+              email: '',
+              interestedPlan: planMatch ? planMatch[1].trim() : 'Chit Fund Enquiry',
+              message: msg,
+              submittedAt: n.timestamp || new Date().toISOString(),
+              status: 'NEW',
+            });
+          }
+        });
+    } catch {}
+
+    // 3. Merge locally cached leads
+    for (const storageKey of ['mobile_website_leads', 'websiteLeads', 'website_leads']) {
+      try {
+        const raw = await secureStorage.getItem(storageKey);
+        if (!raw) continue;
+        const parsed: WebsiteLead[] = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          parsed.forEach((l) => upsertLead(l));
+        }
+      } catch {}
     }
+
+    // Filter blacklisted / deleted leads
+    const cleanLeads: WebsiteLead[] = [];
+    for (const lead of mergedMap.values()) {
+      const deleted = await isCustomerOrLeadDeleted(lead.id, lead.phone, lead.fullName);
+      if (!deleted) {
+        cleanLeads.push(lead);
+      }
+    }
+
+    cleanLeads.sort((a, b) => new Date(b.submittedAt).getTime() - new Date(a.submittedAt).getTime());
+    await secureStorage.setItem('mobile_website_leads', JSON.stringify(cleanLeads));
+    return cleanLeads;
   },
 
   async addLead(lead: {
@@ -420,7 +520,7 @@ export const MobileNotificationsManager = {
     const lastName = parts.slice(1).join(' ') || '';
 
     const newLead: WebsiteLead = {
-      id: `LEAD-${Date.now().toString().slice(-4)}`,
+      id: `LEAD-${Date.now().toString().slice(-5)}`,
       fullName: lead.fullName.trim(),
       firstName,
       lastName,
@@ -437,6 +537,16 @@ export const MobileNotificationsManager = {
     await secureStorage.setItem('website_leads', JSON.stringify(updated));
     await secureStorage.setItem('websiteLeads', JSON.stringify(updated));
 
+    // Sync to backend MongoDB /leads
+    try {
+      const baseUrl = await getActiveBaseUrl();
+      await fetch(`${baseUrl}/leads`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(newLead),
+      });
+    } catch {}
+
     // Live Notification with audio chime
     await this.addNotification({
       type: 'NEW_LEAD',
@@ -445,6 +555,7 @@ export const MobileNotificationsManager = {
       targetRole: 'ADMIN',
       metadata: {
         leadId: newLead.id,
+        customerName: newLead.fullName,
       },
     });
 
@@ -458,6 +569,11 @@ export const MobileNotificationsManager = {
     await secureStorage.setItem('mobile_website_leads', JSON.stringify(updated));
     await secureStorage.setItem('website_leads', JSON.stringify(updated));
     await secureStorage.setItem('websiteLeads', JSON.stringify(updated));
+
+    try {
+      const baseUrl = await getActiveBaseUrl();
+      await fetch(`${baseUrl}/leads/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    } catch {}
 
     if (target) {
       await cascadeDeleteLeadMobile({
@@ -478,6 +594,14 @@ export const MobileNotificationsManager = {
     await secureStorage.setItem('mobile_website_leads', JSON.stringify(updated));
     await secureStorage.setItem('website_leads', JSON.stringify(updated));
     await secureStorage.setItem('websiteLeads', JSON.stringify(updated));
+    try {
+      const baseUrl = await getActiveBaseUrl();
+      await fetch(`${baseUrl}/leads/${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status, convertedCustomerId }),
+      });
+    } catch {}
     notifyNotificationSubscribers();
     return updated;
   }

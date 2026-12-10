@@ -37,9 +37,9 @@ export const ChitGroupListScreen: React.FC<{ navigation: any }> = ({ navigation 
   const [newGroupMembers, setNewGroupMembers] = useState('20');
   const [creatingGroup, setCreatingGroup] = useState(false);
 
-  const fetchGroups = async () => {
+  const fetchGroups = async (forceRefresh = false) => {
     try {
-      const data = await DataSyncManager.getChitGroups();
+      const data = await DataSyncManager.getChitGroups(forceRefresh);
       setGroups(data);
     } catch (e) {
       console.warn('Failed to load chit groups:', e);
@@ -109,7 +109,7 @@ export const ChitGroupListScreen: React.FC<{ navigation: any }> = ({ navigation 
 
   const onRefresh = () => {
     setRefreshing(true);
-    fetchGroups();
+    fetchGroups(true);
   };
 
   // Scheme counts across all groups

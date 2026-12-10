@@ -15,6 +15,7 @@ import {
   getStoredLeads, 
   updateLeadStatus, 
   deleteWebsiteLead,
+  syncLeadsFromBackend,
   onNotificationSync, 
   addSystemNotification,
   type WebsiteLead 
@@ -201,6 +202,7 @@ export const LeadsManagement: React.FC = () => {
 
   useEffect(() => {
     const timer = setTimeout(loadData, 0);
+    syncLeadsFromBackend().then(loadData).catch(() => {});
     const unsub = onNotificationSync(loadData);
     return () => {
       clearTimeout(timer);

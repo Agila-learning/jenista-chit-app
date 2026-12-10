@@ -246,6 +246,61 @@ export class ChatController {
     }
   }
 
+  /**
+   * Delete an entire conversation thread (all messages matching conversationId / customerId / phone)
+   */
+  static async deleteConversation(req: Request, res: Response, next: NextFunction) {
+    try {
+      const rawId = Array.isArray(req.params.conversationId)
+        ? req.params.conversationId[0]
+        : req.params.conversationId;
+      const cleanId = decodeURIComponent(String(rawId || '')).trim();
+      if (!cleanId) {
+        return res.status(400).json({ success: false, message: 'conversationId is required' });
+      }
+
+      const digits = cleanId.replace(/\D/g, '');
+      const filters: any[] = [{ conversationId: cleanId }, { customerId: cleanId }];
+      if (digits.length >= 10) {
+        const last10 = digits.slice(-10);
+        filters.push({ conversationId: { $regex: last10 } });
+        filters.push({ customerPhone: { $regex: last10 } });
+      }
+
+      const result = await ChatMessage.deleteMany({ $or: filters });
+      res.status(200).json({
+        success: true,
+        deletedCount: result.deletedCount || 0,
+        message: 'Conversation deleted',
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /**
+   * Delete a single chat message by its MongoDB _id
+   */
+  static async deleteMessage(req: Request, res: Response, next: NextFunction) {
+    try {
+      const rawId = Array.isArray(req.params.messageId)
+        ? req.params.messageId[0]
+        : req.params.messageId;
+      const messageId = decodeURIComponent(String(rawId || '')).trim();
+      if (!messageId) {
+        return res.status(400).json({ success: false, message: 'messageId is required' });
+      }
+
+      if (mongoose.Types.ObjectId.isValid(messageId)) {
+        await ChatMessage.findByIdAndDelete(messageId);
+      }
+
+      res.status(200).json({ success: true, message: 'Message deleted' });
+    } catch (error) {
+      next(error);
+    }
+  }
+
   // ==========================================
   // INSTAGRAM-STYLE STORIES ENDPOINTS
   // ==========================================

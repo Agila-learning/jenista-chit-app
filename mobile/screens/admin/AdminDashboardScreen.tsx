@@ -77,12 +77,12 @@ export const AdminDashboardScreen: React.FC<{ navigation: any }> = ({ navigation
   const [recentCustomers, setRecentCustomers] = useState<any[]>([]);
   const [recentLedger, setRecentLedger] = useState<any[]>([]);
 
-  const loadAllMetrics = async () => {
+  const loadAllMetrics = async (forceRefresh = false) => {
     try {
       const [custs, groups, ledger, notifs, overdueRes] = await Promise.all([
-        DataSyncManager.getCustomers(),
-        DataSyncManager.getChitGroups(),
-        DataSyncManager.getLedgerTransactions(),
+        DataSyncManager.getCustomers(forceRefresh),
+        DataSyncManager.getChitGroups(forceRefresh),
+        DataSyncManager.getLedgerTransactions(forceRefresh),
         MobileNotificationsManager.getNotifications().catch(() => []),
         DataSyncManager.getOverdueReport().catch(() => null),
       ]);
@@ -278,7 +278,7 @@ export const AdminDashboardScreen: React.FC<{ navigation: any }> = ({ navigation
 
   const onRefresh = () => {
     setRefreshing(true);
-    loadAllMetrics();
+    loadAllMetrics(true);
   };
 
   const displayName = user?.name || 'Dhanush J';

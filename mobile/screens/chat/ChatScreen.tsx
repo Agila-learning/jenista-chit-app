@@ -23,6 +23,7 @@ import { useAuth } from '../../store/AuthContext';
 import { getActiveBaseUrl, DataSyncManager } from '../../services/dataSync';
 import { secureStorage } from '../../services/storage';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { showConfirmDialog } from '../../utils/alert';
 
 export interface ChatAttachment {
   uri: string;
@@ -288,6 +289,62 @@ export const ChatScreen: React.FC<{ route?: any; navigation: any }> = ({ route, 
     }, 100);
   };
 
+  const handleDeleteMessage = (msg: Message) => {
+    const msgId = msg._id || msg.id;
+    if (!msgId || msgId === 'welcome') return;
+    showConfirmDialog(
+      'Delete Message',
+      'Delete this message permanently?',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Delete',
+          style: 'destructive',
+          onPress: async () => {
+            const nextList = messages.filter((m) => (m._id || m.id) !== msgId);
+            setMessages(nextList);
+            await secureStorage.setItem(storageKey, JSON.stringify(nextList));
+            if (msg._id) {
+              try {
+                const baseUrl = await getActiveBaseUrl();
+                await fetch(`${baseUrl}/chat/messages/${encodeURIComponent(msg._id)}`, {
+                  method: 'DELETE',
+                });
+              } catch {}
+            }
+          },
+        },
+      ]
+    );
+  };
+
+  const handleDeleteConversation = () => {
+    showConfirmDialog(
+      'Delete Conversation',
+      `Delete all messages with ${targetCustomerName}? This cannot be undone.`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Delete',
+          style: 'destructive',
+          onPress: async () => {
+            setMessages([]);
+            await secureStorage.removeItem(storageKey);
+            try {
+              const baseUrl = await getActiveBaseUrl();
+              await fetch(`${baseUrl}/chat/conversations/${encodeURIComponent(conversationId)}`, {
+                method: 'DELETE',
+              });
+            } catch {}
+            if (navigation.canGoBack()) {
+              navigation.goBack();
+            }
+          },
+        },
+      ]
+    );
+  };
+
   const quickQuestions = [
     'When is my next due?',
     'How do I claim my prize payout?',
@@ -321,6 +378,14 @@ export const ChatScreen: React.FC<{ route?: any; navigation: any }> = ({ route, 
             </Text>
           </View>
         </View>
+        {isAdminOrStaff && (
+          <TouchableOpacity
+            style={styles.infoActionBtn}
+            onPress={handleDeleteConversation}
+          >
+            <Ionicons name="trash-outline" size={19} color="#FCA5A5" />
+          </TouchableOpacity>
+        )}
         <TouchableOpacity
           style={styles.infoActionBtn}
           onPress={() => Alert.alert('Jenista Chit Support', 'Support hours: 9:00 AM - 7:00 PM IST (Mon - Sat).\nDirect Helpline: +91 98401 23456')}
@@ -358,7 +423,10 @@ export const ChatScreen: React.FC<{ route?: any; navigation: any }> = ({ route, 
                     </Text>
                   </View>
                 )}
-                <View
+                <TouchableOpacity
+                  activeOpacity={0.92}
+                  delayLongPress={350}
+                  onLongPress={() => (isAdminOrStaff || isMe) && handleDeleteMessage(item)}
                   style={[
                     styles.bubble,
                     isMe ? styles.bubbleMe : styles.bubbleOther,
@@ -417,7 +485,7 @@ export const ChatScreen: React.FC<{ route?: any; navigation: any }> = ({ route, 
                       <Ionicons name="checkmark-done" size={13} color="rgba(255, 255, 255, 0.85)" />
                     )}
                   </View>
-                </View>
+                </TouchableOpacity>
               </View>
             );
           }}
