@@ -40,9 +40,9 @@ export const CustomerScheduleScreen: React.FC<{ route: any; navigation: any }> =
   const { user } = useAuth();
   const isStaffOrAdmin = Boolean(
     user &&
-      ['SUPER_ADMIN', 'ADMIN', 'BRANCH_MANAGER', 'STAFF', 'COLLECTION_AGENT', 'ACCOUNTANT'].includes(
-        String(user.role || '').toUpperCase()
-      )
+    ['SUPER_ADMIN', 'ADMIN', 'BRANCH_MANAGER', 'STAFF', 'COLLECTION_AGENT', 'ACCOUNTANT'].includes(
+      String(user.role || '').toUpperCase()
+    )
   );
 
   const [liveCustomer, setLiveCustomer] = useState<any>(route.params?.customer || {});
@@ -73,7 +73,7 @@ export const CustomerScheduleScreen: React.FC<{ route: any; navigation: any }> =
   const [overdueModalVisible, setOverdueModalVisible] = useState(false);
   const [detailMonthRow, setDetailMonthRow] = useState<DueInstallmentRow | null>(null);
   const [withdrawModalVisible, setWithdrawModalVisible] = useState(false);
-  const [withdrawMonthInput, setWithdrawMonthInput] = useState('2');
+  const [withdrawMonthInput, setWithdrawMonthInput] = useState('1');
   const [withdrawInterestPctInput, setWithdrawInterestPctInput] = useState('1');
   const [withdrawAmountInput, setWithdrawAmountInput] = useState('');
   const [withdrawRefInput, setWithdrawRefInput] = useState('');
@@ -82,11 +82,13 @@ export const CustomerScheduleScreen: React.FC<{ route: any; navigation: any }> =
   const refreshScheduleData = async () => {
     try {
       const targetChitId = String((liveChit as any)?.chitId || (liveChit as any)?.id || 'resolve');
-      const [banks, groups, ledger, customers, finData] = await Promise.all([
+      const [banks, groups, ledger, customers, reqsList, wReqsList, finData] = await Promise.all([
         DataSyncManager.getBankAccounts(),
         DataSyncManager.getChitGroups().catch(() => []),
         DataSyncManager.getLedgerTransactions().catch(() => []),
         DataSyncManager.getCustomers().catch(() => []),
+        DataSyncManager.getPaymentRequests().catch(() => []),
+        DataSyncManager.getWithdrawalRequests().catch(() => []),
         DataSyncManager.getChitFinancials(targetChitId, {
           customerId: String(route.params?.customer?.id || route.params?.customer?.mongoId || ''),
           groupId: String(initialChit.groupId || ''),
@@ -102,23 +104,100 @@ export const CustomerScheduleScreen: React.FC<{ route: any; navigation: any }> =
       if (groups && groups.length > 0) {
         setChitGroups(groups);
       }
-      if (Array.isArray(ledger)) {
-        setLedgerTransactions(ledger);
-      }
+      // Merge APPROVED payment requests missing from receipts/ledger so mobile mirrors web immediately
+      const baseLedger: any[] = Array.isArray(ledger) ? [...ledger] : [];
+      const existingRefs = new Set<string>(
+        baseLedger.flatMap((t: any) =>
+          [t.id, t.receiptNo, t.referenceNo, t.paymentRequestId].filter(Boolean).map((v: any) => String(v).toLowerCase().trim())
+        )
+      );
+      const custPhoneClean = String(liveCustomer?.mobile || liveCustomer?.phone || '').replace(/\D/g, '').slice(-10);
+      const custIdCandidates = new Set(
+        [liveCustomer?.id, liveCustomer?.mongoId, liveCustomer?.customerCode].filter(Boolean).map((v: any) => String(v).trim())
+      );
+      (Array.isArray(reqsList) ? reqsList : [])
+        .filter((r: any) => {
+          if (r.status !== 'APPROVED') return false;
+          const rPhone = String(r.customerMobile || (r as any).mobile || '').replace(/\D/g, '').slice(-10);
+          return (
+            custIdCandidates.has(String(r.customerId || '').trim()) ||
+            (custPhoneClean && rPhone && custPhoneClean === rPhone)
+          );
+        })
+        .forEach((r: any) => {
+          const synId = `REC-${r.id}`;
+          const rRef = String(r.referenceNumber || '').toLowerCase().trim();
+          const alreadyHas =
+            existingRefs.has(synId.toLowerCase()) ||
+            existingRefs.has(String(r.id || '').toLowerCase()) ||
+            (rRef && existingRefs.has(rRef));
+          if (!alreadyHas) {
+            baseLedger.push({
+              id: synId,
+              receiptNo: synId,
+              paymentRequestId: r.id,
+              customerId: r.customerId || liveCustomer?.id,
+              customerName: r.customerName || liveCustomer?.name,
+              groupId: r.groupId || '',
+              groupName: r.groupName || r.groupId || '',
+              chitGroup: r.groupName || r.groupId || '',
+              chitId: r.chitId || r.groupId || '',
+              ticketNumber: r.ticketNumber || '',
+              scheme: r.scheme || r.planName || '',
+              monthNumber: Number(r.monthNumber || 1),
+              amount: Number(r.amount || 0),
+              paymentMode: r.paymentMode || 'UPI',
+              referenceNo: r.referenceNumber || r.id,
+              date: r.paymentDate || r.approvedAt || r.verifiedAt || r.submittedAt || new Date().toISOString(),
+              paymentDate: r.paymentDate,
+              type: 'CREDIT',
+              category: 'INSTALLMENT',
+              status: 'VERIFIED',
+            });
+          }
+        });
+      setLedgerTransactions(baseLedger);
+
+      // Find any DISBURSED withdrawal claim for this customer's chit seat
+      const matchedWReq = (Array.isArray(wReqsList) ? wReqsList : []).find((w: any) => {
+        if (w.status !== 'DISBURSED') return false;
+        const wCustId = String(w.customerId || '').trim();
+        const wPhone = String(w.mobile || '').replace(/\D/g, '').slice(-10);
+        const custMatches = custIdCandidates.has(wCustId) || (custPhoneClean && wPhone && custPhoneClean === wPhone);
+        if (!custMatches) return false;
+        const gMatches =
+          String(w.groupId || '').toLowerCase() === String(initialChit.groupId || '').toLowerCase() ||
+          String(w.groupName || '').toLowerCase() === String(initialChit.groupName || '').toLowerCase();
+        const tMatches =
+          !initialChit.ticketNumber ||
+          !w.ticketNumber ||
+          String(w.ticketNumber).replace(/^#+/, '') === String(initialChit.ticketNumber).replace(/^#+/, '');
+        return gMatches && tMatches;
+      });
+
       if (finData && Array.isArray(finData.schedule)) {
         const mapped = mapBackendFinancialsToSummary(finData);
         setBackendSummary(mapped);
         setLiveChit((prev: any) => ({
           ...prev,
           chitId: mapped.chitId || prev.chitId,
-          isWithdrawn: mapped.isWithdrawn,
-          disbursedMonth: mapped.disbursalMonthIndex || prev.disbursedMonth,
-          withdrawnAmount: mapped.withdrawnAmount ?? prev.withdrawnAmount,
+          isWithdrawn: mapped.isWithdrawn || Boolean(matchedWReq),
+          disbursedMonth: mapped.disbursalMonthIndex || matchedWReq?.disbursedMonth || prev.disbursedMonth,
+          withdrawnAmount: mapped.withdrawnAmount ?? matchedWReq?.eligibleAmount ?? prev.withdrawnAmount,
           foremanCommissionPct: mapped.foremanCommissionPct,
           postDrawInterestPct: mapped.postDrawInterestPct,
         }));
       } else {
         setBackendSummary(null);
+        if (matchedWReq) {
+          setLiveChit((prev: any) => ({
+            ...prev,
+            isWithdrawn: prev.isWithdrawn || true,
+            disbursedMonth: prev.disbursedMonth || matchedWReq.disbursedMonth || matchedWReq.monthNumber,
+            withdrawnAt: prev.withdrawnAt || matchedWReq.disbursedAt || matchedWReq.requestedAt,
+            withdrawnAmount: prev.withdrawnAmount || matchedWReq.eligibleAmount,
+          }));
+        }
       }
       if (Array.isArray(customers) && customers.length > 0) {
         const custId = String(route.params?.customer?.id || route.params?.customer?.mongoId || '').trim();
@@ -136,7 +215,19 @@ export const CustomerScheduleScreen: React.FC<{ route: any; navigation: any }> =
             const initTicket = String(initialChit.ticketNumber || '');
             return cGroup === initGroup && (!initTicket || cTicket === initTicket);
           });
-          if (matchedChit) setLiveChit(matchedChit);
+          if (matchedChit) {
+            setLiveChit(
+              matchedWReq && !matchedChit.isWithdrawn
+                ? {
+                  ...matchedChit,
+                  isWithdrawn: true,
+                  disbursedMonth: matchedChit.disbursedMonth || matchedWReq.disbursedMonth || matchedWReq.monthNumber,
+                  withdrawnAt: matchedChit.withdrawnAt || matchedWReq.disbursedAt || matchedWReq.requestedAt,
+                  withdrawnAmount: matchedChit.withdrawnAmount || matchedWReq.eligibleAmount,
+                }
+                : matchedChit
+            );
+          }
         }
       }
     } catch (e) {
@@ -218,8 +309,31 @@ export const CustomerScheduleScreen: React.FC<{ route: any; navigation: any }> =
   const isDisbursed = scheduleSummary.isWithdrawn;
   const disbursedPrize = scheduleSummary.withdrawnAmount || scheduleSummary.kpis.netPrizeOnDisbursal;
 
+  const resolveDefaultDisbursalMonth = () => {
+    const rawStart =
+      (liveChit as any)?.firstDueDate ||
+      (liveChit as any)?.dueDate ||
+      (matchedGroup as any)?.firstDueDate ||
+      (matchedGroup as any)?.startDate ||
+      (liveChit as any)?.startMonth;
+    if (rawStart) {
+      const s = String(rawStart).trim();
+      const dm = s.match(/^(\d{2})[-/](\d{2})[-/](\d{4})$/);
+      const dt = dm
+        ? new Date(Number(dm[3]), Number(dm[2]) - 1, Number(dm[1]))
+        : new Date(s.length === 7 ? `${s}-15` : s);
+      if (!isNaN(dt.getTime())) {
+        const now = new Date();
+        const diff = (now.getFullYear() - dt.getFullYear()) * 12 + (now.getMonth() - dt.getMonth()) + 1;
+        return Math.max(1, Math.min(duration || 20, diff));
+      }
+    }
+    return 1;
+  };
+
   const handleOpenWithdrawConfig = () => {
-    setWithdrawMonthInput(String(scheduleSummary.disbursalMonthIndex > 0 ? scheduleSummary.disbursalMonthIndex : 2));
+    const fallbackMonth = resolveDefaultDisbursalMonth();
+    setWithdrawMonthInput(String(scheduleSummary.disbursalMonthIndex > 0 ? scheduleSummary.disbursalMonthIndex : fallbackMonth));
     setWithdrawInterestPctInput(String(scheduleSummary.postDrawInterestPct ?? 1));
     setWithdrawAmountInput(String(scheduleSummary.withdrawnAmount || scheduleSummary.kpis.netPrizeOnDisbursal));
     setWithdrawRefInput(scheduleSummary.withdrawnRef || '');
@@ -229,7 +343,7 @@ export const CustomerScheduleScreen: React.FC<{ route: any; navigation: any }> =
   const handleSaveWithdrawalConfig = async (isWithdrawnNext: boolean) => {
     const targetId = scheduleSummary.chitId || String((liveChit as any).chitId || (liveChit as any).id || '') || 'resolve';
     const rawMonth = Number(withdrawMonthInput);
-    const dMonth = rawMonth >= 1 && rawMonth <= duration ? rawMonth : 2;
+    const dMonth = rawMonth >= 1 && rawMonth <= duration ? rawMonth : resolveDefaultDisbursalMonth();
     const intPct = withdrawInterestPctInput !== '' && !isNaN(Number(withdrawInterestPctInput)) ? Math.max(0, Number(withdrawInterestPctInput)) : 1;
     const amt = withdrawAmountInput !== '' && !isNaN(Number(withdrawAmountInput)) ? Number(withdrawAmountInput) : scheduleSummary.kpis.netPrizeOnDisbursal;
     setSavingWithdrawal(true);
@@ -491,10 +605,10 @@ export const CustomerScheduleScreen: React.FC<{ route: any; navigation: any }> =
               isPaid
                 ? styles.pillSuccess
                 : isOverdue
-                ? styles.pillDanger
-                : isPartial
-                ? styles.pillWarning
-                : styles.pillNeutral,
+                  ? styles.pillDanger
+                  : isPartial
+                    ? styles.pillWarning
+                    : styles.pillNeutral,
             ]}
           >
             <Text
@@ -503,10 +617,10 @@ export const CustomerScheduleScreen: React.FC<{ route: any; navigation: any }> =
                 isPaid
                   ? styles.textSuccess
                   : isOverdue
-                  ? styles.textDanger
-                  : isPartial
-                  ? styles.textWarning
-                  : styles.textNeutral,
+                    ? styles.textDanger
+                    : isPartial
+                      ? styles.textWarning
+                      : styles.textNeutral,
               ]}
             >
               {isOverdue && isPartial ? 'OVERDUE · PARTIAL' : item.status}
@@ -752,8 +866,8 @@ export const CustomerScheduleScreen: React.FC<{ route: any; navigation: any }> =
                         ? `Edit Month ${selectedMonthNum} Payment`
                         : `Record Month ${selectedMonthNum} Payment`
                       : selectedMonth
-                      ? `Pay Month ${selectedMonth.monthNumber} Installment`
-                      : 'Pay Installment'}
+                        ? `Pay Month ${selectedMonth.monthNumber} Installment`
+                        : 'Pay Installment'}
                   </Text>
                   <Text style={styles.modalSubtitle}>
                     {liveChit.groupName} • Due: {(scheduleSummary.schedule.find((r) => r.monthNumber === selectedMonthNum) || selectedMonth)?.dueDate}
@@ -765,12 +879,38 @@ export const CustomerScheduleScreen: React.FC<{ route: any; navigation: any }> =
               </View>
 
               <ScrollView style={{ maxHeight: 460 }} showsVerticalScrollIndicator={false}>
-                {/* Amount Banner */}
+                {/* Amount Banner & Honest Fee Breakdown */}
                 <View style={styles.modalAmountBanner}>
                   <Text style={styles.modalAmountLabel}>
-                    {isStaffOrAdmin ? `MONTH ${selectedMonthNum} AMOUNT` : 'INSTALLMENT DUE (WITH INTEREST)'}
+                    {isStaffOrAdmin
+                      ? `MONTH ${selectedMonthNum} AMOUNT`
+                      : `MONTH ${selectedMonth?.monthNumber || selectedMonthNum} PAYABLE AMOUNT`}
                   </Text>
                   <Text style={styles.modalAmountValue}>{formatCurrency(Number(payAmount) || 0)}</Text>
+                  {selectedMonth && (
+                    <View style={{ width: '100%', marginTop: 8, paddingTop: 8, borderTopWidth: 1, borderTopColor: '#FDE68A', gap: 4 }}>
+                      <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+                        <Text style={{ fontSize: 11, color: '#78350F', fontWeight: '600' }}>Base Installment Due:</Text>
+                        <Text style={{ fontSize: 11, color: '#78350F', fontWeight: '800' }}>{formatCurrency(selectedMonth.originalDue)}</Text>
+                      </View>
+                      {selectedMonth.interestCharge > 0 && (
+                        <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+                          <Text style={{ fontSize: 11, color: '#6D28D9', fontWeight: '600' }}>
+                            Post-Draw Prize Fee (+{scheduleSummary.postDrawInterestPct}%):
+                          </Text>
+                          <Text style={{ fontSize: 11, color: '#6D28D9', fontWeight: '800' }}>
+                            +{formatCurrency(selectedMonth.interestCharge)}
+                          </Text>
+                        </View>
+                      )}
+                      {selectedMonth.amountPaid > 0 && (
+                        <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+                          <Text style={{ fontSize: 11, color: '#047857', fontWeight: '600' }}>Already Paid:</Text>
+                          <Text style={{ fontSize: 11, color: '#047857', fontWeight: '800' }}>-{formatCurrency(selectedMonth.amountPaid)}</Text>
+                        </View>
+                      )}
+                    </View>
+                  )}
                 </View>
 
                 {isStaffOrAdmin && (
@@ -938,10 +1078,10 @@ export const CustomerScheduleScreen: React.FC<{ route: any; navigation: any }> =
                     {submitting
                       ? 'Saving...'
                       : isStaffOrAdmin
-                      ? isEditMode
-                        ? `Update Month ${selectedMonthNum} Payment`
-                        : `Record Month ${selectedMonthNum} Payment`
-                      : 'Submit Payment Proof'}
+                        ? isEditMode
+                          ? `Update Month ${selectedMonthNum} Payment`
+                          : `Record Month ${selectedMonthNum} Payment`
+                        : 'Submit Payment Proof'}
                   </Text>
                 </TouchableOpacity>
               </ScrollView>

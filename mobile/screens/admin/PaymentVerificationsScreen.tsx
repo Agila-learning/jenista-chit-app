@@ -32,6 +32,9 @@ export const PaymentVerificationsScreen: React.FC<{ navigation?: any }> = ({ nav
   const [disburseModalItem, setDisburseModalItem] = useState<any | null>(null);
   const [disburseRefNo, setDisburseRefNo] = useState('');
   const [disburseMode, setDisburseMode] = useState<'Bank Transfer' | 'NEFT/RTGS' | 'UPI' | 'Cheque'>('Bank Transfer');
+  const [disburseMonthInput, setDisburseMonthInput] = useState('1');
+  const [disburseAmountInput, setDisburseAmountInput] = useState('');
+  const [disburseDurationMax, setDisburseDurationMax] = useState(20);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const loadData = async () => {
@@ -184,10 +187,36 @@ export const PaymentVerificationsScreen: React.FC<{ navigation?: any }> = ({ nav
   };
 
   // Withdrawal Actions
-  const handleOpenDisburse = (item: any) => {
+  const handleOpenDisburse = async (item: any) => {
     setDisburseModalItem(item);
-    setDisburseRefNo(`DISB-${Date.now().toString().slice(-5)}`);
+    setDisburseRefNo(sanitizeUtr(String(Date.now()).slice(-12), 16));
     setDisburseMode('Bank Transfer');
+    setDisburseAmountInput(String(Number(item.eligibleAmount || 0) || ''));
+    let defaultMonth = Number(item?.disbursedMonth ?? item?.monthNumber ?? 0);
+    let maxDur = Number(item?.duration || 20);
+    try {
+      const groups = await DataSyncManager.getChitGroups();
+      const matchedGroup = groups.find(
+        (g: any) =>
+          g.id === item.groupId ||
+          g.name === item.groupName ||
+          g.name === item.groupId
+      );
+      if (matchedGroup?.duration) maxDur = Number(matchedGroup.duration);
+      if (!defaultMonth || defaultMonth < 1) {
+        const startRaw = (matchedGroup as any)?.firstDueDate || (matchedGroup as any)?.startDate;
+        if (startRaw) {
+          const sd = new Date(startRaw);
+          const now = new Date();
+          if (!isNaN(sd.getTime())) {
+            const diff = (now.getFullYear() - sd.getFullYear()) * 12 + (now.getMonth() - sd.getMonth()) + 1;
+            defaultMonth = Math.max(1, Math.min(maxDur, diff));
+          }
+        }
+      }
+    } catch {}
+    setDisburseDurationMax(maxDur || 20);
+    setDisburseMonthInput(String(defaultMonth >= 1 ? defaultMonth : 1));
   };
 
   const handleConfirmDisburse = async () => {
@@ -195,37 +224,19 @@ export const PaymentVerificationsScreen: React.FC<{ navigation?: any }> = ({ nav
       Alert.alert('Required', 'Please enter a transaction reference / UTR number.');
       return;
     }
+    const parsedMonth = Math.max(1, Math.min(disburseDurationMax || 20, Number(disburseMonthInput) || 1));
+    const parsedAmount = Number(disburseAmountInput) > 0 ? Number(disburseAmountInput) : Number(disburseModalItem.eligibleAmount || 0);
 
     setIsSubmitting(true);
     try {
       const nowIso = new Date().toISOString();
-      let resolvedMonth = Number(disburseModalItem?.disbursedMonth ?? disburseModalItem?.monthNumber ?? 0);
-      if (!resolvedMonth || resolvedMonth < 1) {
-        try {
-          const groups = await DataSyncManager.getChitGroups();
-          const matchedGroup = groups.find(
-            (g: any) =>
-              g.id === disburseModalItem.groupId ||
-              g.name === disburseModalItem.groupName ||
-              g.name === disburseModalItem.groupId
-          );
-          const startRaw = (matchedGroup as any)?.firstDueDate || (matchedGroup as any)?.startDate;
-          if (startRaw) {
-            const sd = new Date(startRaw);
-            const now = new Date();
-            if (!isNaN(sd.getTime())) {
-              const diff = (now.getFullYear() - sd.getFullYear()) * 12 + (now.getMonth() - sd.getMonth()) + 1;
-              resolvedMonth = Math.max(1, Math.min(Number((matchedGroup as any)?.duration || (matchedGroup as any)?.totalMembers || 20), diff));
-            }
-          }
-        } catch {}
-      }
-      if (!resolvedMonth || resolvedMonth < 1) resolvedMonth = 1;
-
       await DataSyncManager.updateWithdrawalRequest(disburseModalItem.id, {
         status: 'DISBURSED',
         disbursedAt: nowIso,
-        disbursedMonth: resolvedMonth,
+        disbursedMonth: parsedMonth,
+        eligibleAmount: parsedAmount,
+        disbursedAmount: parsedAmount,
+        disbursedRef: disburseRefNo.trim(),
         transactionReference: disburseRefNo.trim(),
         payoutMethod: disburseMode,
       });
@@ -234,14 +245,14 @@ export const PaymentVerificationsScreen: React.FC<{ navigation?: any }> = ({ nav
       await MobileNotificationsManager.addLiveNotification({
         type: 'PRIZE_DISBURSED',
         title: 'Prize Money Disbursed',
-        message: `Prize money of ₹${(disburseModalItem.eligibleAmount || 0).toLocaleString('en-IN')} disbursed to ${disburseModalItem.customerName} via ${disburseMode}. Ref: ${disburseRefNo}`,
+        message: `Prize money of ₹${parsedAmount.toLocaleString('en-IN')} disbursed for Month ${parsedMonth} to ${disburseModalItem.customerName} via ${disburseMode}. Ref: ${disburseRefNo}`,
         targetRole: 'ALL',
         targetUserId: disburseModalItem.customerId,
       });
 
       setDisburseModalItem(null);
       await loadData();
-      Alert.alert('Disbursement Recorded', 'Prize money disbursement has been confirmed and synced.');
+      Alert.alert('Disbursement Recorded', `Prize money recorded for Month ${parsedMonth}; +1% fee starts from Month ${parsedMonth + 1}.`);
     } catch (e: any) {
       Alert.alert('Error', e?.message || 'Failed to record disbursement');
     } finally {
@@ -578,9 +589,31 @@ export const PaymentVerificationsScreen: React.FC<{ navigation?: any }> = ({ nav
                   <Text style={styles.summaryCust}>{disburseModalItem.customerName}</Text>
                   <Text style={styles.summaryGroup}>{disburseModalItem.groupName}</Text>
                   <Text style={styles.summaryAmount}>
-                    ₹{(disburseModalItem.eligibleAmount || 0).toLocaleString('en-IN')}
+                    ₹{(Number(disburseAmountInput) || disburseModalItem.eligibleAmount || 0).toLocaleString('en-IN')}
                   </Text>
                 </View>
+
+                <Text style={styles.inputLabel}>Prize Disbursal Amount (₹):</Text>
+                <TextInput
+                  style={styles.textInput}
+                  value={disburseAmountInput}
+                  onChangeText={setDisburseAmountInput}
+                  keyboardType="numeric"
+                  placeholder="Net prize amount"
+                  placeholderTextColor={Colors.textSecondary}
+                />
+
+                <Text style={styles.inputLabel}>
+                  Disbursal Month (1 - {disburseDurationMax}) • +1% fee starts next month:
+                </Text>
+                <TextInput
+                  style={styles.textInput}
+                  value={disburseMonthInput}
+                  onChangeText={setDisburseMonthInput}
+                  keyboardType="numeric"
+                  placeholder="e.g. 1"
+                  placeholderTextColor={Colors.textSecondary}
+                />
 
                 <Text style={styles.inputLabel}>Disbursement Reference / UTR Number:</Text>
                 <TextInput

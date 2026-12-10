@@ -89,15 +89,63 @@ export const CustomerDashboardScreen: React.FC<{ navigation: any }> = ({ navigat
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [isReferModalOpen, setIsReferModalOpen] = useState(false);
 
-  // Compute accurate upcoming installment due for the current month
+  const [chitGroups, setChitGroups] = useState<any[]>([]);
+  const [selectedRegularCat, setSelectedRegularCat] = useState<number>(100000);
+  const [selectedFixedCat, setSelectedFixedCat] = useState<number>(100000);
+  const [selectedAuctionCat, setSelectedAuctionCat] = useState<number>(100000);
+
+  const getGroupDetails = (groupId?: string, groupName?: string) => {
+    const cleanId = String(groupId || '').toLowerCase().trim();
+    const cleanName = String(groupName || '').toLowerCase().trim();
+    const g = chitGroups.find((grp: any) => {
+      const gId = String(grp.id || '').toLowerCase().trim();
+      const gName = String(grp.name || '').toLowerCase().trim();
+      const gCode = String(grp.code || '').toLowerCase().trim();
+      return (
+        (cleanId && (gId === cleanId || gName === cleanId || gCode === cleanId)) ||
+        (cleanName && (gName === cleanName || gId === cleanName || gCode === cleanName))
+      );
+    });
+    const totalMembers = Number(g?.totalMembers || g?.members || g?.duration || 20);
+    const directEnrolled = Array.isArray(g?.enrolledMembers) ? g.enrolledMembers.length : 0;
+    const enrolledCount = g?.syncedToMongo
+      ? Math.max(directEnrolled, Number(g?.filled ?? 0))
+      : (Math.max(directEnrolled, Number(g?.filled ?? 0)) || (g ? 0 : totalMembers));
+    return { group: g, totalMembers, enrolledCount, remaining: Math.max(0, totalMembers - enrolledCount) };
+  };
+
+  // Compute accurate upcoming installment due for the current cycle across seats
   const upcomingDueThisMonth = useMemo(() => {
     if (!chits || chits.length === 0) return 0;
-    const sumMonthly = chits.reduce((acc, c: any) => acc + Number(c.monthlyInstallment || 5000), 0);
-    if (pendingDues > 0) {
-      return Math.min(pendingDues, sumMonthly);
-    }
-    return 0;
-  }, [chits, pendingDues]);
+    return chits.reduce((acc, c: any) => {
+      const wReq = pendingWithdrawals.find(
+        (w: any) =>
+          (w.groupId === c.groupId || w.groupName === c.groupName || w.groupId === c.groupName) &&
+          (!c.ticketNumber || !w.ticketNumber || String(w.ticketNumber).replace(/^#+/, '') === String(c.ticketNumber).replace(/^#+/, ''))
+      );
+      const mergedChit =
+        wReq?.status === 'DISBURSED' && !c.isWithdrawn
+          ? {
+              ...c,
+              isWithdrawn: true,
+              disbursedMonth: c.disbursedMonth || wReq.disbursedMonth || wReq.monthNumber,
+              withdrawnAt: c.withdrawnAt || wReq.disbursedAt || wReq.requestedAt,
+              withdrawnAmount: c.withdrawnAmount || wReq.eligibleAmount,
+            }
+          : c;
+      const gDetails = getGroupDetails(c.groupId, c.groupName);
+      const summ = buildCustomerChitSchedule({
+        customer: customerRecord || user,
+        chit: mergedChit,
+        group: gDetails.group,
+        ledgerTransactions: transactions,
+      });
+      const firstUnpaid = summ.schedule.find((r) => r.status !== 'PAID');
+      if (!firstUnpaid) return acc;
+      const rem = Math.max(0, firstUnpaid.revisedDue - (firstUnpaid.amountPaid || 0));
+      return acc + (rem > 0 ? rem : firstUnpaid.revisedDue);
+    }, 0);
+  }, [chits, pendingWithdrawals, chitGroups, customerRecord, user, transactions]);
 
   const handleShareReferral = async () => {
     const rawId = (user?.phone || user?.id || '8921').replace(/\D/g, '');
@@ -113,11 +161,6 @@ export const CustomerDashboardScreen: React.FC<{ navigation: any }> = ({ navigat
       copyToClipboard(refLink, 'referral-link');
     }
   };
-
-  const [selectedRegularCat, setSelectedRegularCat] = useState<number>(100000);
-  const [selectedFixedCat, setSelectedFixedCat] = useState<number>(100000);
-  const [selectedAuctionCat, setSelectedAuctionCat] = useState<number>(100000);
-  const [chitGroups, setChitGroups] = useState<any[]>([]);
 
   const fetchCustomerProfile = async () => {
     try {
@@ -180,8 +223,9 @@ export const CustomerDashboardScreen: React.FC<{ navigation: any }> = ({ navigat
         (r: any) =>
           r.customerId === user.id ||
           (foundId && r.customerId === foundId) ||
-          (user.phone && r.customerMobile?.replace(/\D/g, '') === cleanUserPhone) ||
-          (user.phone && r.mobile?.replace(/\D/g, '') === cleanUserPhone)
+          (foundCode && r.customerId === foundCode) ||
+          (cleanUserPhone && r.customerMobile && String(r.customerMobile).replace(/\D/g, '').endsWith(cleanUserPhone.slice(-10))) ||
+          (cleanUserPhone && r.mobile && String(r.mobile).replace(/\D/g, '').endsWith(cleanUserPhone.slice(-10)))
       );
       setPendingRequests(userReqs);
 
@@ -231,15 +275,54 @@ export const CustomerDashboardScreen: React.FC<{ navigation: any }> = ({ navigat
       const userWReqs = (wReqsList || []).filter(
         (w: any) =>
           w.customerId === user.id ||
-          (user.phone && w.mobile?.replace(/\D/g, '') === cleanUserPhone)
+          (foundId && w.customerId === foundId) ||
+          (foundCode && w.customerId === foundCode) ||
+          (cleanUserPhone && w.mobile && String(w.mobile).replace(/\D/g, '').endsWith(cleanUserPhone.slice(-10)))
       );
       setPendingWithdrawals(userWReqs);
 
       if (found) {
         setCustomerRecord(found);
-        setTotalInvested(Number(found.totalPaid || 0));
-        setPendingDues(Number(found.pending || 0));
-        setChits(found.chits || []);
+        const foundChits = Array.isArray(found.chits) ? found.chits : [];
+        let schedPaidSum = 0;
+        let schedRemainingSum = 0;
+        const activeGroups = groups && groups.length > 0 ? groups : chitGroups;
+        foundChits.forEach((c: any) => {
+          const wReq = userWReqs.find(
+            (w: any) =>
+              (w.groupId === c.groupId || w.groupName === c.groupName || w.groupId === c.groupName) &&
+              (!c.ticketNumber || !w.ticketNumber || String(w.ticketNumber).replace(/^#+/, '') === String(c.ticketNumber).replace(/^#+/, ''))
+          );
+          const mergedChit =
+            wReq?.status === 'DISBURSED' && !c.isWithdrawn
+              ? {
+                  ...c,
+                  isWithdrawn: true,
+                  disbursedMonth: c.disbursedMonth || wReq.disbursedMonth || wReq.monthNumber,
+                  withdrawnAt: c.withdrawnAt || wReq.disbursedAt || wReq.requestedAt,
+                  withdrawnAmount: c.withdrawnAmount || wReq.eligibleAmount,
+                }
+              : c;
+          const matchedGrp = activeGroups.find((grp: any) => {
+            const gId = String(grp.id || '').toLowerCase().trim();
+            const gName = String(grp.name || '').toLowerCase().trim();
+            const cId = String(c.groupId || '').toLowerCase().trim();
+            const cName = String(c.groupName || '').toLowerCase().trim();
+            return (cId && (gId === cId || gName === cId)) || (cName && (gName === cName || gId === cName));
+          });
+          const s = buildCustomerChitSchedule({
+            customer: found,
+            chit: mergedChit,
+            group: matchedGrp,
+            ledgerTransactions: userTrx,
+          });
+          schedPaidSum += Number(s.totalPaidAmount || 0);
+          schedRemainingSum += Number(s.remainingBalanceDue || 0);
+        });
+        const txPaidSum = userTrx.reduce((s: number, t: any) => s + Number(t.amount || 0), 0);
+        setTotalInvested(Math.max(Number(found.totalPaid || 0), schedPaidSum, txPaidSum));
+        setPendingDues(foundChits.length > 0 ? schedRemainingSum : Number(found.pending || 0));
+        setChits(foundChits);
       } else {
         setCustomerRecord(null);
         setTotalInvested(0);
@@ -252,26 +335,6 @@ export const CustomerDashboardScreen: React.FC<{ navigation: any }> = ({ navigat
       setLoading(false);
       setRefreshing(false);
     }
-  };
-
-  const getGroupDetails = (groupId?: string, groupName?: string) => {
-    const cleanId = String(groupId || '').toLowerCase().trim();
-    const cleanName = String(groupName || '').toLowerCase().trim();
-    const g = chitGroups.find((grp: any) => {
-      const gId = String(grp.id || '').toLowerCase().trim();
-      const gName = String(grp.name || '').toLowerCase().trim();
-      const gCode = String(grp.code || '').toLowerCase().trim();
-      return (
-        (cleanId && (gId === cleanId || gName === cleanId || gCode === cleanId)) ||
-        (cleanName && (gName === cleanName || gId === cleanName || gCode === cleanName))
-      );
-    });
-    const totalMembers = Number(g?.totalMembers || g?.members || g?.duration || 20);
-    const directEnrolled = Array.isArray(g?.enrolledMembers) ? g.enrolledMembers.length : 0;
-    const enrolledCount = g?.syncedToMongo
-      ? Math.max(directEnrolled, Number(g?.filled ?? 0))
-      : (Math.max(directEnrolled, Number(g?.filled ?? 0)) || (g ? 0 : totalMembers));
-    return { group: g, totalMembers, enrolledCount, remaining: Math.max(0, totalMembers - enrolledCount) };
   };
 
   useEffect(() => {
@@ -433,13 +496,26 @@ export const CustomerDashboardScreen: React.FC<{ navigation: any }> = ({ navigat
   const fixedPlan = useMemo(() => calculateFixedPlanSchedule(selectedFixedCat), [selectedFixedCat]);
   const auctionPlan = useMemo(() => calculateAuctionPlanSchedule(selectedAuctionCat), [selectedAuctionCat]);
 
-  // Total Withdrawn metric
+  // Total Withdrawn metric (deduplicated per chit vs withdrawal claim)
   const totalWithdrawnAmount = useMemo(() => {
-    const fromChits = chits.reduce((acc, c: any) => acc + (c.isWithdrawn ? Number(c.withdrawnAmount || 0) : 0), 0);
-    const fromWReqs = pendingWithdrawals
-      .filter((w) => w.status === 'DISBURSED')
+    const matchedClaimIds = new Set<string>();
+    const fromChits = chits.reduce((acc, c: any) => {
+      const wReq = pendingWithdrawals.find(
+        (w: any) =>
+          w.status === 'DISBURSED' &&
+          (w.groupId === c.groupId || w.groupName === c.groupName || w.groupId === c.groupName) &&
+          (!c.ticketNumber || !w.ticketNumber || String(w.ticketNumber).replace(/^#+/, '') === String(c.ticketNumber).replace(/^#+/, ''))
+      );
+      if (wReq?.id) matchedClaimIds.add(wReq.id);
+      if (c.isWithdrawn || wReq?.status === 'DISBURSED') {
+        return acc + Number(c.withdrawnAmount || wReq?.eligibleAmount || 0);
+      }
+      return acc;
+    }, 0);
+    const unmatchedWReqs = pendingWithdrawals
+      .filter((w) => w.status === 'DISBURSED' && !matchedClaimIds.has(w.id))
       .reduce((acc, w) => acc + Number(w.eligibleAmount || 0), 0);
-    return fromChits + fromWReqs;
+    return fromChits + unmatchedWReqs;
   }, [chits, pendingWithdrawals]);
 
   return (
@@ -598,8 +674,33 @@ export const CustomerDashboardScreen: React.FC<{ navigation: any }> = ({ navigat
             activeOpacity={0.85}
             onPress={() => {
               if (chits.length > 0) {
-                setPaymentModalChit(chits[0]);
-                setPayAmount(String(upcomingDueThisMonth > 0 ? upcomingDueThisMonth : (chits[0]?.monthlyInstallment || 5000)));
+                const primary: any = chits[0];
+                const wReq = pendingWithdrawals.find(
+                  (w: any) =>
+                    (w.groupId === primary.groupId || w.groupName === primary.groupName || w.groupId === primary.groupName) &&
+                    (!primary.ticketNumber || !w.ticketNumber || String(w.ticketNumber).replace(/^#+/, '') === String(primary.ticketNumber).replace(/^#+/, ''))
+                );
+                const mergedPrimary =
+                  wReq?.status === 'DISBURSED' && !primary.isWithdrawn
+                    ? {
+                        ...primary,
+                        isWithdrawn: true,
+                        disbursedMonth: primary.disbursedMonth || wReq.disbursedMonth || wReq.monthNumber,
+                        withdrawnAt: primary.withdrawnAt || wReq.disbursedAt || wReq.requestedAt,
+                        withdrawnAmount: primary.withdrawnAmount || wReq.eligibleAmount,
+                      }
+                    : primary;
+                const gD = getGroupDetails(primary.groupId, primary.groupName);
+                const s = buildCustomerChitSchedule({
+                  customer: customerRecord || user,
+                  chit: mergedPrimary,
+                  group: gD.group,
+                  ledgerTransactions: transactions,
+                });
+                const unpaidRow = s.schedule.find((r) => r.status !== 'PAID') || s.schedule[0];
+                const rem = unpaidRow ? (Math.max(0, unpaidRow.revisedDue - (unpaidRow.amountPaid || 0)) || unpaidRow.revisedDue) : (primary.monthlyInstallment || 5000);
+                const isAdv = !unpaidRow || (unpaidRow.monthNumber > 1 && primary.paymentStatus === 'PAID');
+                handleOpenPay(primary, isAdv, rem, unpaidRow?.monthNumber || 1);
               }
             }}
           >
@@ -835,7 +936,7 @@ export const CustomerDashboardScreen: React.FC<{ navigation: any }> = ({ navigat
                     (item.paymentStatus === 'PAID' && scheduleSummary.remainingBalanceDue === 0);
                   const targetRow = firstUnpaidRow || scheduleSummary.schedule[scheduleSummary.schedule.length - 1];
                   const nextDueStr = targetRow ? targetRow.dueDate : (item as any)?.dueDate || '15 Oct, 2026';
-                  const amountDueForChit = targetRow ? targetRow.revisedDue : item.monthlyInstallment || 5000;
+                  const amountDueForChit = targetRow ? (Math.max(0, targetRow.revisedDue - (targetRow.amountPaid || 0)) || targetRow.revisedDue) : (item.monthlyInstallment || 5000);
                   const duration = Number(item.duration || scheduleSummary.totalDurationMonths || 20);
                   const baseMonthlyDue = Math.round(chitVal / duration);
                   const monthlyInterest = Math.round(chitVal * 0.01); // 1% per month post-disbursal fee
@@ -1293,7 +1394,11 @@ export const CustomerDashboardScreen: React.FC<{ navigation: any }> = ({ navigat
                 {chits.map((item, idx) => {
                   const chitVal = item.chitValue || 100000;
                   const netPrize = chitVal * 0.95;
-                  const wReq = pendingWithdrawals.find((w) => w.groupId === item.groupId);
+                  const wReq = pendingWithdrawals.find(
+                    (w) =>
+                      (w.groupId === item.groupId || w.groupName === item.groupName || w.groupId === item.groupName) &&
+                      (!item.ticketNumber || !w.ticketNumber || String(w.ticketNumber).replace(/^#+/, '') === String(item.ticketNumber).replace(/^#+/, ''))
+                  );
                   const isDisbursed = item.isWithdrawn || (wReq && wReq.status === 'DISBURSED');
                   const isPending = wReq && wReq.status === 'PENDING_ADMIN_DISBURSAL';
 
@@ -1448,6 +1553,66 @@ export const CustomerDashboardScreen: React.FC<{ navigation: any }> = ({ navigat
                 </View>
 
                 <ScrollView style={{ maxHeight: 420 }} showsVerticalScrollIndicator={false}>
+                  {(() => {
+                    const modalWReq = pendingWithdrawals.find(
+                      (w: any) =>
+                        w.status === 'DISBURSED' &&
+                        (w.groupId === paymentModalChit.groupId || w.groupName === paymentModalChit.groupName || w.groupId === paymentModalChit.groupName) &&
+                        (!paymentModalChit.ticketNumber || !w.ticketNumber || String(w.ticketNumber).replace(/^#+/, '') === String(paymentModalChit.ticketNumber).replace(/^#+/, ''))
+                    );
+                    const modalChitMerged =
+                      modalWReq && !paymentModalChit.isWithdrawn
+                        ? {
+                            ...paymentModalChit,
+                            isWithdrawn: true,
+                            disbursedMonth: paymentModalChit.disbursedMonth || modalWReq.disbursedMonth || modalWReq.monthNumber,
+                            withdrawnAt: paymentModalChit.withdrawnAt || modalWReq.disbursedAt || modalWReq.requestedAt,
+                            withdrawnAmount: paymentModalChit.withdrawnAmount || modalWReq.eligibleAmount,
+                          }
+                        : paymentModalChit;
+                    const gD = getGroupDetails(paymentModalChit.groupId, paymentModalChit.groupName);
+                    const modalSumm = buildCustomerChitSchedule({
+                      customer: customerRecord || user,
+                      chit: modalChitMerged,
+                      group: gD.group,
+                      ledgerTransactions: transactions,
+                    });
+                    const mRow = modalSumm.schedule.find((r) => r.monthNumber === (paymentModalMonth || 1));
+                    if (!mRow) return null;
+                    return (
+                      <View style={{ backgroundColor: '#FFFBEB', borderColor: '#FDE68A', borderWidth: 1, borderRadius: 10, padding: 10, marginBottom: 12, gap: 4 }}>
+                        <Text style={{ fontSize: 11, fontWeight: '800', color: '#92400E', marginBottom: 2 }}>
+                          MONTH {mRow.monthNumber} ({mRow.monthName}) BREAKDOWN
+                        </Text>
+                        <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+                          <Text style={{ fontSize: 11, color: '#78350F', fontWeight: '600' }}>Base Installment Due:</Text>
+                          <Text style={{ fontSize: 11, color: '#78350F', fontWeight: '800' }}>{formatCurrency(mRow.originalDue)}</Text>
+                        </View>
+                        {mRow.interestCharge > 0 && (
+                          <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+                            <Text style={{ fontSize: 11, color: '#6D28D9', fontWeight: '600' }}>
+                              Post-Draw Prize Fee (+{modalSumm.postDrawInterestPct}%):
+                            </Text>
+                            <Text style={{ fontSize: 11, color: '#6D28D9', fontWeight: '800' }}>
+                              +{formatCurrency(mRow.interestCharge)}
+                            </Text>
+                          </View>
+                        )}
+                        {mRow.amountPaid > 0 && (
+                          <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+                            <Text style={{ fontSize: 11, color: '#047857', fontWeight: '600' }}>Already Paid:</Text>
+                            <Text style={{ fontSize: 11, color: '#047857', fontWeight: '800' }}>-{formatCurrency(mRow.amountPaid)}</Text>
+                          </View>
+                        )}
+                        <View style={{ flexDirection: 'row', justifyContent: 'space-between', paddingTop: 4, borderTopWidth: 1, borderTopColor: '#FDE68A' }}>
+                          <Text style={{ fontSize: 12, color: '#0F172A', fontWeight: '800' }}>Total Payable Amount:</Text>
+                          <Text style={{ fontSize: 12, color: '#0F172A', fontWeight: '900' }}>
+                            {formatCurrency(Math.max(0, mRow.revisedDue - (mRow.amountPaid || 0)) || mRow.revisedDue)}
+                          </Text>
+                        </View>
+                      </View>
+                    );
+                  })()}
                   <Text style={styles.inputLabel}>
                     {isAdvancePayment ? 'ADVANCE PAYMENT AMOUNT (₹)' : 'PAYMENT AMOUNT (₹)'}
                   </Text>

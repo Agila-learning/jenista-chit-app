@@ -29,10 +29,12 @@ export interface ChitPlan {
 
 export interface CustomerChit {
   id?: string;
+  chitId?: string;
   groupId: string;
   groupName: string;
   chitValue: number;
   duration: number;
+  months?: number;
   ticketNumber: string;
   scheme: 'Regular' | 'Fixed' | 'Auction';
   monthlyInstallment?: number;
@@ -40,7 +42,13 @@ export interface CustomerChit {
   pendingDue?: number;
   paymentStatus?: string;
   joiningDate?: string;
+  firstDueDate?: string;
+  dueDate?: string;
   isWithdrawn?: boolean;
+  disbursedMonth?: number;
+  withdrawnAt?: string;
+  withdrawnAmount?: number;
+  postDrawInterestPct?: number;
 }
 
 export interface Customer {
@@ -77,6 +85,7 @@ export interface Customer {
 
 export interface ChitGroup {
   id: string;
+  code?: string;
   name: string;
   type: string;
   value: number;
@@ -85,6 +94,8 @@ export interface ChitGroup {
   members: number;
   filled: number;
   status: string;
+  startDate?: string;
+  firstDueDate?: string;
 }
 
 export interface LedgerTransaction {
@@ -126,6 +137,7 @@ export interface PaymentRequest {
   customerMobile?: string;
   groupId: string;
   groupName?: string;
+  chitId?: string;
   planName?: string;
   scheme?: string;
   monthNumber?: number | string;
@@ -135,9 +147,12 @@ export interface PaymentRequest {
   referenceNumber: string;
   screenshotUrl?: string;
   requestedAt: string;
+  submittedAt?: string;
+  paymentDate?: string;
   status: 'PENDING' | 'APPROVED' | 'REJECTED' | 'PENDING_VERIFICATION' | 'SUBMITTED' | string;
   adminNotes?: string;
   approvedAt?: string;
+  verifiedAt?: string;
   rejectedAt?: string;
   bankAccountId?: string;
   bankName?: string;

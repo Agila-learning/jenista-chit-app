@@ -139,11 +139,11 @@ export const getActiveBaseUrl = async (): Promise<string> => {
 
   // 3. For native devices (Android APK, Standalone, Emulator), test candidate endpoints
   const isReleaseApk = typeof __DEV__ !== 'undefined' ? !__DEV__ : false;
+  const isPrivateUrl = (u?: string) => Boolean(u && /^(https?:\/\/)?(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.|127\.0\.|localhost)/i.test(u));
   const candidates = (isReleaseApk
     ? [
         PROD_API_URL,
-        customEnvUrl,
-        `http://${LOCAL_DEV_IP}:${envPort}/api/v1`,
+        !isPrivateUrl(customEnvUrl) ? customEnvUrl : undefined,
       ]
     : [
         `http://${LOCAL_DEV_IP}:${envPort}/api/v1`,
@@ -159,7 +159,7 @@ export const getActiveBaseUrl = async (): Promise<string> => {
   for (const candidate of uniqueCandidates) {
     try {
       const controller = new AbortController();
-      const waitMs = candidate === PROD_API_URL ? 4000 : 1500;
+      const waitMs = candidate === PROD_API_URL ? (isReleaseApk ? 6000 : 4000) : 1500;
       const timeout = setTimeout(() => controller.abort(), waitMs);
       const healthUrl = `${candidate.replace(/\/api\/v1\/?$/, '')}/health`;
       const res = await fetch(healthUrl, {
@@ -853,13 +853,24 @@ export const DataSyncManager = {
     );
     const existingChits = targetCust && Array.isArray(targetCust.chits) ? targetCust.chits : [];
     const takenTickets = new Set<number>();
+    const normGrp = (v: any) => String(v || '').trim().toLowerCase();
+    const targetGrpId = normGrp(params.groupId);
+    const targetGrpName = normGrp(params.groupName);
+    const matchesTargetGroup = (gId: any, gName: any) => {
+      const a = normGrp(gId);
+      const b = normGrp(gName);
+      return Boolean(
+        (targetGrpId && (a === targetGrpId || b === targetGrpId)) ||
+        (targetGrpName && (b === targetGrpName || a === targetGrpName))
+      );
+    };
     const addTaken = (t: any) => {
       const n = Number(String(t || '').replace(/[^0-9]/g, ''));
       if (Number.isInteger(n) && n > 0) takenTickets.add(n);
     };
     customers.forEach((c) => {
       (Array.isArray(c.chits) ? c.chits : []).forEach((ch: any) => {
-        if (ch.groupId === params.groupId || ch.groupName === params.groupName) {
+        if (matchesTargetGroup(ch.groupId, ch.groupName)) {
           addTaken(ch.ticketNumber);
         }
       });
@@ -870,7 +881,7 @@ export const DataSyncManager = {
         const mems = JSON.parse(rawMem);
         if (Array.isArray(mems)) {
           mems.forEach((m: any) => {
-            if (m.groupId === params.groupId || m.groupName === params.groupName) {
+            if (matchesTargetGroup(m.groupId, m.groupName)) {
               addTaken(m.ticketNumber);
             }
           });
@@ -894,7 +905,7 @@ export const DataSyncManager = {
       ? `${ymdMatch[1]}-${ymdMatch[2]}-${ymdMatch[3]}`
       : new Date(Date.now() + 15 * 86400000).toISOString().split('T')[0];
 
-    const newChit = {
+    let newChit: any = {
       id: uniqueChitId,
       chitId: uniqueChitId,
       groupId: params.groupId,
@@ -911,33 +922,41 @@ export const DataSyncManager = {
       dueDate: resolvedIsoDue,
     };
 
-    // 1. Sync directly to MongoDB customer record (both PATCH /customers/:id and POST /customers/:id/chits)
+    // 1. Sync atomically via POST /customers/:id/chits so MongoDB enforces unique group tickets
     const targetLookupId = targetCust?.mongoId || targetCust?.id || params.customerId;
-    // Keep other chits, including other plans/tickets within the same group
-    const otherChits = existingChits.filter((ch: any) => 
-      !(ch.groupId === params.groupId && String(ch.ticketNumber) === String(nextTicket))
-    );
     try {
       const baseUrl = await getActiveBaseUrl();
-      // Update customer scheme and interestedPlan in backend
-      await fetch(`${baseUrl}/customers/${encodeURIComponent(targetLookupId)}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          scheme: params.scheme,
-          interestedPlan: params.groupName,
-          chits: [newChit, ...otherChits],
-        }),
-      });
-
-      await fetch(`${baseUrl}/customers/${encodeURIComponent(targetLookupId)}/chits`, {
+      const postRes = await fetch(`${baseUrl}/customers/${encodeURIComponent(targetLookupId)}/chits`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(newChit),
       });
-    } catch (e) {
+      if (postRes.status === 409) {
+        const errJson = await postRes.json().catch(() => ({}));
+        throw new Error(errJson?.message || 'Ticket number is already allocated in this chit group.');
+      }
+      if (postRes.ok) {
+        const postJson = await postRes.json().catch(() => null);
+        const serverCust = postJson?.data;
+        const serverChits = Array.isArray(serverCust?.chits) ? serverCust.chits : [];
+        const syncedCreated =
+          serverChits.find((ch: any) => String(ch.chitId || ch.id) === uniqueChitId) ||
+          serverChits[serverChits.length - 1];
+        if (syncedCreated) {
+          newChit = { ...newChit, ...syncedCreated, syncedToMongo: true };
+        }
+      }
+    } catch (e: any) {
+      if (String(e?.message || '').toLowerCase().includes('ticket')) {
+        throw e;
+      }
       console.warn('Backend sync chit error:', e);
     }
+
+    // 2. Keep other chits cleanly in local cache alongside the server-verified seat
+    const otherChits = existingChits.filter((ch: any) =>
+      !(matchesTargetGroup(ch.groupId, ch.groupName) && String(ch.ticketNumber) === String(newChit.ticketNumber))
+    );
 
     // 2. Update local state
     const updatedCusts = customers.map((c) => {
@@ -1584,13 +1603,20 @@ export const DataSyncManager = {
       customerMobile: m.customerMobile || m.mobile || '',
       groupId: m.groupId || '',
       groupName: m.groupName || m.groupId || 'Chit Group',
+      chitId: m.chitId || undefined,
+      planName: m.planName || m.scheme || undefined,
+      scheme: m.scheme || m.planName || undefined,
+      monthNumber: m.monthNumber ?? 1,
       ticketNumber: m.ticketNumber || '1',
       amount: Number(m.amount || 0),
       paymentMode: m.paymentMode || 'UPI',
       referenceNumber: m.referenceNumber || m.referenceNo || '',
       status: m.status || 'PENDING',
-      requestedAt: m.requestedAt || m.createdAt || new Date().toISOString(),
+      requestedAt: m.requestedAt || m.submittedAt || m.createdAt || new Date().toISOString(),
+      submittedAt: m.submittedAt || m.requestedAt || m.createdAt,
+      paymentDate: m.paymentDate || undefined,
       approvedAt: m.approvedAt,
+      verifiedAt: m.verifiedAt || m.approvedAt,
       rejectedAt: m.rejectedAt,
       adminNotes: m.adminNotes,
     }));
@@ -1635,14 +1661,18 @@ export const DataSyncManager = {
       const sameGroup = String(r.groupId || r.groupName || '').toLowerCase() === String(reqData.groupId || reqData.groupName || '').toLowerCase();
       const sameMonth = String(r.monthNumber || '1') === String(monthNumber);
       const samePlan = String(r.planName || r.scheme || 'Regular').toLowerCase() === String(planName).toLowerCase();
+      const reqTick = String(reqData.ticketNumber || '').replace(/^#+/, '').trim();
+      const rowTick = String(r.ticketNumber || '').replace(/^#+/, '').trim();
+      const sameTicket = !reqTick || !rowTick || reqTick === rowTick;
       const isActive = r.status === 'PENDING' || r.status === 'APPROVED' || (r as any).status === 'PENDING_VERIFICATION';
-      return sameCust && sameGroup && sameMonth && samePlan && isActive;
+      return sameCust && sameGroup && sameMonth && samePlan && sameTicket && isActive;
     });
 
     if (isDuplicate) {
       throw new Error(`Duplicate Payment Alert: A payment request for Group ${reqData.groupName || reqData.groupId} (${planName} Plan - Month ${monthNumber}) is already submitted. Duplicate requests are not permitted.`);
     }
 
+    const nowIso = new Date().toISOString();
     const newReq: PaymentRequest = {
       id,
       customerId: reqData.customerId || 'CUST',
@@ -1650,6 +1680,7 @@ export const DataSyncManager = {
       customerMobile: reqData.customerMobile || '',
       groupId: reqData.groupId || '',
       groupName: reqData.groupName || reqData.groupId || 'Chit Group',
+      chitId: reqData.chitId,
       planName,
       scheme: planName,
       monthNumber,
@@ -1658,7 +1689,9 @@ export const DataSyncManager = {
       paymentMode: reqData.paymentMode || 'UPI',
       referenceNumber: reqData.referenceNumber || `REF-${Date.now().toString().slice(-5)}`,
       status: 'PENDING',
-      requestedAt: new Date().toISOString(),
+      requestedAt: reqData.requestedAt || nowIso,
+      submittedAt: reqData.submittedAt || nowIso,
+      paymentDate: reqData.paymentDate,
       adminNotes: reqData.adminNotes,
     };
 

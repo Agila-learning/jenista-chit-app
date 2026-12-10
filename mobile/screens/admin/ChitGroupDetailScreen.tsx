@@ -107,7 +107,10 @@ export const ChitGroupDetailScreen: React.FC<{ route: any; navigation: any }> = 
 
             if (isMatch) {
               const custId = c.id || (c as any).customerCode || c.mongoId || 'CUST';
-              const ticket = String(ch.ticketNumber || matched.length + 1);
+              const usedNums = new Set(matched.map((x) => Number(String(x.ticketNumber || '').replace(/[^0-9]/g, ''))).filter((n) => n > 0));
+              let fallbackNum = 1;
+              while (usedNums.has(fallbackNum)) fallbackNum++;
+              const ticket = String(ch.ticketNumber || fallbackNum);
               const rawChitId = String(ch.chitId || ch.id || '').trim();
               const hasRealChit = Boolean(rawChitId && !rawChitId.startsWith('MEM-') && rawChitId !== String(custId) && !/^\+?\d{10,13}$/.test(rawChitId));
               const resolvedChitId = hasRealChit
@@ -159,7 +162,10 @@ export const ChitGroupDetailScreen: React.FC<{ route: any; navigation: any }> = 
 
               if (isMatch) {
                 const custId = m.customerId || m.id || m.mobile || 'CUST';
-                const ticket = String(m.ticketNumber || matched.length + 1);
+                const usedNums = new Set(matched.map((x) => Number(String(x.ticketNumber || '').replace(/[^0-9]/g, ''))).filter((n) => n > 0));
+                let fallbackNum = 1;
+                while (usedNums.has(fallbackNum)) fallbackNum++;
+                const ticket = String(m.ticketNumber || fallbackNum);
                 const key = `${custId}-${ticket}`;
 
                 if (!seenKey.has(key)) {
