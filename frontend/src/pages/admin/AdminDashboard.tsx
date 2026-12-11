@@ -1220,8 +1220,19 @@ export const AdminDashboard = () => {
       const val = Number(customChitValue) || Number(selectedGroup.customerChitAmount ? Number(selectedGroup.customerChitAmount) * Number(selectedGroup.members || 20) : selectedGroup.value) || 0;
       const months = Number(customerEnrollMonths) || Number(selectedGroup.months) || 20;
       const gStartMonth = selectedGroup.startMonth || selectedGroup.startingMonth;
-      const defaultFirstDue = gStartMonth ? `${gStartMonth}-15` : new Date().toISOString().split('T')[0];
+      const defaultFirstDue = selectedGroup.firstDueDate || (gStartMonth ? `${gStartMonth}-15` : new Date().toISOString().split('T')[0]);
       const effectiveDueDate = parseDmyToIso(dueDate) || defaultFirstDue;
+      const chitStartMonth = effectiveDueDate ? effectiveDueDate.slice(0, 7) : gStartMonth;
+      const paymentStartsLabel = (() => {
+        const parts = String(effectiveDueDate || '').split('-');
+        if (parts.length >= 2) {
+          const dt = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2] || 15));
+          if (!isNaN(dt.getTime())) {
+            return dt.toLocaleDateString('en-IN', { month: 'short', year: 'numeric' });
+          }
+        }
+        return undefined;
+      })();
       const installment = Number(customerEnrollInstallment) || (months > 0 && val > 0 ? Math.round(val / months) : 0);
       const memberScheme = customerEnrollScheme || 'Regular';
 
@@ -1261,7 +1272,8 @@ export const AdminDashboard = () => {
         joinedDate: new Date().toISOString(),
         dueDate: effectiveDueDate,
         firstDueDate: effectiveDueDate,
-        startMonth: gStartMonth || effectiveDueDate.slice(0, 7),
+        startMonth: chitStartMonth,
+        ...(paymentStartsLabel ? { paymentStartsMonth: paymentStartsLabel } : {}),
         paymentStatus: 'DUE'
       };
 
@@ -1280,7 +1292,8 @@ export const AdminDashboard = () => {
         ticketNumber: newTicketNum.toString(),
         dueDate: effectiveDueDate,
         firstDueDate: effectiveDueDate,
-        startMonth: gStartMonth || effectiveDueDate.slice(0, 7),
+        startMonth: chitStartMonth,
+        ...(paymentStartsLabel ? { paymentStartsMonth: paymentStartsLabel } : {}),
         paymentStatus: 'DUE',
         joinedAt: new Date().toISOString()
       };
@@ -1374,7 +1387,10 @@ export const AdminDashboard = () => {
           monthlyInstallment: memberRecord.monthlyInstallment,
           joinedAt: memberRecord.joinedAt,
           paymentStatus: 'DUE',
-          dueDate: memberRecord.dueDate
+          dueDate: memberRecord.dueDate,
+          firstDueDate: memberRecord.firstDueDate,
+          startMonth: memberRecord.startMonth,
+          ...(paymentStartsLabel ? { paymentStartsMonth: paymentStartsLabel } : {}),
         }
       ];
       localStorage.setItem('chitGroupMemberships', JSON.stringify(newMemberships));
@@ -1549,10 +1565,12 @@ export const AdminDashboard = () => {
         monthlyInstallment: tInstallment,
         ticketNumber: cleanTick,
         paymentStatus: m.paymentStatus || 'DUE',
-        dueDate: m.dueDate,
+        firstDueDate: m.firstDueDate || m.dueDate,
+        dueDate: m.dueDate || m.firstDueDate,
+        startMonth: m.startMonth,
         joiningDate: m.joiningDate || m.joinedAt || fullCust?.createdAt,
         monthJoined: m.monthJoined || fullCust?.monthJoined,
-        paymentStartsMonth: m.paymentStartsMonth || fullCust?.paymentStartsMonth,
+        paymentStartsMonth: m.paymentStartsMonth || (!m.firstDueDate && !m.dueDate && !m.startMonth ? fullCust?.paymentStartsMonth : undefined),
         chits: [{
           id: resolvedChitId,
           chitId: resolvedChitId,
@@ -1566,7 +1584,10 @@ export const AdminDashboard = () => {
           ticketNumber: cleanTick,
           totalPaid: Number(m.totalPaid || 0),
           paymentStatus: m.paymentStatus || 'DUE',
-          dueDate: m.dueDate,
+          firstDueDate: m.firstDueDate || m.dueDate,
+          dueDate: m.dueDate || m.firstDueDate,
+          startMonth: m.startMonth,
+          paymentStartsMonth: m.paymentStartsMonth,
           joiningDate: m.joiningDate || m.joinedAt
         }]
       });
@@ -1597,7 +1618,10 @@ export const AdminDashboard = () => {
           monthlyInstallment: ch.monthlyInstallment,
           totalPaid: ch.totalPaid,
           paymentStatus: ch.paymentStatus,
-          dueDate: ch.dueDate,
+          firstDueDate: ch.firstDueDate || ch.dueDate,
+          dueDate: ch.dueDate || ch.firstDueDate,
+          startMonth: ch.startMonth,
+          paymentStartsMonth: ch.paymentStartsMonth,
           joiningDate: ch.joiningDate
         }, cIdx * 10 + chIdx);
       });
@@ -1744,8 +1768,8 @@ export const AdminDashboard = () => {
 
         const joinDateObj = new Date(chit?.joiningDate || c.joiningDate || c.createdAt || Date.now());
         const monthJoined = c.monthJoined || chit?.monthJoined || (!isNaN(joinDateObj.getTime()) ? joinDateObj.toLocaleDateString('en-IN', { month: 'short', year: 'numeric' }) : '—');
-        const gStartStr = activeGroup?.startMonth || activeGroup?.startingMonth || chit?.startMonth || chit?.firstDueDate;
-        let paymentStartsFrom = c.paymentStartsMonth || chit?.paymentStartsMonth;
+        const gStartStr = chit?.firstDueDate || chit?.dueDate || chit?.startMonth || (c as any).firstDueDate || (c as any).dueDate || activeGroup?.startMonth || activeGroup?.startingMonth || activeGroup?.firstDueDate;
+        let paymentStartsFrom = chit?.paymentStartsMonth || (!chit?.firstDueDate && !chit?.dueDate && !chit?.startMonth ? c.paymentStartsMonth : undefined);
         if (!paymentStartsFrom && gStartStr) {
           try {
             const p = new Date(gStartStr.length === 7 ? `${gStartStr}-15` : gStartStr);
@@ -2307,12 +2331,17 @@ export const AdminDashboard = () => {
                   ? Math.round(Number(defaultVal) / Number(defaultMonths)).toString()
                   : (activeGroup?.customerChitAmount?.toString() || '');
                 setCustomerEnrollInstallment(calculatedDue);
-                const d = new Date();
-                d.setDate(15);
-                if (d.getTime() < Date.now()) {
-                  d.setMonth(d.getMonth() + 1);
+                const seedStart = activeGroup?.firstDueDate || (activeGroup?.startMonth ? `${activeGroup.startMonth}-15` : '');
+                if (seedStart) {
+                  setDueDate(formatIsoToDmy(seedStart));
+                } else {
+                  const d = new Date();
+                  d.setDate(15);
+                  if (d.getTime() < Date.now()) {
+                    d.setMonth(d.getMonth() + 1);
+                  }
+                  setDueDate(formatIsoToDmy(d));
                 }
-                setDueDate(formatIsoToDmy(d));
                 setSearchMobile('');
                 setFoundCustomer(null);
                 setVerificationCustomer(null);
@@ -2469,8 +2498,8 @@ export const AdminDashboard = () => {
 
                         const joinDateObj = new Date(chit?.joiningDate || c.joiningDate || c.createdAt || renderNowMs);
                         const monthJoined = c.monthJoined || chit?.monthJoined || (!isNaN(joinDateObj.getTime()) ? joinDateObj.toLocaleDateString('en-IN', { month: 'short', year: 'numeric' }) : '—');
-                        const gStartStr = activeGroup?.startMonth || activeGroup?.startingMonth || chit?.startMonth || chit?.firstDueDate;
-                        let paymentStartsFrom = c.paymentStartsMonth || chit?.paymentStartsMonth;
+                        const gStartStr = chit?.firstDueDate || chit?.dueDate || chit?.startMonth || (c as any).firstDueDate || (c as any).dueDate || activeGroup?.startMonth || activeGroup?.startingMonth || activeGroup?.firstDueDate;
+                        let paymentStartsFrom = chit?.paymentStartsMonth || (!chit?.firstDueDate && !chit?.dueDate && !chit?.startMonth ? c.paymentStartsMonth : undefined);
                         if (!paymentStartsFrom && gStartStr) {
                           try {
                             const p = new Date(gStartStr.length === 7 ? `${gStartStr}-15` : gStartStr);
@@ -3934,10 +3963,16 @@ export const AdminDashboard = () => {
                                   ? Math.round(Number(defaultVal) / Number(defaultMonths)).toString()
                                   : (g?.customerChitAmount?.toString() || '');
                                 setCustomerEnrollInstallment(calculatedDue);
-                                const d = new Date();
-                                d.setDate(15);
-                                if (d.getTime() < Date.now()) {
-                                  d.setMonth(d.getMonth() + 1);
+                                const seedStart = g?.firstDueDate || (g?.startMonth ? `${g.startMonth}-15` : '');
+                                if (seedStart) {
+                                  setDueDate(formatIsoToDmy(seedStart));
+                                } else {
+                                  const d = new Date();
+                                  d.setDate(15);
+                                  if (d.getTime() < Date.now()) {
+                                    d.setMonth(d.getMonth() + 1);
+                                  }
+                                  setDueDate(formatIsoToDmy(d));
                                 }
                                 setSearchMobile('');
                                 setFoundCustomer(null);

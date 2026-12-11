@@ -537,8 +537,8 @@ export const ChitGroupDetail = () => {
     setCustomChitValueInput(String(chitValue || 100000));
     setCustomInstallmentInput(String(installmentPerMember || 5000));
     setDurationInput(String(group?.duration || group?.months || 20));
-    const gStart = (group as any)?.startMonth || (group as any)?.startingMonth;
-    setFirstDueDateInput(formatIsoToDmy(gStart ? `${gStart}-15` : new Date()));
+    const gStart = (group as any)?.firstDueDate || (group as any)?.startMonth || (group as any)?.startingMonth;
+    setFirstDueDateInput(formatIsoToDmy(gStart || new Date()));
     setJoiningDateInput(formatIsoToDmy(new Date()));
     setSelectedCustomer(null);
     setMemberSearchQuery('');
@@ -584,7 +584,17 @@ export const ChitGroupDetail = () => {
     const finalInstallment = cleanInstVal > 0 ? cleanInstVal : (finalDuration > 0 ? Math.round(finalChitValue / finalDuration) : (Number(installmentPerMember) || 5000));
     const normalizedJoiningDate = parseDmyToIso(joiningDateInput) || new Date().toISOString().split('T')[0];
     const effectiveFirstDueDate = parseDmyToIso(firstDueDateInput) || normalizedJoiningDate;
-    const gStartMonth = (group as any)?.startMonth || (group as any)?.startingMonth || (effectiveFirstDueDate ? effectiveFirstDueDate.slice(0, 7) : undefined);
+    const gStartMonth = (effectiveFirstDueDate ? effectiveFirstDueDate.slice(0, 7) : undefined) || (group as any)?.startMonth || (group as any)?.startingMonth;
+    const paymentStartsMonthLabel = (() => {
+      const parts = String(effectiveFirstDueDate || '').split('-');
+      if (parts.length >= 2) {
+        const dt = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2] || 15));
+        if (!isNaN(dt.getTime())) {
+          return dt.toLocaleDateString('en-IN', { month: 'short', year: 'numeric' });
+        }
+      }
+      return undefined;
+    })();
 
     const uniqueChitId = `CHIT-${String(group.id || group.code || 'GRP').replace(/[^a-zA-Z0-9-]/g, '').slice(0, 12)}-${String(ticketNo).replace(/[^a-zA-Z0-9]/g, '') || '1'}-${Math.random().toString(36).substring(2, 6).toUpperCase()}`;
 
@@ -609,6 +619,7 @@ export const ChitGroupDetail = () => {
       firstDueDate: effectiveFirstDueDate,
       dueDate: effectiveFirstDueDate,
       startMonth: gStartMonth,
+      ...(paymentStartsMonthLabel ? { paymentStartsMonth: paymentStartsMonthLabel } : {}),
       status: 'ACTIVE'
     };
     localStorage.setItem('chitGroupMemberships', JSON.stringify([newMembership, ...existingMemberships]));
@@ -630,6 +641,7 @@ export const ChitGroupDetail = () => {
       firstDueDate: effectiveFirstDueDate,
       dueDate: effectiveFirstDueDate,
       startMonth: gStartMonth,
+      ...(paymentStartsMonthLabel ? { paymentStartsMonth: paymentStartsMonthLabel } : {}),
       status: 'ACTIVE'
     };
 

@@ -208,7 +208,7 @@ export const parseStartYearMonthDay = (params: {
 
   for (const raw of candidates) {
     const s = String(raw).trim();
-    const ym = s.match(/^(\d{4})-(\d{2})$/);
+    const ym = s.match(/^(\d{4})-(\d{1,2})$/);
     if (ym) {
       return {
         year: parseInt(ym[1], 10),
@@ -217,7 +217,7 @@ export const parseStartYearMonthDay = (params: {
         joiningIso: validJoin.toISOString(),
       };
     }
-    const dmy = s.match(/^(\d{2})[-/](\d{2})[-/](\d{4})$/);
+    const dmy = s.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$/);
     if (dmy) {
       return {
         year: parseInt(dmy[3], 10),
@@ -226,7 +226,7 @@ export const parseStartYearMonthDay = (params: {
         joiningIso: validJoin.toISOString(),
       };
     }
-    const ymd = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    const ymd = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
     if (ymd) {
       return {
         year: parseInt(ymd[1], 10),

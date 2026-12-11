@@ -123,6 +123,9 @@ async function enrichGroupsWithOccupancy(groups: any[]) {
         duration: Number(s.durationMonths || g.durationMonths || 20),
         paymentStatus: s.paymentStatus || 'DUE',
         joiningDate: s.joiningDate || s.createdAt,
+        firstDueDate: s.firstDueDate || s.dueDate,
+        dueDate: s.firstDueDate || s.dueDate,
+        startMonth: s.startMonth,
         status: s.status || 'ACTIVE',
       });
     });
@@ -160,6 +163,10 @@ async function enrichGroupsWithOccupancy(groups: any[]) {
             duration: Number(ch.duration || ch.months || g.durationMonths || 20),
             paymentStatus: ch.paymentStatus || 'DUE',
             joiningDate: ch.joiningDate || c.createdAt,
+            firstDueDate: ch.firstDueDate || ch.dueDate,
+            dueDate: ch.dueDate || ch.firstDueDate,
+            startMonth: ch.startMonth,
+            paymentStartsMonth: ch.paymentStartsMonth,
             status: ch.status || 'ACTIVE',
           });
         }

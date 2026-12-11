@@ -989,12 +989,12 @@ export const DataSyncManager = {
     const uniqueChitId = `CHIT-${grpTag}-T${nextTicket}-${Math.random().toString(36).substring(2, 6).toUpperCase()}`;
 
     const rawDueInput = String(params.firstDueDate || params.dueDate || '').trim();
-    const dmyMatch = rawDueInput.match(/^(\d{2})[-/](\d{2})[-/](\d{4})$/);
-    const ymdMatch = rawDueInput.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    const dmyMatch = rawDueInput.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$/);
+    const ymdMatch = rawDueInput.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
     const resolvedIsoDue = dmyMatch
-      ? `${dmyMatch[3]}-${dmyMatch[2]}-${dmyMatch[1]}`
+      ? `${dmyMatch[3]}-${dmyMatch[2].padStart(2, '0')}-${dmyMatch[1].padStart(2, '0')}`
       : ymdMatch
-      ? `${ymdMatch[1]}-${ymdMatch[2]}-${ymdMatch[3]}`
+      ? `${ymdMatch[1]}-${ymdMatch[2].padStart(2, '0')}-${ymdMatch[3].padStart(2, '0')}`
       : new Date(Date.now() + 15 * 86400000).toISOString().split('T')[0];
 
     let newChit: any = {
@@ -1012,6 +1012,7 @@ export const DataSyncManager = {
       joinedDate: new Date().toISOString(),
       firstDueDate: resolvedIsoDue,
       dueDate: resolvedIsoDue,
+      startMonth: resolvedIsoDue.slice(0, 7),
     };
 
     // 1. Sync atomically via POST /customers/:id/chits so MongoDB enforces unique group tickets
