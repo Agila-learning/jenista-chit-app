@@ -146,7 +146,10 @@ export const Sidebar = ({
       setPendingLeadsCount(leads.filter((l: any) => l.status === 'NEW').length);
     };
     window.addEventListener('storage', updateCounts);
-    const interval = setInterval(updateCounts, 3000);
+    const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      updateCounts();
+    }, 20000);
     return () => {
       window.removeEventListener('storage', updateCounts);
       clearInterval(interval);

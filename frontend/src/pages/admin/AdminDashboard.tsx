@@ -705,31 +705,35 @@ export const AdminDashboard = () => {
       }
     }, 0);
 
-    // Listen to real-time storage updates
+    // Listen to real-time storage updates (debounced so rapid bursts coalesce smoothly)
+    let storageDebounceTimer: ReturnType<typeof setTimeout> | null = null;
     const handleStorageChange = () => {
-      syncAndLoadAllGroups();
-      const freshC = localStorage.getItem('mockCustomers');
-      if (freshC) {
-        try {
-          const parsed = JSON.parse(freshC);
-          setCustomers(Array.isArray(parsed) ? parsed.filter((cust: any) => !isMockCustomer(cust)) : []);
-        } catch {
-          setCustomers([]);
+      if (storageDebounceTimer) clearTimeout(storageDebounceTimer);
+      storageDebounceTimer = setTimeout(() => {
+        syncAndLoadAllGroups();
+        const freshC = localStorage.getItem('mockCustomers');
+        if (freshC) {
+          try {
+            const parsed = JSON.parse(freshC);
+            setCustomers(Array.isArray(parsed) ? parsed.filter((cust: any) => !isMockCustomer(cust)) : []);
+          } catch {
+            setCustomers([]);
+          }
         }
-      }
-      loadPaymentRequests();
-      try {
-        const freshRecs = JSON.parse(localStorage.getItem('staffReceipts') || '[]');
-        setStaffReceiptsList(Array.isArray(freshRecs) ? freshRecs : []);
-      } catch {
-        setStaffReceiptsList([]);
-      }
-      try {
-        const freshWithdrawals = JSON.parse(localStorage.getItem('withdrawalRequests') || '[]');
-        setWithdrawalRequests(Array.isArray(freshWithdrawals) ? freshWithdrawals.filter((w: any) => !isWithdrawalDeleted(w.id || w._id) && !isCustomerOrLeadDeleted(w.customerId, w.mobile, w.customerName) && !isDeletedGroup({ id: w.groupId, name: w.groupName })) : []);
-      } catch {
-        setWithdrawalRequests([]);
-      }
+        loadPaymentRequests();
+        try {
+          const freshRecs = JSON.parse(localStorage.getItem('staffReceipts') || '[]');
+          setStaffReceiptsList(Array.isArray(freshRecs) ? freshRecs : []);
+        } catch {
+          setStaffReceiptsList([]);
+        }
+        try {
+          const freshWithdrawals = JSON.parse(localStorage.getItem('withdrawalRequests') || '[]');
+          setWithdrawalRequests(Array.isArray(freshWithdrawals) ? freshWithdrawals.filter((w: any) => !isWithdrawalDeleted(w.id || w._id) && !isCustomerOrLeadDeleted(w.customerId, w.mobile, w.customerName) && !isDeletedGroup({ id: w.groupId, name: w.groupName })) : []);
+        } catch {
+          setWithdrawalRequests([]);
+        }
+      }, 250);
     };
 
     window.addEventListener('storage', handleStorageChange);
@@ -1007,6 +1011,7 @@ export const AdminDashboard = () => {
     return () => {
       clearTimeout(initTimer);
       clearTimeout(bootstrapTimer);
+      if (storageDebounceTimer) clearTimeout(storageDebounceTimer);
       window.removeEventListener('storage', handleStorageChange);
       window.removeEventListener('groupSync', handleStorageChange);
       window.removeEventListener('paymentSync', handleStorageChange);

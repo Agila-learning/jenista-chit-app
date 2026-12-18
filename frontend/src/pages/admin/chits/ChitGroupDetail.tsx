@@ -82,6 +82,7 @@ export const ChitGroupDetail = () => {
   const [collectMonth, setCollectMonth] = useState(1);
   const [collectMode, setCollectMode] = useState('Cash');
   const [collectReference, setCollectReference] = useState('');
+  const [collectPaymentDate, setCollectPaymentDate] = useState(() => new Date().toISOString().split('T')[0]);
 
   // Auto-dismiss toast
   useEffect(() => {
@@ -397,7 +398,8 @@ export const ChitGroupDetail = () => {
         cust.chits.forEach((chit: any) => {
           const cGId = String(chit.groupId || '').trim().toLowerCase();
           const cGName = String(chit.groupName || '').trim().toLowerCase();
-          if (cGId === targetGroupId || cGName === targetGroupName || (targetGroupId && cGId.includes(targetGroupId))) {
+          const exactGrp = (targetGroupId && (cGId === targetGroupId || cGName === targetGroupId)) || (targetGroupName && (cGName === targetGroupName || cGId === targetGroupName));
+          if (exactGrp) {
             const ticketNum = String(chit.ticketNumber || membersList.length + 1);
             const custName = chit.customerName || cust.name || cust.fullName || 'Customer';
             upsertGroupMember({
@@ -554,6 +556,7 @@ export const ChitGroupDetail = () => {
     setCollectMonth(currentMonth > 0 ? currentMonth : 1);
     setCollectMode('Cash');
     setCollectReference('');
+    setCollectPaymentDate(new Date().toISOString().split('T')[0]);
     setIsCollectModalOpen(true);
   };
 
@@ -745,6 +748,10 @@ export const ChitGroupDetail = () => {
       const custName = collectMember.customerName || collectMember.name;
       const ticketNum = collectMember.ticketNumber;
       const memberScheme = collectMember.scheme ? String(collectMember.scheme).toLowerCase().trim() : '';
+      const resolvedPaymentDateStr = collectPaymentDate || new Date().toISOString().split('T')[0];
+      const resolvedPaymentIso = resolvedPaymentDateStr.includes('T')
+        ? resolvedPaymentDateStr
+        : new Date(`${resolvedPaymentDateStr}T12:00:00`).toISOString();
 
       // 1. Create entry in master ledgerTransactions
       const existingLedger = JSON.parse(localStorage.getItem('ledgerTransactions') || '[]');
@@ -752,7 +759,7 @@ export const ChitGroupDetail = () => {
         id: receiptNo,
         receiptNo: receiptNo,
         syncedToMongo: false,
-        date: new Date().toISOString(),
+        date: resolvedPaymentIso,
         type: 'CREDIT',
         category: 'INSTALLMENT',
         amount: amt,
@@ -781,8 +788,8 @@ export const ChitGroupDetail = () => {
       const existingStaff = JSON.parse(localStorage.getItem('staffReceipts') || '[]');
       const staffEntry = {
         receiptNo: receiptNo,
-        date: new Date().toISOString().split('T')[0],
-        timestamp: new Date().toISOString(),
+        date: resolvedPaymentDateStr,
+        timestamp: resolvedPaymentIso,
         customerId: custId,
         customerName: custName,
         mobileNumber: collectMember.mobile || '',
@@ -1162,19 +1169,26 @@ export const ChitGroupDetail = () => {
             </div>
             <p className="text-blue-200 text-xs sm:text-sm font-medium flex items-center flex-wrap gap-2">
               <span>{group.id || group.code} • {isAuction ? 'Registered Auction Plan' : 'Fixed Collection Plan'} • {duration} Months</span>
-              {(group as any)?.startMonth && (
-                <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-amber-400 text-slate-950 font-black text-xs">
-                  Starts: {(() => {
-                    try {
-                      const parts = String((group as any).startMonth).split('-');
-                      const d = new Date(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1, 1);
-                      return d.toLocaleDateString('en-IN', { month: 'short', year: 'numeric' });
-                    } catch {
-                      return (group as any).startMonth;
-                    }
-                  })()}
-                </span>
-              )}
+              {(() => {
+                const rawGrpStart =
+                  (group as any)?.startMonth ||
+                  ((group as any)?.firstDueDate ? String((group as any).firstDueDate).slice(0, 7) : '') ||
+                  ((group as any)?.startDate ? new Date((group as any).startDate).toISOString().slice(0, 7) : '');
+                if (!rawGrpStart) return null;
+                return (
+                  <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-amber-400 text-slate-950 font-black text-xs">
+                    Starts: {(() => {
+                      try {
+                        const parts = String(rawGrpStart).split('-');
+                        const d = new Date(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1, 1);
+                        return !isNaN(d.getTime()) ? d.toLocaleDateString('en-IN', { month: 'short', year: 'numeric' }) : rawGrpStart;
+                      } catch {
+                        return rawGrpStart;
+                      }
+                    })()}
+                  </span>
+                );
+              })()}
             </p>
           </div>
         </div>
@@ -1584,7 +1598,7 @@ export const ChitGroupDetail = () => {
                       <th className="p-3.5 text-left">Scheme Plan</th>
                       <th className="p-3.5 text-right">Monthly Due</th>
                       <th className="p-3.5 text-center">Duration</th>
-                      <th className="p-3.5 text-left">Joining Date</th>
+                      <th className="p-3.5 text-left">First Due / Start</th>
                       <th className="p-3.5 text-center">Month {currentMonth} Status</th>
                       <th className="p-3.5 text-center">Actions</th>
                     </tr>
@@ -1667,8 +1681,20 @@ export const ChitGroupDetail = () => {
                             <td className="p-3.5 text-center font-bold text-slate-700">
                               {m.months || m.duration || duration} Mos
                             </td>
-                            <td className="p-3.5 text-slate-500 font-medium">
-                              {m.joiningDate || m.joinedAt || '—'}
+                            <td className="p-3.5 text-slate-600 font-semibold">
+                              {(() => {
+                                const rawDt = m.firstDueDate || m.dueDate || m.startMonth || (group as any)?.firstDueDate || (group as any)?.startMonth || m.joiningDate || m.joinedAt;
+                                if (!rawDt) return '—';
+                                const dmy = formatIsoToDmy(String(rawDt));
+                                const parts = String(rawDt).match(/^(\d{4})-(\d{1,2})/);
+                                if (parts) {
+                                  const dt = new Date(parseInt(parts[1], 10), parseInt(parts[2], 10) - 1, 15);
+                                  if (!isNaN(dt.getTime())) {
+                                    return `${dt.toLocaleDateString('en-IN', { month: 'short', year: 'numeric' })} (${dmy})`;
+                                  }
+                                }
+                                return dmy || String(rawDt);
+                              })()}
                             </td>
                             <td className="p-3.5 text-center">
                               {hasPaid ? (
@@ -2425,8 +2451,26 @@ export const ChitGroupDetail = () => {
                   </div>
                 </div>
 
-                {/* Payment Mode & Reference */}
+                {/* Payment Date & Mode */}
                 <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
+                      Payment Date *
+                    </label>
+                    <input
+                      type="date"
+                      value={collectPaymentDate}
+                      onChange={(e) => setCollectPaymentDate(e.target.value)}
+                      required
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                    />
+                    {collectPaymentDate && (
+                      <span className="text-[10px] text-slate-500 font-mono block mt-1">
+                        Selected: {formatIsoToDmy(collectPaymentDate)}
+                      </span>
+                    )}
+                  </div>
+
                   <div>
                     <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
                       Payment Mode *
@@ -2442,19 +2486,20 @@ export const ChitGroupDetail = () => {
                       <option value="Cheque">Cheque</option>
                     </select>
                   </div>
+                </div>
 
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
-                      Ref / UTR Number
-                    </label>
-                    <input
-                      type="text"
-                      value={collectReference}
-                      onChange={(e) => setCollectReference(e.target.value)}
-                      placeholder="e.g. UTR-12345678"
-                      className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
-                    />
-                  </div>
+                {/* Ref / UTR Number */}
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
+                    Ref / UTR Number
+                  </label>
+                  <input
+                    type="text"
+                    value={collectReference}
+                    onChange={(e) => setCollectReference(e.target.value)}
+                    placeholder="e.g. UTR-12345678"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                  />
                 </div>
 
                 {/* Direct Link to Full Receipts Desk */}

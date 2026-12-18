@@ -745,12 +745,21 @@ export const CustomerProfile = () => {
       .then(() => syncReceiptsWithBackend())
       .then(() => loadCustomer())
       .catch(() => { });
-    window.addEventListener('storage', loadCustomer);
-    window.addEventListener('ledgerSync', loadCustomer);
-    const interval = setInterval(loadCustomer, 4000);
+    let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+    const debouncedLoad = () => {
+      if (debounceTimer) clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(() => { loadCustomer(); }, 300);
+    };
+    window.addEventListener('storage', debouncedLoad);
+    window.addEventListener('ledgerSync', debouncedLoad);
+    const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      loadCustomer();
+    }, 20000);
     return () => {
-      window.removeEventListener('storage', loadCustomer);
-      window.removeEventListener('ledgerSync', loadCustomer);
+      if (debounceTimer) clearTimeout(debounceTimer);
+      window.removeEventListener('storage', debouncedLoad);
+      window.removeEventListener('ledgerSync', debouncedLoad);
       clearInterval(interval);
     };
   }, [id]);

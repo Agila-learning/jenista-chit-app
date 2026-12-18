@@ -279,6 +279,30 @@ export class FinancialService {
         session ? { session } : undefined
       );
       subscription = createdSub;
+    } else {
+      // Keep existing ChitSubscription start dates aligned with explicit embedded/group changes
+      const explicitEmbeddedDue = matchedEmbedded.firstDueDate || matchedEmbedded.dueDate;
+      const explicitEmbeddedStart = matchedEmbedded.startMonth;
+      let dirty = false;
+      if (explicitEmbeddedDue && !subscription.firstDueDate) {
+        subscription.firstDueDate = explicitEmbeddedDue;
+        dirty = true;
+      }
+      if (explicitEmbeddedStart && !subscription.startMonth) {
+        subscription.startMonth = explicitEmbeddedStart;
+        dirty = true;
+      }
+      if (!subscription.firstDueDate && group?.firstDueDate) {
+        subscription.firstDueDate = group.firstDueDate;
+        dirty = true;
+      }
+      if (!subscription.startMonth && group?.startMonth) {
+        subscription.startMonth = group.startMonth;
+        dirty = true;
+      }
+      if (dirty) {
+        await subscription.save(session ? { session } : undefined).catch(() => {});
+      }
     }
 
     return { subscription, customer };
@@ -411,6 +435,8 @@ export class FinancialService {
       ...(embeddedChit || {}),
       ...subscription.toObject(),
       chitId: subscription.chitId,
+      firstDueDate: subscription.firstDueDate || embeddedChit?.firstDueDate || embeddedChit?.dueDate || group?.firstDueDate,
+      startMonth: subscription.startMonth || embeddedChit?.startMonth || group?.startMonth,
       isWithdrawn: subscription.isWithdrawn || Boolean(embeddedChit?.isWithdrawn),
       withdrawnAmount: subscription.withdrawnAmount || embeddedChit?.withdrawnAmount || 0,
       disbursedMonth: subscription.disbursedMonth || embeddedChit?.disbursedMonth || embeddedChit?.withdrawnMonth,

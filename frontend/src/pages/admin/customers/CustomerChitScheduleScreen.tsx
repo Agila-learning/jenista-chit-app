@@ -134,72 +134,94 @@ export const CustomerChitScheduleScreen = () => {
       // Normalize groupParam for resilient matching (handles URL encoded characters like %20, symbols like ₹ and commas)
       const cleanGroupParam = decodeURIComponent(groupParam || '').trim().toLowerCase();
 
-      // Check group from mockChitGroups first so targetGroup metadata (scheme, duration, value) is known
+      // Check group from mockChitGroups first (preferring exact ID/code/name matches before fallback)
       let targetGroup: any = null;
+      const matchExactGroup = (g: any, normParam: string) => {
+        if (!normParam) return false;
+        const gId = String(g.id || '').trim().toLowerCase();
+        const gCode = String(g.code || g.groupCode || '').trim().toLowerCase();
+        const gName = String(g.name || g.groupName || '').trim().toLowerCase();
+        return gId === normParam || gCode === normParam || gName === normParam;
+      };
       try {
-        const groups = JSON.parse(localStorage.getItem('mockChitGroups') || '[]');
+        let groups = JSON.parse(localStorage.getItem('mockChitGroups') || '[]');
+        if ((!Array.isArray(groups) || groups.length === 0) && cleanGroupParam) {
+          const grpRes: any = await fetchClient('/chit-groups').catch(() => null);
+          if (grpRes?.data && Array.isArray(grpRes.data)) {
+            groups = grpRes.data.map((bg: any) => ({
+              ...bg,
+              id: bg.groupCode || bg.id || bg._id,
+              code: bg.groupCode || bg.code,
+              name: bg.groupName || bg.name,
+            }));
+          }
+        }
         setChitGroups(groups);
-        targetGroup = groups.find((g: any) => {
-          const gId = String(g.id || '').toLowerCase();
-          const gCode = String(g.code || '').toLowerCase();
-          const gName = String(g.name || '').toLowerCase();
-          return (
-            (cleanGroupParam && (gId === cleanGroupParam || gCode === cleanGroupParam || gName === cleanGroupParam)) ||
-            (cleanGroupParam && (gId.includes(cleanGroupParam) || cleanGroupParam.includes(gId) || gName.includes(cleanGroupParam) || cleanGroupParam.includes(gName)))
-          );
-        });
+        targetGroup = groups.find((g: any) => matchExactGroup(g, cleanGroupParam));
+        if (!targetGroup && cleanGroupParam) {
+          targetGroup = groups.find((g: any) => {
+            const gId = String(g.id || '').trim().toLowerCase();
+            const gName = String(g.name || '').trim().toLowerCase();
+            return (gId && gId === cleanGroupParam) || (gName && gName === cleanGroupParam);
+          });
+        }
       } catch { }
 
       let matchedChit: any = null;
       if (foundCustomer?.chits && Array.isArray(foundCustomer.chits)) {
+        // Exact chitId or exact group match first
         matchedChit = foundCustomer.chits.find((ch: any) => {
           const cChitId = String(ch.chitId || ch.id || '').trim();
           if (chitIdParam && cChitId) return cChitId === chitIdParam;
           if (!cleanGroupParam && !ticketParam) return true;
-          const chId = String(ch.groupId || '').toLowerCase();
-          const chName = String(ch.groupName || '').toLowerCase();
-          const grpMatch = !cleanGroupParam || (
-            chId === cleanGroupParam ||
-            chName === cleanGroupParam ||
-            chId.includes(cleanGroupParam) ||
-            cleanGroupParam.includes(chId) ||
-            chName.includes(cleanGroupParam) ||
-            cleanGroupParam.includes(chName)
-          );
+          const chId = String(ch.groupId || '').trim().toLowerCase();
+          const chName = String(ch.groupName || '').trim().toLowerCase();
+          const grpMatch = !cleanGroupParam || chId === cleanGroupParam || chName === cleanGroupParam;
           if (!grpMatch) return false;
           if (ticketParam) return isSameTicket(ch.ticketNumber, ticketParam);
           return true;
         });
+        // Flexible fallback only if exact failed
+        if (!matchedChit && cleanGroupParam) {
+          matchedChit = foundCustomer.chits.find((ch: any) => {
+            const chId = String(ch.groupId || '').trim().toLowerCase();
+            const chName = String(ch.groupName || '').trim().toLowerCase();
+            const grpMatch =
+              (targetGroup && (chId === String(targetGroup.id || '').toLowerCase() || chName === String(targetGroup.name || '').toLowerCase())) ||
+              chId.includes(cleanGroupParam) ||
+              chName.includes(cleanGroupParam);
+            if (!grpMatch) return false;
+            if (ticketParam) return isSameTicket(ch.ticketNumber, ticketParam);
+            return true;
+          });
+        }
       }
 
       // Fallback: check chitGroupMemberships
       if (!matchedChit) {
         try {
           const memberships = JSON.parse(localStorage.getItem('chitGroupMemberships') || '[]');
-          const memberFound = memberships.find((m: any) => {
-            const mChitId = String(m.chitId || m.id || '').trim();
-            if (chitIdParam && isRealChitId(mChitId, targetId, m.mobile || m.phone) && mChitId === chitIdParam) {
+          const findMemberRow = (allowPartial: boolean) =>
+            memberships.find((m: any) => {
+              const mChitId = String(m.chitId || m.id || '').trim();
+              if (chitIdParam && isRealChitId(mChitId, targetId, m.mobile || m.phone) && mChitId === chitIdParam) {
+                return true;
+              }
+              const mPhone10 = normalizePhone10(m.mobile || m.phone);
+              const fPhone10 = normalizePhone10(foundCustomer?.mobile || foundCustomer?.phone);
+              const matchesCust = m.customerId === targetId || m.customerId === foundCustomer?.id || m.customerId === foundCustomer?.customerCode || (fPhone10 && mPhone10 === fPhone10);
+              if (!matchesCust) return false;
+              if (cleanGroupParam) {
+                const mId = String(m.groupId || '').trim().toLowerCase();
+                const mName = String(m.groupName || '').trim().toLowerCase();
+                const exact = mId === cleanGroupParam || mName === cleanGroupParam;
+                const partial = allowPartial && (mId.includes(cleanGroupParam) || mName.includes(cleanGroupParam));
+                if (!exact && !partial) return false;
+              }
+              if (ticketParam) return isSameTicket(m.ticketNumber, ticketParam);
               return true;
-            }
-            const mPhone10 = normalizePhone10(m.mobile || m.phone);
-            const fPhone10 = normalizePhone10(foundCustomer?.mobile || foundCustomer?.phone);
-            const matchesCust = m.customerId === targetId || m.customerId === foundCustomer?.id || m.customerId === foundCustomer?.customerCode || (fPhone10 && mPhone10 === fPhone10);
-            if (!matchesCust) return false;
-            if (cleanGroupParam) {
-              const mId = String(m.groupId || '').toLowerCase();
-              const mName = String(m.groupName || '').toLowerCase();
-              const grpMatch =
-                mId === cleanGroupParam ||
-                mName === cleanGroupParam ||
-                mId.includes(cleanGroupParam) ||
-                cleanGroupParam.includes(mId) ||
-                mName.includes(cleanGroupParam) ||
-                cleanGroupParam.includes(mName);
-              if (!grpMatch) return false;
-            }
-            if (ticketParam) return isSameTicket(m.ticketNumber, ticketParam);
-            return true;
-          });
+            });
+          const memberFound = findMemberRow(false) || findMemberRow(true);
           if (memberFound) {
             const resolvedMemberChitId = isRealChitId(memberFound.chitId || memberFound.id, targetId, memberFound.mobile || memberFound.phone)
               ? String(memberFound.chitId || memberFound.id).trim()
@@ -213,7 +235,11 @@ export const CustomerChitScheduleScreen = () => {
               chitValue: memberFound.chitValue || 100000,
               monthlyInstallment: memberFound.monthlyInstallment || 5000,
               duration: memberFound.months || memberFound.duration || 20,
-              joiningDate: memberFound.joiningDate || new Date().toISOString(),
+              joiningDate: memberFound.joiningDate || memberFound.joinedAt || new Date().toISOString(),
+              firstDueDate: memberFound.firstDueDate || memberFound.dueDate,
+              dueDate: memberFound.dueDate || memberFound.firstDueDate,
+              startMonth: memberFound.startMonth,
+              paymentStartsMonth: memberFound.paymentStartsMonth,
               isWithdrawn: memberFound.isWithdrawn || false,
               withdrawnAmount: memberFound.withdrawnAmount || 0,
               withdrawnAt: memberFound.withdrawnAt || null,
@@ -323,16 +349,25 @@ export const CustomerChitScheduleScreen = () => {
   }, [customerIdParam, user, groupParam, ticketParam, chitIdParam, openMonthParam]);
 
   useEffect(() => {
+    let debounceTimer: ReturnType<typeof setTimeout> | null = null;
     loadData();
     syncDeletedTombstonesFromBackend()
       .then(() => syncReceiptsWithBackend())
       .then(() => loadData())
       .catch(() => {});
-    window.addEventListener('storage', loadData);
-    window.addEventListener('ledgerSync', loadData);
+
+    const debouncedReload = () => {
+      if (debounceTimer) clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(() => {
+        loadData();
+      }, 300);
+    };
+    window.addEventListener('storage', debouncedReload);
+    window.addEventListener('ledgerSync', debouncedReload);
     return () => {
-      window.removeEventListener('storage', loadData);
-      window.removeEventListener('ledgerSync', loadData);
+      if (debounceTimer) clearTimeout(debounceTimer);
+      window.removeEventListener('storage', debouncedReload);
+      window.removeEventListener('ledgerSync', debouncedReload);
     };
   }, [loadData]);
 
@@ -368,7 +403,7 @@ export const CustomerChitScheduleScreen = () => {
     setPayAmount(String(remainingDue > 0 ? remainingDue : row.revisedDue));
     setPayMode('UPI');
     setPayRef('');
-    setPaymentDate(new Date().toISOString().slice(0, 10));
+    setPaymentDate(getTodayIsoDate());
     setPayScreenshot('');
     setScreenshotName('');
     setPaySuccessMsg('');
@@ -386,7 +421,7 @@ export const CustomerChitScheduleScreen = () => {
     setPayMode(chosen?.paymentMode || row.paymentMode || 'Cash');
     setPayRef(chosen?.referenceNo || row.referenceNo || '');
     const rawDt = chosen?.paymentDate || row.paidOnIso;
-    setPaymentDate(rawDt ? rawDt.slice(0, 10) : new Date().toISOString().slice(0, 10));
+    setPaymentDate(rawDt ? rawDt.slice(0, 10) : getTodayIsoDate());
     setPayScreenshot('');
     setScreenshotName('');
     setPaySuccessMsg('');
@@ -612,7 +647,7 @@ export const CustomerChitScheduleScreen = () => {
     setPayAmount(String(remaining > 0 ? remaining : (targetRow?.revisedDue || 5000)));
     setPayMode('Cash');
     setPayRef('');
-    setPaymentDate(new Date().toISOString().slice(0, 10));
+    setPaymentDate(getTodayIsoDate());
     setPayScreenshot('');
     setScreenshotName('');
     setPaySuccessMsg('');
@@ -1729,15 +1764,15 @@ export const CustomerChitScheduleScreen = () => {
           <table className="w-full text-left text-xs">
             <thead className="bg-slate-50/80 uppercase font-black text-[10px] tracking-wider text-slate-500 border-b border-slate-200">
               <tr>
-                <th className="py-3 px-4">Month #</th>
-                <th className="py-3 px-4">Due Date</th>
-                <th className="py-3 px-4 text-right">Due Amount</th>
-                <th className="py-3 px-4 text-right">Eligible Prize Value</th>
-                <th className="py-3 px-4 text-center">Status</th>
-                <th className="py-3 px-4 text-right">Amount Paid</th>
-                <th className="py-3 px-4">Paid Date</th>
-                <th className="py-3 px-4">Mode / Ref</th>
-                <th className="py-3 px-4 text-center">Action / Receipt</th>
+                <th className="py-3 px-2.5 sm:px-3">Month #</th>
+                <th className="py-3 px-2.5 sm:px-3">Due Date</th>
+                <th className="py-3 px-2.5 sm:px-3 text-right">Due Amount</th>
+                <th className="py-3 px-2.5 sm:px-3 text-right">Eligible Prize Value</th>
+                <th className="py-3 px-2.5 sm:px-3 text-center">Status</th>
+                <th className="py-3 px-2.5 sm:px-3 text-right">Amount Paid</th>
+                <th className="py-3 px-2.5 sm:px-3">Paid Date</th>
+                <th className="py-3 px-2.5 sm:px-3">Mode / Ref</th>
+                <th className="py-3 px-2.5 sm:px-3 text-center sticky right-0 z-10 bg-slate-50 border-l border-slate-200">Action / Receipt</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
@@ -1875,9 +1910,9 @@ export const CustomerChitScheduleScreen = () => {
                       )}
                     </td>
 
-                    {/* Action / Receipt */}
-                    <td className="py-3.5 px-4 text-center whitespace-nowrap">
-                      <div className="flex items-center justify-center gap-1.5 flex-wrap">
+                    {/* Action / Receipt (pinned sticky right so Edit is always reachable) */}
+                    <td className={`py-3 px-2.5 sm:px-3 text-center whitespace-nowrap sticky right-0 z-10 border-l border-slate-100 ${isNextDue ? 'bg-amber-50' : 'bg-white'}`}>
+                      <div className="flex items-center justify-center gap-1 flex-nowrap">
                         <button
                           onClick={() => setSelectedMonthForDetails(row)}
                           className="px-2 py-1.5 rounded-lg border bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-200 transition-all shadow-2xs inline-flex items-center gap-1 text-[11px] font-bold cursor-pointer"
@@ -1897,11 +1932,15 @@ export const CustomerChitScheduleScreen = () => {
                           </button>
                         )}
 
-                        {row.amountPaid > 0 && isStaffOrAdmin && (
+                        {isStaffOrAdmin && (
                           <button
-                            onClick={() => handleOpenEditForMonth(row)}
+                            onClick={() =>
+                              row.amountPaid > 0 || (row.payments && row.payments.length > 0)
+                                ? handleOpenEditForMonth(row)
+                                : handleOpenPayForMonth(row)
+                            }
                             className="p-1.5 rounded-lg border bg-amber-50 hover:bg-amber-100 text-amber-900 border-amber-300 transition-all shadow-2xs active:scale-95 inline-flex items-center gap-1 text-[11px] font-bold cursor-pointer"
-                            title="Edit Cash / UPI Amount & Payment Details"
+                            title={row.amountPaid > 0 ? 'Edit Cash / UPI Amount & Payment Date' : `Record / Edit Month ${row.monthNumber} Payment`}
                           >
                             <Pencil className="w-3.5 h-3.5 text-amber-700" />
                             <span>Edit</span>
@@ -1911,7 +1950,7 @@ export const CustomerChitScheduleScreen = () => {
                         {!isPaid && (
                           <button
                             onClick={() => handleOpenPayForMonth(row)}
-                            className="px-3 py-1.5 rounded-lg bg-linear-to-r from-amber-600 to-[#9a6d25] hover:from-amber-700 hover:to-[#855c1b] text-white text-[11px] font-bold shadow-xs inline-flex items-center gap-1.5 active:scale-95 transition-all cursor-pointer"
+                            className="px-2.5 py-1.5 rounded-lg bg-linear-to-r from-amber-600 to-[#9a6d25] hover:from-amber-700 hover:to-[#855c1b] text-white text-[11px] font-bold shadow-xs inline-flex items-center gap-1 active:scale-95 transition-all cursor-pointer"
                             title={`Pay Month ${row.monthNumber} Remaining (${formatCurrency(row.outstandingDue || row.revisedDue)})`}
                           >
                             <QrCode className="w-3.5 h-3.5" />
@@ -2632,6 +2671,16 @@ export const CustomerChitScheduleScreen = () => {
             </div>
 
             <div className="px-6 py-3 bg-slate-50 border-t border-slate-200 flex justify-end gap-2">
+              {isStaffOrAdmin && selectedMonthForDetails.amountPaid > 0 && (
+                <button
+                  type="button"
+                  onClick={() => handleOpenEditForMonth(selectedMonthForDetails)}
+                  className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold cursor-pointer inline-flex items-center gap-1.5"
+                >
+                  <Pencil className="w-3.5 h-3.5" />
+                  <span>Edit Month {selectedMonthForDetails.monthNumber} Payment</span>
+                </button>
+              )}
               {selectedMonthForDetails.outstandingDue > 0 && (
                 <button
                   type="button"

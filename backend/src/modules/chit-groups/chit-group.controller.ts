@@ -47,6 +47,11 @@ const normalizeGroup = (doc: any, enrolledMembers: any[] = []) => {
   const members = Number(g.memberCount || 20);
   const filled = enrolledMembers.length;
   const currentMonth = computeCurrentMonth(g, duration);
+  const resolvedStartMonth =
+    g.startMonth ||
+    (g.firstDueDate ? String(g.firstDueDate).slice(0, 7) : undefined) ||
+    (g.startDate ? new Date(g.startDate).toISOString().slice(0, 7) : undefined);
+  const resolvedFirstDue = g.firstDueDate || (resolvedStartMonth ? `${resolvedStartMonth}-15` : undefined);
   return {
     ...g,
     id: g.groupCode || String(g._id),
@@ -58,6 +63,8 @@ const normalizeGroup = (doc: any, enrolledMembers: any[] = []) => {
     value: Number(g.chitValue || 0),
     duration,
     currentMonth,
+    startMonth: resolvedStartMonth,
+    firstDueDate: resolvedFirstDue,
     members,
     memberCount: members,
     filled,
@@ -215,6 +222,8 @@ export class ChitGroupController {
       let existing = await ChitGroup.findOne({ $or: orLookup });
 
       if (existing) {
+        const prevStartMonth = existing.startMonth;
+        const prevFirstDue = existing.firstDueDate;
         if (req.body.groupName || req.body.name) existing.groupName = gName;
         existing.chitValue = val;
         existing.durationMonths = dur;
@@ -226,6 +235,41 @@ export class ChitGroupController {
         if (startDate) existing.startDate = new Date(startDate);
         if (req.body.status) existing.status = req.body.status;
         await existing.save();
+
+        // Keep ChitSubscriptions in sync when the group's starting month / firstDueDate is updated
+        if (startMonth || firstDueDate) {
+          const nextStart = startMonth || existing.startMonth;
+          const nextFirstDue = firstDueDate || existing.firstDueDate || (nextStart ? `${nextStart}-15` : undefined);
+          await ChitSubscription.updateMany(
+            {
+              $and: [
+                {
+                  $or: [
+                    { chitGroupId: existing._id },
+                    { groupId: existing.groupCode },
+                    { groupName: existing.groupName },
+                  ],
+                },
+                {
+                  $or: [
+                    { firstDueDate: { $exists: false } },
+                    { firstDueDate: null },
+                    { firstDueDate: '' },
+                    ...(prevFirstDue ? [{ firstDueDate: prevFirstDue }] : []),
+                    ...(prevStartMonth ? [{ startMonth: prevStartMonth }] : []),
+                  ],
+                },
+              ],
+            },
+            {
+              $set: {
+                ...(nextStart ? { startMonth: nextStart } : {}),
+                ...(nextFirstDue ? { firstDueDate: nextFirstDue } : {}),
+              },
+            }
+          ).catch(() => {});
+        }
+
         res.status(200).json({ success: true, message: 'Group updated successfully', data: normalizeGroup(existing) });
         return;
       }

@@ -401,7 +401,10 @@ export const CustomerDashboard = () => {
     };
 
     loadCustomerData();
-    const interval = setInterval(loadCustomerData, 4000);
+    const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      loadCustomerData();
+    }, 20000);
     window.addEventListener('storage', loadCustomerData);
 
     return () => {
@@ -458,7 +461,10 @@ export const CustomerDashboard = () => {
     };
     checkRequests();
     const unsub = onPaymentSync(checkRequests);
-    const t = setInterval(checkRequests, 3000);
+    const t = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      checkRequests();
+    }, 15000);
     return () => {
       unsub();
       clearInterval(t);
@@ -477,7 +483,10 @@ export const CustomerDashboard = () => {
 
     loadNotifs();
     const unsub = onSystemNotifSync(loadNotifs);
-    const interval = setInterval(loadNotifs, 3000);
+    const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      loadNotifs();
+    }, 15000);
     return () => {
       unsub();
       clearInterval(interval);

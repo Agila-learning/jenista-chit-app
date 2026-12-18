@@ -1,18 +1,18 @@
 import { useState, useRef, useEffect, useMemo, useCallback } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
-import { 
-  Search, 
+import {
+  Search,
   Bell,
-  MessageSquare, 
-  ChevronDown, 
-  Check, 
-  Link as LinkIcon, 
-  LogOut, 
-  Settings, 
-  User, 
-  CreditCard, 
-  Users, 
-  Layers, 
+  MessageSquare,
+  ChevronDown,
+  Check,
+  Link as LinkIcon,
+  LogOut,
+  Settings,
+  User,
+  CreditCard,
+  Users,
+  Layers,
   X,
   Clock,
   Menu,
@@ -57,7 +57,7 @@ export const Topbar = ({ onMenuClick, onOpenQuickActions, onOpenShortcutGuide }:
   // Notification state
   const [isNotificationsOpen, setIsNotificationsOpen] = useState(false);
   const notifRef = useRef<HTMLDivElement>(null);
-  
+
   // Profile dropdown state
   const [isProfileOpen, setIsProfileOpen] = useState(false);
   const profileRef = useRef<HTMLDivElement>(null);
@@ -67,9 +67,15 @@ export const Topbar = ({ onMenuClick, onOpenQuickActions, onOpenShortcutGuide }:
   const [pendingApprovals, setPendingApprovals] = useState<any[]>([]);
   const [systemNotifs, setSystemNotifs] = useState<any[]>([]);
 
+  const lastOverdueSyncRef = useRef(0);
+
   const loadNotificationsData = useCallback(() => {
     try {
-      syncOverdueAndDisbursementAlerts();
+      const nowMs = Date.now();
+      if (nowMs - lastOverdueSyncRef.current > 60000) {
+        lastOverdueSyncRef.current = nowMs;
+        syncOverdueAndDisbursementAlerts();
+      }
 
       const reqs = JSON.parse(localStorage.getItem('paymentRequests') || '[]');
       const filteredReqs = reqs.filter((r: any) => r.status === 'PENDING_VERIFICATION' || r.status === 'PENDING');
@@ -91,7 +97,10 @@ export const Topbar = ({ onMenuClick, onOpenQuickActions, onOpenShortcutGuide }:
   useEffect(() => {
     const timer = setTimeout(loadNotificationsData, 0);
     const unsub = onNotificationSync(loadNotificationsData);
-    const interval = setInterval(loadNotificationsData, 3000);
+    const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      loadNotificationsData();
+    }, 15000);
     return () => {
       clearTimeout(timer);
       unsub();
@@ -216,7 +225,7 @@ export const Topbar = ({ onMenuClick, onOpenQuickActions, onOpenShortcutGuide }:
         <div ref={searchRef} className="relative flex-1">
           <div className="relative">
             <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input 
+            <input
               type="text"
               value={searchQuery}
               onChange={(e) => {
@@ -377,7 +386,7 @@ export const Topbar = ({ onMenuClick, onOpenQuickActions, onOpenShortcutGuide }:
         )}
 
         {/* Customer Registration Link Feature */}
-        <button 
+        <button
           onClick={copyRegistrationLink}
           className="hidden md:flex items-center gap-1.5 px-3 py-1.5 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200/90 rounded-xl text-xs font-medium transition-all shadow-2xs hover:shadow-xs active:scale-95"
           title="Copy customer self-registration portal link"
@@ -441,24 +450,22 @@ export const Topbar = ({ onMenuClick, onOpenQuickActions, onOpenShortcutGuide }:
                 <button
                   type="button"
                   onClick={() => setNotifFilter('ALL')}
-                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all whitespace-nowrap ${
-                    notifFilter === 'ALL'
-                      ? 'bg-amber-600 text-white shadow-2xs'
-                      : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
-                  }`}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all whitespace-nowrap ${notifFilter === 'ALL'
+                    ? 'bg-amber-600 text-white shadow-2xs'
+                    : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
+                    }`}
                 >
                   All ({totalNotifications})
                 </button>
                 <button
                   type="button"
                   onClick={() => setNotifFilter('OVERDUE')}
-                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all whitespace-nowrap flex items-center gap-1 ${
-                    notifFilter === 'OVERDUE'
-                      ? 'bg-rose-600 text-white shadow-2xs'
-                      : overdueNotifs.length > 0
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all whitespace-nowrap flex items-center gap-1 ${notifFilter === 'OVERDUE'
+                    ? 'bg-rose-600 text-white shadow-2xs'
+                    : overdueNotifs.length > 0
                       ? 'bg-rose-50 text-rose-700 border border-rose-200 hover:bg-rose-100'
                       : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
-                  }`}
+                    }`}
                 >
                   <AlertTriangle className="w-3 h-3" />
                   <span>Pending Dues ({overdueNotifs.length})</span>
@@ -466,22 +473,20 @@ export const Topbar = ({ onMenuClick, onOpenQuickActions, onOpenShortcutGuide }:
                 <button
                   type="button"
                   onClick={() => setNotifFilter('PAYMENTS')}
-                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all whitespace-nowrap ${
-                    notifFilter === 'PAYMENTS'
-                      ? 'bg-amber-600 text-white shadow-2xs'
-                      : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
-                  }`}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all whitespace-nowrap ${notifFilter === 'PAYMENTS'
+                    ? 'bg-amber-600 text-white shadow-2xs'
+                    : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
+                    }`}
                 >
                   Payments ({pendingPayments.length})
                 </button>
                 <button
                   type="button"
                   onClick={() => setNotifFilter('REGISTRATIONS')}
-                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all whitespace-nowrap ${
-                    notifFilter === 'REGISTRATIONS'
-                      ? 'bg-amber-600 text-white shadow-2xs'
-                      : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
-                  }`}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all whitespace-nowrap ${notifFilter === 'REGISTRATIONS'
+                    ? 'bg-amber-600 text-white shadow-2xs'
+                    : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
+                    }`}
                 >
                   Registrations ({pendingApprovals.length})
                 </button>
@@ -606,11 +611,10 @@ export const Topbar = ({ onMenuClick, onOpenQuickActions, onOpenShortcutGuide }:
                         }}
                         className="p-3.5 hover:bg-amber-50/50 cursor-pointer transition-colors flex items-start gap-3"
                       >
-                        <div className={`p-2 rounded-xl shrink-0 mt-0.5 ${
-                          n.type === 'PRIZE_CLAIM' || n.type === 'PRIZE_DISBURSED'
-                            ? 'bg-amber-100 text-amber-800' 
-                            : 'bg-purple-100 text-purple-800'
-                        }`}>
+                        <div className={`p-2 rounded-xl shrink-0 mt-0.5 ${n.type === 'PRIZE_CLAIM' || n.type === 'PRIZE_DISBURSED'
+                          ? 'bg-amber-100 text-amber-800'
+                          : 'bg-purple-100 text-purple-800'
+                          }`}>
                           {n.type === 'PRIZE_CLAIM' || n.type === 'PRIZE_DISBURSED' ? (
                             <Award className="w-4 h-4 text-amber-700" />
                           ) : (

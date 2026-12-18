@@ -167,7 +167,10 @@ export const Payments = () => {
 
     // Listen for storage changes and cross-tab/channel sync
     const unsubSync = onPaymentSync(loadData);
-    const interval = setInterval(loadData, 3000);
+    const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      loadData();
+    }, 15000);
 
     fetchClient('/customers')
       .then((res: any) => {
